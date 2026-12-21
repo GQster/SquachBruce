@@ -10,10 +10,10 @@
   Single-file phone/PC page for SquachBruce (Grant's fork of Bruce
   with the SquachWatch detector; upstream Bruce/SquachWatch attribution
   in docs/DETECTOR.md). The phone or PC
-  is the screen: Detector / Navigator (ONE unified view: breadcrumb + menu, swapping in place to
-  a dedicated SDR/Channel/Sniffer/Evil Portal/BLE/Detector panel or a
-  crisp native-text rendering of the tool screen) /
-  Files / System (incl. settings) / Terminal, all over the USB cable. The radio never
+  is the screen: Detector / WiFi / Bluetooth / RF (each category's menu
+  tree in one unified view, swapping in place to a dedicated panel or
+  crisp native tool-screen text) / System (settings + files) /
+  Terminal, all over the USB cable. The radio never
   serves this page, so scanning runs full-time while connected. (Bruce's
   built-in AP config page is a different thing: WiFi AP + WebUI served
   over the radio; starting the detector stops that, not this page.)
@@ -104,12 +104,12 @@
   .menuitem.cursor { border-color:#4ade80; background:var(--green); color:#fff; font-weight:700;
     box-shadow:0 0 0 2px rgba(34,197,94,.4); }
   .card { border:1px solid #1f2937; border-radius:12px; padding:12px; margin:12px 0; }
-  details.screen-settings { border:1px solid #1f2937; border-radius:12px; padding:4px 12px 12px; margin:12px 0; }
-  details.screen-settings summary { cursor:pointer; min-height:44px; display:flex; align-items:center;
+  details.screen-settings, details.about { border:1px solid #1f2937; border-radius:12px; padding:4px 12px 12px; margin:12px 0; }
+  details.screen-settings summary, details.about summary { cursor:pointer; min-height:44px; display:flex; align-items:center;
     font-weight:700; padding:8px 2px; touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
-  details.screen-settings summary:active { color:var(--green-bright); }
-  details.screen-settings[open] { border-color:#4ade80; }
-  details.screen-settings[open] summary { color:var(--green-bright); }
+  details.screen-settings summary:active, details.about summary:active { color:var(--green-bright); }
+  details.screen-settings[open], details.about[open] { border-color:#4ade80; }
+  details.screen-settings[open] summary, details.about[open] summary { color:var(--green-bright); }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr)); gap:10px; }
   label.field { display:flex; flex-direction:column; gap:4px; font-size:14px; color:#9fb0c0; min-width:0; }
   label.field input, label.field select { width:100%; min-width:0; }
@@ -117,7 +117,7 @@
   canvas#huntgraph { width:100%; max-width:100%; height:90px; background:#070b10; border:1px solid #1a2431; border-radius:8px; }
   .big { font-size:18px; font-weight:700; overflow-wrap:anywhere; }
   #fsRows button, #wifiList button { margin:2px 4px 2px 0; }
-  /* Navigator: ONE unified card. Header (breadcrumb+title+state),
+  /* Category tabs: ONE unified card, moved into the active tab. Header (breadcrumb+title+state),
      one control bar, one content area that swaps menu <-> tool panel
      <-> native tool-screen text. No separate stacked sections. */
   #navCard { padding:0; overflow:hidden; }
@@ -125,17 +125,16 @@
   #navCrumb { color:#9fb0c0; font-size:13px; overflow-wrap:anywhere; }
   #navTitleRow { display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; margin-top:2px; }
   #menuTitle { font-size:22px; font-weight:800; overflow-wrap:anywhere; }
-  #navRadio { margin-left:auto; text-align:right; }
   #navControls { display:flex; gap:6px; flex-wrap:wrap; padding:10px 14px;
     border-bottom:1px solid #1f2937; }
   #navControls button { flex:1 1 auto; min-width:104px; }
   #navContent { padding:12px 14px 14px; }
   #menuList .menuitem:first-child { margin-top:0; }
-  .toolbtns { display:flex; gap:6px; flex-wrap:wrap; margin:12px 0 0;
-    padding-top:12px; border-top:1px solid #1a2431; }
-  .toolbtns .launchlabel { flex:1 1 100%; color:#9fb0c0; font-size:13px;
-    text-transform:uppercase; letter-spacing:.04em; }
-  .toolbtns button { flex:1 1 30%; min-width:104px; }
+  .about-body { font-size:15px; }
+  .about-body p { margin:8px 0; }
+  .about-body ol { margin:6px 0; padding-left:22px; }
+  .about-body li { margin:4px 0; }
+  .checkrow { display:flex; gap:8px; flex-wrap:wrap; }
   .toolpanel { display:none; }
   .toolpanel .big { margin:2px 0 8px; }
   /* Native tool-screen text: crisp HTML lines parsed from the board's
@@ -152,8 +151,6 @@
   .screenbar > div { height:100%; background:var(--green-bright); }
   @media (max-width: 640px) {
     #navControls button { min-width:calc(50% - 6px); }
-    #navRadio { margin-left:0; text-align:left; flex:1 1 100%; }
-    .toolbtns button { flex:1 1 calc(50% - 6px); }
   }
   canvas.toolcanvas { display:block; width:100%; height:auto; background:#070b10;
     border:1px solid #1a2431; border-radius:8px; margin:6px 0; }
@@ -178,22 +175,22 @@
     nav.tabs { padding:8px; }
     nav.tabs button { min-width:96px; padding:10px 8px; }
     .row > button { flex:1 1 auto; }
-    #panelDetector table, #panelFiles table { display:block; }
-    #panelDetector thead, #panelFiles thead { display:none; }
-    #panelDetector tbody, #panelFiles tbody { display:block; }
-    #panelDetector tr, #panelFiles tr { display:grid; gap:2px 10px; border:1px solid #1f2937;
+    #panelDetector table, #filesSection table { display:block; }
+    #panelDetector thead, #filesSection thead { display:none; }
+    #panelDetector tbody, #filesSection tbody { display:block; }
+    #panelDetector tr, #filesSection tr { display:grid; gap:2px 10px; border:1px solid #1f2937;
       border-radius:12px; padding:10px 12px; margin:0 0 8px; background:#0e1620; }
     #panelDetector tr { grid-template-columns:1fr auto; cursor:pointer; }
     #panelDetector tr.hunted { border-color:#4ade80; box-shadow:0 0 0 2px rgba(34,197,94,.45); }
-    #panelDetector td, #panelFiles td { border:0; padding:2px 0; min-width:0; }
+    #panelDetector td, #filesSection td { border:0; padding:2px 0; min-width:0; }
     #panelDetector td:nth-child(1) { font-size:17px; }
     #panelDetector td:nth-child(2) { text-align:right; }
     #panelDetector td:nth-child(3) { font-weight:700; }
     #panelDetector td:nth-child(4), #panelDetector td:nth-child(5) { grid-column:1 / -1; }
     #panelDetector td:nth-child(6) { grid-column:1 / -1; color:#9fb0c0; font-size:13px; }
-    #panelFiles tr { grid-template-columns:1fr auto; align-items:center; }
-    #panelFiles td:nth-child(3) { grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:6px; }
-    #panelFiles td:nth-child(3) button { flex:1 1 auto; }
+    #filesSection tr { grid-template-columns:1fr auto; align-items:center; }
+    #filesSection td:nth-child(3) { grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:6px; }
+    #filesSection td:nth-child(3) button { flex:1 1 auto; }
     #sysInfo table td:first-child { width:38%; color:#9fb0c0; }
     #huntbar { flex-basis:100%; order:5; }
     #huntval { order:6; }
@@ -219,9 +216,10 @@
 <div id="demobanner">⚠ DEMO MODE — simulated SquachBruce board, all data is fake</div>
 <nav class="tabs">
   <button id="tabDetector" class="active" data-tip="Detector: live WiFi/BLE detections, hunt RSSI meter, history exports.">Detector</button>
-  <button id="tabNavigator" data-tip="Navigator: one unified view — browse the board menu, tap to launch; the same view becomes the tool panel/screen.">Navigator</button>
-  <button id="tabFiles" data-tip="Files: browse, edit, upload/download, rename and delete files on LittleFS or SD.">Files</button>
-  <button id="tabSystem" data-tip="System: board info, settings editor, saved WiFi, AP/WebUI logins, reboot.">System</button>
+  <button id="tabWiFi" data-tip="WiFi menu: Detector, attacks, Evil Portal, Sniffer, Channel Analyzer, SDR.">WiFi</button>
+  <button id="tabBluetooth" data-tip="Bluetooth menu: BLE Scan, spam, suite, Bad BLE.">Bluetooth</button>
+  <button id="tabRF" data-tip="RF menu: sub-GHz scan/record/spectrum and the SDR panel.">RF</button>
+  <button id="tabSystem" data-tip="System: board info, settings, files, power.">System</button>
   <button id="tabTerminal" data-tip="Terminal: raw Bruce CLI and the JSON protocol log.">Terminal</button>
 </nav>
 <main>
@@ -273,31 +271,30 @@
       <button id="clearHistory" data-tip="Clear the phone-side history and stats (does not clear the board's list).">Clear history</button>
     </div>
   </div>
-  <p class="status" id="transportHint">Android: Chrome + USB-C cable to the board's
-  <b>native USB</b> port (WebUSB). PC: Chrome/Edge + USB cable (Web Serial; pick the
-  board's COM/serial port). The radio only scans; all data here arrived over the cable.</p>
+  <p class="status" id="transportHint"></p>
 </section>
 
-<!-- ================= Navigator ================= -->
-<section class="panel" id="panelNavigator">
-  <!-- ONE unified view: breadcrumb/title/state header, one control
-       bar, one content area. Browsing shows the menu; launching a tool
-       swaps the SAME content area to its panel (or crisp native
-       tool-screen text). Back = one level, Home = main menu. -->
+<!-- ================= WiFi / Bluetooth / RF ================= -->
+<section class="panel" id="panelWiFi"><div id="catSlotWiFi"></div></section>
+<section class="panel" id="panelBluetooth"><div id="catSlotBluetooth"></div></section>
+<section class="panel" id="panelRF"><div id="catSlotRF"></div></section>
+<!-- ONE unified card, moved into the active category tab: breadcrumb/
+     title/state header, one control bar, one content area. Browsing
+     shows the menu; launching a tool swaps the SAME content area to
+     its panel (or crisp native tool-screen text). Back = one level,
+     Home = category root. -->
+<div id="catCardHome" style="display:none">
   <div class="card" id="navCard">
     <div id="navHead">
-      <div id="navCrumb">Navigator</div>
+      <div id="navCrumb"></div>
       <div id="navTitleRow">
         <span id="menuTitle">Menu</span>
-        <span class="status" id="menuState">not connected</span>
-        <span class="status" id="navRadio"></span>
+        <span class="status" id="menuState"></span>
       </div>
-      <div class="status" id="toolState">No tool running. Starting a panel stops the
-      detector — the radio has one owner at a time.</div>
     </div>
     <div id="navControls">
       <button id="navBack" disabled data-tip="Back one menu level, or leave the running tool to its parent menu.">← Back</button>
-      <button id="navHome" disabled data-tip="Return the board to the Main Menu.">⌂ Home</button>
+      <button id="navHome" disabled data-tip="Back to this category's root menu.">⌂ Home</button>
       <button id="menuRefresh" disabled data-tip="Ask the board for its current menu snapshot (menu get) and re-sync this view.">↻ Refresh</button>
       <button id="toolStop" disabled data-tip="Stop the running tool panel and return to its parent menu." style="display:none">■ Stop tool</button>
       <button id="screenToggle" disabled data-tip="Show/hide the tool's screen as crisp native text (parsed from the board draw-call stream over USB, ≤4 Hz). Tools with a dedicated panel show the panel instead." style="display:none">🖥 Screen text: on</button>
@@ -305,20 +302,13 @@
     <div id="navContent">
       <div id="menuList"></div>
 
-      <div class="toolbtns" id="toolLaunch">
-        <span class="launchlabel">Quick panels (stop the detector)</span>
-        <button id="toolSdr" disabled data-tip="Start the SDR spectrum panel (stops the detector; arm+launch via Navigator on the board).">📡 SDR Spectrum</button>
-        <button id="toolChannel" disabled data-tip="Start the WiFi channel analyzer panel (stops the detector).">📶 Channel Analyzer</button>
-        <button id="toolSniffer" disabled data-tip="Start the WiFi sniffer panel: packet/EAPOL/handshake counts, no pcap (stops the detector).">👃 Sniffer</button>
-        <button id="toolEvilportal" disabled data-tip="Start the Evil Portal panel: clients + captured credentials, masked per board setting (stops the detector).">🕸 Evil Portal</button>
-        <button id="toolBle" disabled data-tip="Start the BLE scan panel: nearby BLE devices (stops the detector).">🔵 BLE Scan</button>
-      </div>
-
       <div class="toolpanel" id="toolPanelDetector">
-        <div class="big">Detector running</div>
-        <p class="status">The detector owns the radio. Live detections, hunt
-        meter and history are on the Detector tab.</p>
-        <button id="navDetectorGo" data-tip="Switch to the Detector tab (the scan keeps running).">Open Detector tab →</button>
+        <div class="big">Detector</div>
+        <div class="status" id="navDetectorState"></div>
+        <div class="row">
+          <button id="navDetectorGo" data-tip="Open the full Detector tab (scan keeps running).">Detector tab →</button>
+          <button id="navDetectorStop" data-tip="Stop the scan and return to the WiFi menu.">■ Stop</button>
+        </div>
       </div>
 
       <div class="toolpanel" id="toolPanelSdr">
@@ -329,44 +319,152 @@
         </div>
         <canvas class="toolcanvas" id="sdrSpectrum" width="800" height="220"></canvas>
         <canvas class="toolcanvas" id="sdrWaterfall" width="800" height="180"></canvas>
-        <div class="status" id="sdrStatus">Waiting for spectrum data…</div>
+        <div class="status" id="sdrStatus"></div>
       </div>
 
       <div class="toolpanel" id="toolPanelChannel">
         <div class="big">WiFi channel load</div>
         <div id="channelBars"></div>
-        <div class="status" id="channelStatus">Waiting for channel data… (bar = load, yellow tick = peak)</div>
+        <div class="status" id="channelStatus"></div>
       </div>
 
       <div class="toolpanel" id="toolPanelSniffer">
         <div class="big">Sniffer</div>
         <div class="statgrid" id="snifferStats"></div>
-        <div class="status" id="snifferStatus">Waiting for sniffer data…</div>
+        <div class="status" id="snifferStatus"></div>
       </div>
 
       <div class="toolpanel" id="toolPanelEvilportal">
         <div class="big" id="evilTitle">Evil Portal</div>
-        <div class="status" id="evilStatus">Waiting for portal data…</div>
+        <div class="status" id="evilStatus"></div>
         <h3>Captured credentials</h3>
         <div id="evilCreds"><div class="status">None yet.</div></div>
       </div>
 
       <div class="toolpanel" id="toolPanelBle">
         <div class="big">BLE devices</div>
-        <div id="bleList"><div class="status">Waiting for BLE data…</div></div>
+        <div id="bleList"></div>
         <div class="status" id="bleStatus"></div>
       </div>
 
       <div id="navScreen">
-        <div id="screenLines"><div class="status">Waiting for the tool screen…</div></div>
-        <div class="status" id="screenState">not connected</div>
+        <div id="screenLines"></div>
+        <div class="status" id="screenState"></div>
       </div>
     </div>
   </div>
-</section>
+</div>
 
-<!-- ================= Files ================= -->
-<section class="panel" id="panelFiles">
+<!-- ================= System ================= -->
+<section class="panel" id="panelSystem">
+  <div class="row">
+    <button id="sysRefresh" disabled data-tip="Fetch fresh board info (sys info): chip, memory, storage, WiFi, detector and menu state.">↻ System info</button>
+    <button id="sysReboot" disabled data-tip="Reboot the board (asks first).">Reboot board</button>
+    <span class="status" id="sysStatus"></span>
+  </div>
+  <div id="sysInfo" class="status">No data yet.</div>
+
+  <h3>Settings</h3>
+  <div class="row">
+    <button id="cfgLoad" disabled data-tip="Load the board's current settings (cfg get). Check “Show passwords” to include redacted secrets.">Load settings</button>
+    <label class="toggle" id="cfgFullLabel" data-tip="Include saved WiFi/AP/WebUI passwords in the loaded settings (cfg get full)."><input type="checkbox" id="cfgFull" data-tip="Include saved passwords in the loaded settings (cfg get full)."> Show passwords (cfg get full)</label>
+    <button id="cfgSave" disabled data-tip="Write all settings on this page to the board and reload them.">Save settings</button>
+    <span class="status" id="cfgStatus"></span>
+  </div>
+  <div class="grid">
+    <label class="field" data-tip="Timezone offset from UTC in hours (e.g. -5, 5.5).">Timezone offset<input id="cfgTmz" type="number" step="0.5" min="-12" max="14" disabled data-tip="Timezone offset from UTC in hours (e.g. -5, 5.5)."></label>
+    <label class="field" data-tip="Daylight saving time adjustment on/off.">DST<select id="cfgDst" disabled data-tip="Daylight saving time adjustment on/off."><option value="false">off</option><option value="true">on</option></select></label>
+    <label class="field" data-tip="Enable or disable the board's UI sounds.">Sound<select id="cfgSound" disabled data-tip="Enable or disable the board's UI sounds."><option value="true">on</option><option value="false">off</option></select></label>
+    <label class="field" data-tip="UI sound volume, 0–100.">Sound volume 0–100<input id="cfgSoundVol" type="number" min="0" max="100" disabled data-tip="UI sound volume, 0–100."></label>
+    <label class="field" data-tip="Join WiFi automatically at boot (needs saved networks).">WiFi at startup<select id="cfgWifiStart" disabled data-tip="Join WiFi automatically at boot (needs saved networks)."><option value="false">off</option><option value="true">on</option></select></label>
+    <label class="field" data-tip="App to launch at boot. Empty = main menu.">Startup app<select id="cfgStartup" disabled data-tip="App to launch at boot. Empty = main menu."><option value="">(main menu)</option></select></label>
+    <label class="field" data-tip="Skip the boot splash/animation.">InstaBoot<select id="cfgInstantBoot" disabled data-tip="Skip the boot splash/animation."><option value="false">off</option><option value="true">on</option></select></label>
+    <label class="field" data-tip="On-screen keyboard layout.">Keyboard language<select id="cfgKeyboardLang" disabled data-tip="On-screen keyboard layout."><option>QWERTY</option><option>AZERTY</option><option>QWERTZ</option></select></label>
+    <label class="field" data-tip="Sync the clock over NTP when WiFi connects.">NTP time sync<select id="cfgNtp" disabled data-tip="Sync the clock over NTP when WiFi connects."><option value="false">off</option><option value="true">on</option></select></label>
+    <label class="field" data-tip="BLE device name the board advertises.">BLE name<input id="cfgBleName" disabled data-tip="BLE device name the board advertises."></label>
+        <label>WiFi MAC <input id="cfgWifiMac" maxlength="17" placeholder="AA:BB:CC:DD:EE:FF" data-tip="Spoofed WiFi MAC (blank = hardware)."></label>
+        <label>Evil WiFi names <input id="cfgEvilNames" data-tip="Comma-separated SSIDs for Evil Portal / karma."></label>
+        <label>RF module <select id="cfgRfModule" data-tip="Sub-GHz module type."><option value="0">M5 RF</option><option value="1">CC1101</option></select></label>
+        <label>RF freq MHz <input id="cfgRfFreq" type="number" min="300" max="928" step="0.01" data-tip="Default sub-GHz frequency."></label>
+        <label><input type="checkbox" id="cfgRfFixed" data-tip="Lock RF tools to the default frequency."> RF fixed freq</label>
+    <label class="field" data-tip="Developer mode: exposes extra debug menus and options on the board.">Dev mode<select id="cfgDev" disabled data-tip="Developer mode: exposes extra debug menus and options on the board."><option value="false">off</option><option value="true">on</option></select></label>
+  </div>
+  <h3>LED</h3>
+  <div class="status" id="ledState"></div>
+  <div class="grid">
+    <label class="field" data-tip="RGB LED color.">LED color<input id="cfgLedColor" type="color" disabled data-tip="RGB LED color."></label>
+    <label class="field" data-tip="RGB LED brightness 0–100.">LED brightness<input id="cfgLedBright" type="number" min="0" max="100" disabled data-tip="RGB LED brightness 0–100."></label>
+    <label class="field" data-tip="Blink the LED on events.">LED blink<select id="cfgLedBlink" disabled data-tip="Blink the LED on events."><option value="false">off</option><option value="true">on</option></select></label>
+    <label class="field" data-tip="LED effect.">LED effect<select id="cfgLedEffect" disabled data-tip="LED effect.">
+      <option value="0">Solid</option><option value="1">Breathe</option><option value="2">Color cycle</option>
+      <option value="3">Color wheel</option><option value="4">Chase</option><option value="5">Chase tail</option>
+      <option value="6">Rainbow chase</option><option value="7">Rainbow breathe</option><option value="8">Disco</option>
+      <option value="9">Fire</option></select></label>
+    <label class="field" data-tip="LED effect speed 0–11.">Effect speed<input id="cfgLedSpeed" type="number" min="0" max="11" disabled data-tip="LED effect speed 0–11."></label>
+    <label class="field" data-tip="LED effect direction.">Effect direction<select id="cfgLedDir" disabled data-tip="LED effect direction."><option value="1">forward</option><option value="-1">reverse</option></select></label>
+  </div>
+  <h3>Menus shown</h3>
+  <div class="checkrow" id="menuToggles"><span class="status">Load settings.</span></div>
+  <details class="screen-settings" id="advancedSettings">
+    <summary data-tip="Device pins, BLE API, BadUSB/BLE, dev serial, app store, factory reset.">Advanced</summary>
+    <div class="row">
+      <button id="bleApiToggle" disabled data-tip="Toggle the BLE API (advertises as Bruce; heavy RAM use).">BLE API</button>
+      <button id="appStoreBtn" disabled data-tip="Install the Bruce app store JS app.">Install App Store</button>
+      <button id="serialUsbBtn" disabled data-tip="Dev mode: serial output to USB.">Serial: USB</button>
+      <button id="serialUartBtn" disabled data-tip="Dev mode: serial output to UART pins. This page will stop hearing the board.">Serial: UART</button>
+      <button id="factoryResetBtn" disabled data-tip="Factory reset: config backed up, board restarts.">Factory reset</button>
+    </div>
+    <div class="grid">
+      <label class="field" data-tip="BadUSB/BLE keyboard layout index.">BadUSB layout<input id="cfgBadLayout" type="number" min="0" max="20" disabled data-tip="BadUSB/BLE keyboard layout index."></label>
+      <label class="field" data-tip="BadUSB/BLE key delay in ms.">BadUSB key delay (ms)<input id="cfgBadDelay" type="number" min="0" max="1000" disabled data-tip="BadUSB/BLE key delay in ms."></label>
+      <label class="field" data-tip="Show BadUSB/BLE output on screen.">BadUSB output<select id="cfgBadOutput" disabled data-tip="Show BadUSB/BLE output on screen."><option value="false">off</option><option value="true">on</option></select></label>
+    </div>
+    <h3>Device pins</h3>
+    <div id="pinFields"><span class="status">Load settings.</span></div>
+  </details>
+  <h3>Power</h3>
+  <div class="row">
+    <button id="powerSleep" disabled data-tip="Sleep: screen off, CPU slowed. Wake with Refresh/system info here or a button press.">Sleep</button>
+    <button id="powerDeepSleep" disabled data-tip="Deep sleep until wake pin/reset. Asks first.">Deep sleep</button>
+    <button id="powerOff" disabled data-tip="Power off (board-dependent). Asks first.">Power off</button>
+  </div>
+  <details class="screen-settings" id="screenSettings">
+    <summary id="screenSettingsSummary" data-tip="Brightness, dimmer, clock format, menu style, theme and colors. No display on this device; colors tint tool-screen text.">Screen settings (no display on this device)</summary>
+    <div class="grid">
+    <label class="field" data-tip="Board display brightness, 0–100.">Brightness 0–100<input id="cfgBright" type="number" min="0" max="100" disabled data-tip="Board display brightness, 0–100."></label>
+    <label class="field" data-tip="Screen dimmer timeout in seconds (0 = never dim).">Dimmer (s, 0=never)<input id="cfgDimmer" type="number" min="0" max="60" disabled data-tip="Screen dimmer timeout in seconds (0 = never dim)."></label>
+    <label class="field" data-tip="Use a 24-hour or 12-hour clock on the board.">Clock<select id="cfgClock24" disabled data-tip="Use a 24-hour or 12-hour clock on the board."><option value="true">24h</option><option value="false">12h</option></select></label>
+    <label class="field" data-tip="Board main menu layout: carousel or grid.">Main menu style<select id="cfgMenuStyle" disabled data-tip="Board main menu layout: carousel or grid."><option value="0">carousel</option><option value="1">grid</option></select></label>
+    <label class="field" data-tip="Display rotation 0–3.">Rotation<select id="cfgRotation" disabled data-tip="Display rotation 0–3."><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></label>
+    <label class="field" data-tip="Path to a custom theme file on LittleFS (empty = default theme).">Theme path<input id="cfgTheme" disabled data-tip="Path to a custom theme file on LittleFS (empty = default theme)."></label>
+    <label class="field" data-tip="Primary theme color (stored as RGB565 on the board).">Primary color<input id="cfgPri" type="color" disabled data-tip="Primary theme color (stored as RGB565 on the board)."></label>
+    <label class="field" data-tip="Secondary theme color (stored as RGB565 on the board).">Secondary color<input id="cfgSec" type="color" disabled data-tip="Secondary theme color (stored as RGB565 on the board)."></label>
+    <label class="field" data-tip="Background color (stored as RGB565 on the board).">Background color<input id="cfgBg" type="color" disabled data-tip="Background color (stored as RGB565 on the board)."></label>
+    </div>
+  </details>
+
+  <h3>Saved WiFi networks</h3>
+  <div id="wifiList" class="status">Load settings to see saved networks.</div>
+  <div class="row">
+    <input id="wifiSsid" placeholder="SSID" disabled data-tip="SSID of a WiFi network to save on the board (1–32 chars).">
+    <input id="wifiPwd" placeholder="password" disabled data-tip="Password for the saved WiFi network (may be empty for open networks).">
+    <button id="wifiAdd" disabled data-tip="Add or update this WiFi network in the board's saved networks.">Add / update</button>
+  </div>
+  <h3>Board AP</h3>
+  <div class="row">
+    <input id="apSsid" placeholder="AP SSID" disabled data-tip="SSID of the board's own WiFi access point for Bruce's AP config page.">
+    <input id="apPwd" placeholder="AP password (8–63)" disabled data-tip="Password for the board's own AP (8–63 chars).">
+    <button id="apSave" disabled data-tip="Save the board AP SSID and password.">Save AP creds</button>
+  </div>
+  <h3>AP page login</h3>
+  <div class="row">
+    <input id="webuiUser" placeholder="user" disabled data-tip="Login user for Bruce's built-in AP config page (served over the radio).">
+    <input id="webuiPwd" placeholder="password" disabled data-tip="Login password for Bruce's built-in AP config page.">
+    <button id="webuiSave" disabled data-tip="Save the AP config page login.">Save login</button>
+  </div>
+<!-- ================= Files (inside System) ================= -->
+<div id="filesSection">
+  <h3>Files</h3>
   <div class="row">
     <label data-tip="Filesystem to browse: LittleFS (internal flash) or SD card (needs a card/mount).">FS
       <select id="fsSelect" disabled data-tip="Filesystem to browse: LittleFS (internal flash) or SD card.">
@@ -395,73 +493,8 @@
     <button id="editorSave" disabled data-tip="Write the editor contents back to the board file.">Save to board</button>
     <span class="status" id="editorStatus"></span>
   </div>
-  <p class="status">Writes are refused while a menu tool is running. SD shows
-  “not mounted” on boards without a card slot wired (this devkit).</p>
-</section>
+</div>
 
-<!-- ================= System ================= -->
-<section class="panel" id="panelSystem">
-  <div class="row">
-    <button id="sysRefresh" disabled data-tip="Fetch fresh board info (sys info): chip, memory, storage, WiFi, detector and menu state.">↻ System info</button>
-    <button id="sysReboot" disabled data-tip="Reboot the board (asks first).">Reboot board</button>
-    <span class="status" id="sysStatus"></span>
-  </div>
-  <div id="sysInfo" class="status">No data yet.</div>
-
-  <h3>Settings</h3>
-  <div class="row">
-    <button id="cfgLoad" disabled data-tip="Load the board's current settings (cfg get). Check “Show passwords” to include redacted secrets.">Load settings</button>
-    <label class="toggle" id="cfgFullLabel" data-tip="Include saved WiFi/AP/WebUI passwords in the loaded settings (cfg get full)."><input type="checkbox" id="cfgFull" data-tip="Include saved passwords in the loaded settings (cfg get full)."> Show passwords (cfg get full)</label>
-    <button id="cfgSave" disabled data-tip="Write all settings on this page to the board and reload them.">Save settings</button>
-    <span class="status" id="cfgStatus"></span>
-  </div>
-  <div class="grid">
-    <label class="field" data-tip="Timezone offset from UTC in hours (e.g. -5, 5.5).">Timezone offset<input id="cfgTmz" type="number" step="0.5" min="-12" max="14" disabled data-tip="Timezone offset from UTC in hours (e.g. -5, 5.5)."></label>
-    <label class="field" data-tip="Daylight saving time adjustment on/off.">DST<select id="cfgDst" disabled data-tip="Daylight saving time adjustment on/off."><option value="false">off</option><option value="true">on</option></select></label>
-    <label class="field" data-tip="Enable or disable the board's UI sounds.">Sound<select id="cfgSound" disabled data-tip="Enable or disable the board's UI sounds."><option value="true">on</option><option value="false">off</option></select></label>
-    <label class="field" data-tip="UI sound volume, 0–100.">Sound volume 0–100<input id="cfgSoundVol" type="number" min="0" max="100" disabled data-tip="UI sound volume, 0–100."></label>
-    <label class="field" data-tip="Join WiFi automatically at boot (needs saved networks).">WiFi at startup<select id="cfgWifiStart" disabled data-tip="Join WiFi automatically at boot (needs saved networks)."><option value="false">off</option><option value="true">on</option></select></label>
-    <label class="field" data-tip="App to launch at boot: WebUI, Clock, Sniffer or Wardriving. Empty = main menu.">Startup app (empty = main menu)<input id="cfgStartup" disabled data-tip="App to launch at boot: WebUI, Clock, Sniffer or Wardriving. Empty = main menu."></label>
-    <label class="field" data-tip="Developer mode: exposes extra debug menus and options on the board.">Dev mode<select id="cfgDev" disabled data-tip="Developer mode: exposes extra debug menus and options on the board."><option value="false">off</option><option value="true">on</option></select></label>
-  </div>
-  <details class="screen-settings" id="screenSettings">
-    <summary id="screenSettingsSummary" data-tip="Brightness, dimmer, clock format, menu style, theme and colors. This device has no display; the colors still tint the Navigator tool-screen text.">Screen settings (no display on this device)</summary>
-    <p class="status">This device has no screen, so these are tucked away. They still
-    save to the board, and the theme colors tint the Navigator tool-screen text.</p>
-    <div class="grid">
-    <label class="field" data-tip="Board display brightness, 0–100.">Brightness 0–100<input id="cfgBright" type="number" min="0" max="100" disabled data-tip="Board display brightness, 0–100."></label>
-    <label class="field" data-tip="Screen dimmer timeout in seconds (0 = never dim).">Dimmer (s, 0=never)<input id="cfgDimmer" type="number" min="0" max="60" disabled data-tip="Screen dimmer timeout in seconds (0 = never dim)."></label>
-    <label class="field" data-tip="Use a 24-hour or 12-hour clock on the board.">Clock<select id="cfgClock24" disabled data-tip="Use a 24-hour or 12-hour clock on the board."><option value="true">24h</option><option value="false">12h</option></select></label>
-    <label class="field" data-tip="Board main menu layout: carousel or grid.">Main menu style<select id="cfgMenuStyle" disabled data-tip="Board main menu layout: carousel or grid."><option value="0">carousel</option><option value="1">grid</option></select></label>
-    <label class="field" data-tip="Path to a custom theme file on LittleFS (empty = default theme).">Theme path<input id="cfgTheme" disabled data-tip="Path to a custom theme file on LittleFS (empty = default theme)."></label>
-    <label class="field" data-tip="Primary theme color (stored as RGB565 on the board).">Primary color<input id="cfgPri" type="color" disabled data-tip="Primary theme color (stored as RGB565 on the board)."></label>
-    <label class="field" data-tip="Secondary theme color (stored as RGB565 on the board).">Secondary color<input id="cfgSec" type="color" disabled data-tip="Secondary theme color (stored as RGB565 on the board)."></label>
-    <label class="field" data-tip="Background color (stored as RGB565 on the board).">Background color<input id="cfgBg" type="color" disabled data-tip="Background color (stored as RGB565 on the board)."></label>
-    </div>
-  </details>
-
-  <h3>Saved WiFi networks</h3>
-  <div id="wifiList" class="status">Load settings to see saved networks.</div>
-  <div class="row">
-    <input id="wifiSsid" placeholder="SSID" disabled data-tip="SSID of a WiFi network to save on the board (1–32 chars).">
-    <input id="wifiPwd" placeholder="password" disabled data-tip="Password for the saved WiFi network (may be empty for open networks).">
-    <button id="wifiAdd" disabled data-tip="Add or update this WiFi network in the board's saved networks.">Add / update</button>
-  </div>
-  <h3>Board AP (Bruce AP config page)</h3>
-  <div class="row">
-    <input id="apSsid" placeholder="AP SSID" disabled data-tip="SSID of the board's own WiFi access point for Bruce's AP config page.">
-    <input id="apPwd" placeholder="AP password (8–63)" disabled data-tip="Password for the board's own AP (8–63 chars).">
-    <button id="apSave" disabled data-tip="Save the board AP SSID and password.">Save AP creds</button>
-  </div>
-  <h3>AP config page login</h3>
-  <div class="row">
-    <input id="webuiUser" placeholder="user" disabled data-tip="Login user for Bruce's built-in AP config page (served over the radio).">
-    <input id="webuiPwd" placeholder="password" disabled data-tip="Login password for Bruce's built-in AP config page.">
-    <button id="webuiSave" disabled data-tip="Save the AP config page login.">Save login</button>
-  </div>
-  <p class="status">These credentials are for Bruce's AP config page (served over
-  the radio when you start WebUI) — not for this phone page, which needs no
-  login because the USB cable is the trust boundary.</p>
 </section>
 
 <!-- ================= Terminal ================= -->
@@ -472,9 +505,11 @@
     <button id="termClear" data-tip="Clear the local raw log (does not affect the board).">Clear log</button>
   </div>
   <div id="log"></div>
-  <p class="status">Every line to/from the board. ↑/↓ for history. JSON API:
-  <span class="mac">sys, menu, files, cfg/settings, detector, screen, tool</span> — see docs/DETECTOR.md.</p>
 </section>
+<details class="about" id="aboutBox">
+  <summary id="aboutSummary" data-tip="What the selected/running tool does and how to use it.">About</summary>
+  <div class="about-body" id="aboutBody"></div>
+</details>
 <p class="status">SquachBruce — GQsWorks's fork of the Bruce firmware with the
 SquachWatch detector. Upstream: Bruce and SquachWatch (see docs/DETECTOR.md).</p>
 </main>
@@ -659,9 +694,222 @@ function b64decodeBytes(s) {
 const b64enc = str => b64encodeBytes(new TextEncoder().encode(String(str)));
 const b64dec = s => new TextDecoder().decode(b64decodeBytes(s));
 
+// ---- About: per-tool how-to at the bottom of the page ----
+// [what, [steps], output, limits]. Detail lives here so the chrome
+// above stays terse. Keyed by menu label / panel label / tab name.
+const ABOUT = {
+"Detector": ["Passive WiFi + BLE scan for trackers and surveillance gear (Flock/ALPR, Axon, Meta glasses, AirTags, Tile/Samsung/Google tags, skimmers, drones) using SquachWatch signatures.",
+  ["Start scan (Detector tab, or WiFi → Detector).", "Filter Med + High unless hunting something faint.", "Tap a row to Hunt it; walk and watch RSSI rise toward the device.", "Export history (JSON/CSV) or GPS-tag from the Detector tab."],
+  "Type = matched signature, Conf = match confidence, RSSI closer to 0 = stronger. HIGH rows are the ones to act on.",
+  "LOW matches use shared module-vendor address blocks and false-positive on ordinary dev boards. Passive only: it hears beacons, it cannot see silent devices."],
+"Sniffer": ["Counts WiFi frames in promiscuous mode: packets, beacons, EAPOL, handshakes, deauths.",
+  ["WiFi → Sniffer.", "Watch counters; channel hops 1–13.", "Back to stop."],
+  "Handshakes = distinct APs with a full EAPOL M1–M4 exchange seen. A deauth counter climbing fast means someone is deauthing nearby.",
+  "Counters only here — no pcap capture in this panel. Only sniff networks you own or may test."],
+"Channel Analyzer": ["Per-channel WiFi load sweep, channels 1–11.",
+  ["WiFi → Channel Analyzer.", "Read the bars; pick a quiet channel for your own AP.", "Back to stop."],
+  "Bar = load, yellow tick = recent peak, number = strongest RSSI on that channel.",
+  "Load is frame-count based, not true spectrum occupancy; non-WiFi interference is invisible."],
+"Evil Portal": ["Fake captive-portal AP that records credentials people type into it.",
+  ["WiFi → Evil Portal, pick a template/SSID on the tool screen.", "Panel shows clients, victims and captured credentials live.", "Back, then Exit Portal, to stop."],
+  "Clients = devices joined to the fake AP; victims = submitted the form; credentials are masked per the board setting.",
+  "Only ever run this on your own devices/networks with permission — harvesting real credentials is illegal. Captures stay on the board/USB, nothing is uploaded."],
+"BLE Scan": ["Live list of nearby Bluetooth LE advertisers.",
+  ["Bluetooth → BLE Scan.", "Sorted strongest-first; walk to find a device by RSSI.", "Back to stop."],
+  "Name (if advertised), address, RSSI. Entries expire after ~15 s unseen.",
+  "Many phones randomize BLE addresses, so the same device may reappear under new addresses."],
+"SDR Spectrum": ["Receive-only software-defined radio spectrum view (ESP32-S3 SDR).",
+  ["WiFi → SDR → Spectrum (panel also shows on the RF tab).", "− Freq / + Freq steps 0.1 MHz.", "Back to stop."],
+  "Top graph = live spectrum, below = waterfall history. Peaks are transmissions near the tuned frequency.",
+  "Receive-only, narrow and noisy compared with a real SDR (HackRF etc.). No transmit."],
+"Spectrum": ["Spectrum/RSSI view for the RF module (CC1101 if fitted).",
+  ["RF → Spectrum.", "Watch for peaks at the tuned frequency.", "Back to stop."],
+  "Peaks = RF energy. Without a CC1101 module this shows little.",
+  "Needs RF hardware wired and pins set in System → Advanced → Device pins."],
+"Wifi Atks": ["Bruce WiFi attack menu: deauth, beacon spam, karma, probe attacks and similar.",
+  ["WiFi → Wifi Atks, pick a target/attack on the tool screen.", "Back stops and returns."],
+  "Tool screen text shows targets and attack state.",
+  "Attacks disrupt real networks. Only use on networks you own or are authorized to test; deauth is illegal against others in many places."],
+"NetCut": ["ARP-spoofing tool to cut/limit other clients on a LAN you are joined to.",
+  ["Join the WiFi network first (WiFi → Connect to Wifi).", "WiFi → NetCut, pick a client.", "Back restores and exits."],
+  "Lists LAN clients and their cut/limited state.",
+  "Disrupts other people's connectivity — own network only."],
+"Responder": ["LLMNR/NBT-NS/mDNS poisoner that captures authentication hashes from Windows clients on the LAN.",
+  ["Join the target LAN first.", "WiFi → Responder.", "Captured hashes show on the tool screen / files.", "Back to stop."],
+  "Each capture is a NetNTLM hash you can crack offline.",
+  "Credential capture — authorized testing only."],
+"Scan Hosts": ["ARP scan of the joined WiFi network.",
+  ["Connect to WiFi first.", "WiFi → Scan Hosts."],
+  "IP/MAC list of live hosts on the subnet.",
+  "Only sees the local broadcast domain."],
+"Brucegotchi": ["Pwnagotchi-style passive handshake hunter with a face.",
+  ["WiFi → Brucegotchi.", "Leave it running near WiFi traffic.", "Back to stop."],
+  "Captured handshakes are saved to storage for offline cracking.",
+  "Capturing handshakes from networks you don't own is unauthorized access prep in many jurisdictions."],
+"WiFite": ["Automated WiFi auditing: finds targets and attacks WPS/handshakes.",
+  ["WiFi → WiFite, pick a target.", "Let it run; Back to stop."],
+  "Progress and any recovered keys on the tool screen.",
+  "Own/authorized networks only."],
+"BLE Spam": ["Floods BLE advertisements that trigger pairing popups on nearby phones (Apple/Android/Windows).",
+  ["Bluetooth → BLE Spam, pick a payload.", "Back to stop."],
+  "Nearby devices show pairing prompts; nothing pairs.",
+  "Annoying and can crash older devices. Don't run it around other people."],
+"BLE Suite": ["BLE recon/attack toolkit: scan, spoof, flood and related tests.",
+  ["Bluetooth → BLE Suite, pick a tool.", "Back returns."],
+  "Per-tool results on the tool screen.",
+  "Only test BLE devices you own."],
+"Bad BLE": ["BLE keyboard (BadUSB over Bluetooth): types Ducky scripts into a paired host.",
+  ["Bluetooth → Bad BLE, pair with the host.", "Pick a script from storage.", "Back to stop."],
+  "Host receives keystrokes as if from a keyboard.",
+  "Only run scripts on your own machines."],
+"iBeacon": ["Broadcasts an iBeacon advertisement.",
+  ["Bluetooth → iBeacon.", "Back to stop."],
+  "Nearby scanners see the beacon UUID/RSSI.",
+  "Harmless; range is a few tens of metres."],
+"Ninebot": ["Ninebot scooter BLE interaction (lock/unlock/info on supported models).",
+  ["Bluetooth → Ninebot, pick a nearby scooter.", "Back to stop."],
+  "Scooter state on the tool screen.",
+  "Only your own scooter."],
+"Scan/copy": ["Sub-GHz scan and copy: listens for a remote signal and can replay it (CC1101).",
+  ["RF → Scan/copy, trigger the remote near the board.", "Save or replay from the tool screen.", "Back to stop."],
+  "Decoded protocol/frequency and saved captures.",
+  "Needs CC1101. Replaying other people's remotes (garages, gates) is illegal. Rolling codes won't replay usefully."],
+"Record RAW": ["Records raw sub-GHz RF and replays it (CC1101).",
+  ["RF → Record RAW, trigger the transmitter.", "Save, then replay from the menu.", "Back to stop."],
+  "Raw capture file on storage.",
+  "Needs CC1101; same legality limits as Scan/copy."],
+"ProtoPirate": ["Sub-GHz protocol decoder for common remote protocols (CC1101).",
+  ["RF → ProtoPirate.", "Trigger a remote; read the decode.", "Back to stop."],
+  "Protocol, frequency and payload fields.",
+  "Needs CC1101."],
+"Custom SubGhz": ["Send a custom sub-GHz signal with set frequency/modulation (CC1101).",
+  ["RF → Custom SubGhz, set parameters on the tool screen.", "Transmit, Back to stop."],
+  "Transmission state on the tool screen.",
+  "Transmitting on licensed/regulated bands can be illegal; stay in ISM bands and power limits."],
+"Bruteforce": ["Brute-forces fixed-code sub-GHz remotes (CC1101).",
+  ["RF → Bruteforce, pick protocol/frequency.", "Let it run; Back to stop."],
+  "Current code being tried.",
+  "Trying codes against other people's doors/gates is attempted break-in. Own hardware only."],
+"Jammer": ["RF jammer for the configured band (CC1101).",
+  ["RF → Jammer.", "Back to stop immediately."],
+  "Jamming state on the tool screen.",
+  "Jamming is illegal almost everywhere and blocks emergency/safety signals. Don't use it."],
+"Connect to Wifi": ["Join a WiFi network as a station.",
+  ["WiFi → Connect to Wifi, pick a saved or scanned network.", "Enter the password on the tool screen if asked."],
+  "Connected SSID/IP shows in System info.",
+  "Saved networks are managed in System → Saved WiFi networks."],
+"Start WiFi AP": ["Starts the board's own access point (Bruce AP config page).",
+  ["WiFi → Start WiFi AP.", "Join the AP from a phone/PC; credentials are in System."],
+  "AP SSID/password on the tool screen.",
+  "Uses the radio: detector and WiFi tools stop while the AP runs."],
+"WiFi": ["WiFi tools menu. Detector lives here too.",
+  ["Tap a tool to launch it in this view.", "Back = one level, Home = WiFi root."],
+  "Running tool replaces the menu in this card; panels for Detector/Sniffer/Channel/Evil Portal/SDR.",
+  "One radio owner at a time: launching a tool stops the detector scan."],
+"Bluetooth": ["Bluetooth LE tools menu.",
+  ["Tap a tool to launch it in this view.", "Back = one level, Home = Bluetooth root."],
+  "BLE Scan has a live panel; other tools show native screen text.",
+  "BLE and WiFi share the radio; tools stop the detector."],
+"RF": ["Sub-GHz RF tools menu (CC1101) plus the SDR panel.",
+  ["Tap a tool to launch it in this view.", "Back = one level, Home = RF root."],
+  "SDR spectrum panel shows here; RF tools show native screen text.",
+  "Most RF tools need a CC1101 module wired; pins in System → Advanced."],
+"System": ["Board info, all settings (incl. former Config menu), files and power.",
+  ["Load settings, edit, Save settings.", "Files section: browse/edit/upload/download.", "Power buttons ask before anything destructive."],
+  "Settings round-trip to the board config; passwords only with Show passwords.",
+  "USB access = full control. Factory reset and power actions are confirmed in the page."],
+"Terminal": ["Raw Bruce CLI over USB, with the JSON protocol log.",
+  ["Type a command (help, sys info, detector status…), Enter.", "↑/↓ walks history."],
+  "Every line to/from the board, newest at the bottom.",
+  "Raw CLI can change anything the menus can — same trust as physical access."],
+"Files": ["File manager for LittleFS (and SD if mounted), inside System.",
+  ["Tap a folder to open, Edit/Download/Rename/Delete per file.", "Upload from this phone/PC; editor saves back to the board."],
+  "Sizes in bytes; editor shows text files up to 256 KB.",
+  "Writes are refused while a menu tool runs. SD needs a card slot wired."],
+};
+const ABOUT_ALIAS = { "BLE": "Bluetooth", "Radio Frequency": "RF",
+  "SDR": "SDR Spectrum", "Main Menu": "WiFi" };
+let aboutLabel = "Detector";
+function aboutFor(label) {
+  const key = ABOUT[label] ? label : ABOUT_ALIAS[label];
+  if (key && ABOUT[key]) return { title: key, ...{ a: ABOUT[key] } };
+  return { title: label || "SquachBruce", a: [
+    "Bruce tool: " + (label || "—") + ".",
+    ["Tap it to launch in this view.", "Back leaves to the parent menu; Home returns to the category root."],
+    "Output shows as native screen text above (or a dedicated panel where one exists).",
+    "One radio owner at a time: launching stops the detector. Only test hardware/networks you own or may test."] };
+}
+function updateAbout(label) {
+  if (label) aboutLabel = label;
+  const { title, a } = aboutFor(aboutLabel);
+  $("aboutSummary").textContent = "About: " + title;
+  const body = $("aboutBody");
+  body.innerHTML = "";
+  const p = document.createElement("p"); p.textContent = a[0]; body.appendChild(p);
+  const ol = document.createElement("ol");
+  for (const step of a[1]) { const li = document.createElement("li"); li.textContent = step; ol.appendChild(li); }
+  body.appendChild(ol);
+  const out = document.createElement("p"); out.textContent = "Output: " + a[2]; body.appendChild(out);
+  const lim = document.createElement("p"); lim.textContent = "Limits: " + a[3]; body.appendChild(lim);
+}
+
 // ---- tabs ----
-const TABS = ["Detector", "Navigator", "Files", "System", "Terminal"];
+const TABS = ["Detector", "WiFi", "Bluetooth", "RF", "System", "Terminal"];
+const CATEGORIES = ["WiFi", "Bluetooth", "RF"];
+// Main-menu label / submenu title per category tab (firmware: BleMenu
+// is "BLE" in the main menu, "Bluetooth" as a title; RF title is
+// "Radio Frequency ...").
+const CAT_MENU = { WiFi: { label: "WiFi", title: "WiFi" },
+  Bluetooth: { label: "BLE", title: "Bluetooth" },
+  RF: { label: "RF", title: "Radio Frequency" } };
 let currentTab = "Detector";
+let pendingCategory = "";   // category root we are navigating the board to
+function categoryOfTitle(title) {
+  for (const c of CATEGORIES)
+    if (title === CAT_MENU[c].title || String(title || "").startsWith(CAT_MENU[c].title + " "))
+      return c;
+  return "";
+}
+function atCategoryRoot(cat) {
+  return !!(menuSnap && menuSnap.active && categoryOfTitle(menuSnap.title) === cat &&
+    navPath[navPath.length - 1] === menuSnap.title &&
+    !navPath.some(t => categoryOfTitle(t) && categoryOfTitle(t) !== cat));
+}
+function inCategory(cat) {
+  // Browsing/running somewhere under this category (breadcrumb-based).
+  if (navPath.some(t => categoryOfTitle(t) === cat)) return true;
+  const eff = effectiveTool();
+  if (eff && TOOLS[eff].cat === cat) return true;
+  if (menuRunning === "Detector" && cat === "WiFi") return true;
+  return false;
+}
+// Navigate the board menu to a category root. Browsing elsewhere:
+// home first, then select the category when the main-menu snapshot
+// arrives (advanceCategoryNav). A running tool in another category
+// is stopped first. Already inside the category: leave it alone.
+function goCategory(cat, forceRoot) {
+  if (!connectedNow()) return;
+  if (!forceRoot && inCategory(cat) && !pendingCategory) {
+    send("menu get"); send("tool status"); return;
+  }
+  if (atCategoryRoot(cat) && !menuRunning && !effectiveTool()) {
+    pendingCategory = ""; send("menu get"); return;
+  }
+  pendingCategory = cat;
+  const eff = effectiveTool();
+  if (eff) send("tool stop");
+  send("menu home");   // unwinds tool/submenus to the main menu
+  send("tool status");
+}
+function advanceCategoryNav(j) {
+  if (!pendingCategory || !j.active) return;
+  const cat = pendingCategory;
+  if (categoryOfTitle(j.title) === cat) { pendingCategory = ""; return; }
+  if (j.title !== "Main Menu") return;
+  const item = (j.options || []).find(o => o.label === CAT_MENU[cat].label);
+  if (item) send("menu select " + item.n + " " + j.seq);
+  else pendingCategory = "";
+}
 function showTab(name) {
   currentTab = name;
   for (const t of TABS) {
@@ -669,11 +917,17 @@ function showTab(name) {
     $("tab" + t).ariaPressed = t === name ? "true" : "false";
     $("panel" + t).className = "panel" + (t === name ? " active" : "");
   }
-  if (name === "Navigator" && connectedNow()) { send("menu get"); send("tool status"); }
-  updateScreenStream();  // stream on in Navigator, off elsewhere (no wasted USB)
-  if (name === "Navigator" && connectedNow() && screenOn) send("screen get");
-  if (name === "Files" && connectedNow()) fsList();
-  if (name === "System" && connectedNow()) { send("sys info"); }
+  if (CATEGORIES.includes(name)) {
+    // The one unified card lives in the active category tab.
+    $("catSlot" + name).appendChild($("navCard"));
+    if (connectedNow()) goCategory(name, false);
+  }
+  updateScreenStream();  // stream on in category tabs, off elsewhere
+  if (CATEGORIES.includes(name) && connectedNow() && screenOn) send("screen get");
+  if (name === "System" && connectedNow()) { send("sys info"); fsList(); }
+  if (!CATEGORIES.includes(name)) updateAbout(name);
+  else if (!menuRunning && !effectiveTool()) updateAbout(name);
+  updateNavUi();
 }
 for (const t of TABS) $("tab" + t).onclick = () => showTab(t);
 
@@ -739,16 +993,24 @@ if (document.addEventListener) {
 setInterval(() => { if (lastHuntMs && Date.now() - lastHuntMs > 3000) { $("huntfill").style.width = "0%"; $("huntval").textContent = "— (no signal)"; lastHuntMs = 0; } }, 1000);
 
 const CONNECTED_IDS = ["scanToggle","refresh","clear","filter","huntmac","hunt","huntoff",
-  "menuRefresh","navBack","navHome",
-  "screenToggle","toolSdr","toolChannel","toolSniffer","toolEvilportal","toolBle",
-  "toolStop","sdrFreqDown","sdrFreqUp",
+  "menuRefresh","navBack","navHome","navDetectorStop",
+  "screenToggle","toolStop","sdrFreqDown","sdrFreqUp",
   "fsSelect","fsUp","fsRefresh","fsNewName","fsMkdir","fsUpload",
   "sysRefresh","sysReboot","cfgLoad","cfgSave","cfgBright","cfgDimmer","cfgTmz","cfgDst",
   "cfgClock24","cfgSound","cfgSoundVol","cfgWifiStart","cfgStartup","cfgDev","cfgMenuStyle",
+  "cfgInstantBoot","cfgKeyboardLang","cfgNtp","cfgBleName","cfgRotation",
+  "cfgBadLayout","cfgBadDelay","cfgBadOutput",
+  "bleApiToggle","appStoreBtn","serialUsbBtn","serialUartBtn","factoryResetBtn",
+  "powerSleep","powerDeepSleep","powerOff",
   "cfgTheme","cfgPri","cfgSec","cfgBg","wifiSsid","wifiPwd","wifiAdd",
   "apSsid","apPwd","apSave","webuiUser","webuiPwd","webuiSave","termInput","termSend"];
 function setUi(connected) {
   for (const id of CONNECTED_IDS) $(id).disabled = !connected;
+  for (const inp of document.querySelectorAll(".pinField, .menuToggle"))
+    inp.disabled = !connected;
+  const ledOff = !connected || !(cfgLoaded && cfgLoaded.hasLed);
+  for (const id of ["cfgLedColor","cfgLedBright","cfgLedBlink","cfgLedEffect",
+      "cfgLedSpeed","cfgLedDir"]) if ($(id)) $(id).disabled = ledOff;
   if (!connected) { $("editor").disabled = true; $("editorSave").disabled = true; }
   $("connect").disabled = connected;
   $("connectAll").disabled = connected;
@@ -758,7 +1020,7 @@ function setUi(connected) {
   setPressed($("demo"), !!demoBoard);
   if (!connected) { scanRunning = false; huntMacActive = null; resetScreenToolUi(); }
   updateScanUi(); updateSelectUi(); updateToggleUi(); updateNavUi();
-  $("conn").textContent = demoBoard ? "DEMO MODE — simulated board"
+  $("conn").textContent = demoBoard ? "simulated board"
     : connected ? "connected via " + (transportKind === "webserial" ? "Web Serial" : "WebUSB")
     : "not connected";
 }
@@ -915,22 +1177,24 @@ function drawHuntGraph() {
   ctx.stroke(); ctx.lineWidth = 1;
 }
 
-// ---- Navigator: ONE unified view ----
-// Breadcrumb/title/state header + one control bar (Back/Home/Refresh/
-// Stop/Screen-text) + one content area that swaps in place:
-//   browsing menu -> menu list (+ quick-panel launcher)
-//   tool with panel -> that panel (SDR/channel/sniffer/evilportal/ble)
-//   Detector running -> detector link panel
-//   any other tool -> its screen as crisp native HTML text lines
-//     parsed from the tft_logger draw-call stream (no canvas mirror).
+// ---- Category tabs: ONE unified view ----
+// The card moves into the active WiFi/Bluetooth/RF tab. Breadcrumb/
+// title/state header + one control bar + one content area that swaps
+// in place: menu list -> dedicated panel (Detector/channel/sniffer/
+// evilportal/ble/sdr) -> native tool-screen text. Each fact is shown
+// once: breadcrumb = where, title = what, one short state line.
 let menuSnap = null;
 let menuRunning = "";
 let navPath = [];   // menu titles from Main Menu to current parent menu
 const isMainMenuLabel = label => String(label || "").trim().toLowerCase() === "main menu";
 const isBackLabel = label => String(label || "").trim().toLowerCase() === "back";
-// Display-only filter: "Main Menu"/"Back" entries are hidden (the
-// Back/Home buttons cover them); firmware indices are kept verbatim.
-const isNavHiddenLabel = label => isMainMenuLabel(label) || isBackLabel(label);
+const isFilesLabel = label => String(label || "").trim().toLowerCase() === "files";
+const isConfigLabel = label => String(label || "").trim().toLowerCase() === "config";
+// Display-only filter: "Main Menu"/"Back" (buttons cover them) and
+// "Files"/"Config" (System tab covers them) are hidden in every menu;
+// firmware indices are kept verbatim for select.
+const isNavHiddenLabel = (label, title) => isMainMenuLabel(label) ||
+  isBackLabel(label) || isFilesLabel(label) || isConfigLabel(label);
 function trackNavPath(title) {
   if (!title) return;
   if (isMainMenuLabel(title)) { navPath = [title]; return; }
@@ -949,54 +1213,38 @@ function navMode() {
 function updateNavUi() {
   const mode = navMode(), eff = effectiveTool();
   const runningLabel = eff ? TOOLS[eff].label : menuRunning;
-  // Header: breadcrumb + title + state + radio owner, always truthful.
   const crumb = [...navPath];
   if ((mode === "tool" || mode === "native" || mode === "detector") &&
       runningLabel && crumb[crumb.length - 1] !== runningLabel)
     crumb.push(runningLabel);
-  $("navCrumb").textContent = crumb.length ? crumb.join(" › ") : "Navigator";
+  $("navCrumb").textContent = crumb.join(" › ");
   $("menuTitle").textContent =
     mode === "tool" || mode === "native" || mode === "detector" ? runningLabel
-    : menuSnap && menuSnap.title ? menuSnap.title : "Menu";
-  $("menuState").textContent =
-    mode === "off" ? "not connected"
-    : mode === "menu" ? "browsing · tap an item to launch it"
-    : mode === "waiting" ? "waiting for the board menu… tap Refresh"
-    : "running: " + runningLabel + " · Back leaves to " +
-      (navPath[navPath.length - 1] || "the parent menu");
-  $("navRadio").textContent = !connectedNow() ? ""
-    : eff ? "📻 radio: " + TOOLS[eff].label + " (detector stopped)"
-    : menuRunning === "Detector" || scanRunning ? "📻 radio: Detector scanning"
-    : menuRunning ? "📻 radio: " + menuRunning + " (detector stopped)"
-    : "📻 radio: idle";
-  const hint = toolState.hint ? " " + toolState.hint : "";
-  $("toolState").textContent = !connectedNow()
-    ? "Not connected."
-    : eff ? "▶ " + TOOLS[eff].label + " running — detector stopped (radio has one owner)." + hint
-    : menuRunning === "Detector"
-      ? "▶ Detector running — live detections are on the Detector tab." + hint
-    : menuRunning
-      ? "▶ " + menuRunning + " running — its screen is shown below as native text." + hint
-      : "No tool running. Starting a panel stops the detector — the radio has one owner at a time." + hint;
-  // Content area: exactly one thing at a time.
+    : menuSnap && menuSnap.title ? menuSnap.title
+    : CATEGORIES.includes(currentTab) ? currentTab : "Menu";
+  // One state line, one fact: running tool, or nothing.
+  $("menuState").textContent = !connectedNow() ? "not connected"
+    : mode === "tool" || mode === "native" || mode === "detector"
+      ? "▶ running" + (toolState.hint ? " · " + toolState.hint : "")
+    : mode === "waiting" ? "waiting…"
+    : scanRunning ? "▶ detector scanning" : "";
   $("menuList").style.display = mode === "menu" || mode === "waiting" || mode === "off" ? "block" : "none";
-  $("toolLaunch").style.display = mode === "menu" ? "flex" : "none";
-  for (const [name, t] of Object.entries(TOOLS)) {
-    setPressed($(t.btn), eff === name && connectedNow());
+  for (const [name, t] of Object.entries(TOOLS))
     $(t.panel).style.display = mode === "tool" && eff === name ? "block" : "none";
-  }
   $("toolPanelDetector").style.display = mode === "detector" ? "block" : "none";
+  if (mode === "detector")
+    $("navDetectorState").textContent = scanRunning ? "▶ scanning" : "stopped";
   $("navScreen").style.display = mode === "native" && screenOn ? "block" : "none";
-  // Control bar: Back/Home/Refresh always; Stop only for panels;
-  // Screen-text toggle only when a native tool screen is the content.
   $("toolStop").style.display = mode === "tool" ? "" : "none";
   setPressed($("toolStop"), false);
   $("screenToggle").style.display = mode === "native" ? "" : "none";
   $("screenToggle").textContent = "🖥 Screen text: " + (screenOn ? "on" : "off");
   setPressed($("screenToggle"), screenOn && connectedNow());
-  if (!connectedNow()) $("screenState").textContent = "not connected";
-  else if (!screenOn) $("screenState").textContent = "screen text off (stream stopped)";
-  else if (!screenState.frames) $("screenState").textContent = "waiting for first frame…";
+  $("screenState").textContent = "";
+  // About follows the running tool, else the menu cursor, else tab.
+  if (CATEGORIES.includes(currentTab) &&
+      (mode === "tool" || mode === "native" || mode === "detector"))
+    updateAbout(runningLabel);
 }
 function renderMenu(j) {
   menuSnap = j;
@@ -1008,7 +1256,7 @@ function renderMenu(j) {
   if (j.active) {
     // "Main Menu"/"Back" entries are hidden (Back/Home buttons cover
     // them) but the firmware index o.n is kept verbatim for select.
-    for (const o of (j.options || []).filter(o => !isNavHiddenLabel(o.label))) {
+    for (const o of (j.options || []).filter(o => !isNavHiddenLabel(o.label, j.title))) {
       const btn = document.createElement("button");
       btn.className = "menuitem" + (o.n === j.index ? " cursor" : "");
       btn.textContent = (o.n === j.index ? "▶ " : "") + o.label + (o.selected ? " ✓" : "");
@@ -1017,21 +1265,30 @@ function renderMenu(j) {
       btn.setAttribute("data-tip", o.enabled
         ? "Open “" + o.label + "” on the board (stops the detector unless it's Detector)."
         : "Disabled on the board right now.");
-      btn.onclick = () => send("menu select " + o.n + " " + j.seq);
+      btn.onpointerover = () => updateAbout(o.label);
+      btn.onfocus = () => updateAbout(o.label);
+      btn.onclick = () => { updateAbout(o.label); send("menu select " + o.n + " " + j.seq); };
       list.appendChild(btn);
     }
   } else if (!j.running) {
     const div = document.createElement("div");
     div.className = "status";
-    div.textContent = "No menu yet — board may still be booting. Tap Refresh.";
+    div.textContent = "No menu yet.";
     list.appendChild(div);
   }
+  advanceCategoryNav(j);
   updateNavUi();
 }
 $("menuRefresh").onclick = () => send("menu get");
 $("navBack").onclick = () => send("menu back");
-$("navHome").onclick = () => send("menu home");
+$("navHome").onclick = () => {
+  if (CATEGORIES.includes(currentTab)) goCategory(currentTab, true);
+  else send("menu home");
+};
 $("navDetectorGo").onclick = () => showTab("Detector");
+$("navDetectorStop").onclick = async () => {
+  await send("detector stop"); send("menu back");
+};
 
 // ---- Tool-screen text (tft_logger binlog) + dedicated tool panels ----
 // Protocol: `screen stream on|off`, `screen get` ->
@@ -1108,10 +1365,10 @@ let screenOn = true;            // native screen-text toggle (default on)
 let screenStreamSent = false;   // firmware stream currently enabled by us
 const screenState = { seq: -1, w: 240, h: 135, frames: 0, texts: [], lines: [], errors: 0 };
 function updateScreenStream() {
-  // Stream only while the Navigator is visible: the native text is the
+  // Stream only while a category tab is visible: the native text is the
   // content for panel-less tools, and frames keep screenState fresh so
   // launching one shows its screen immediately. Off = no USB overhead.
-  const want = connectedNow() && currentTab === "Navigator" && screenOn &&
+  const want = connectedNow() && CATEGORIES.includes(currentTab) && screenOn &&
     !document.hidden;
   if (want && !screenStreamSent) {
     screenStreamSent = true;
@@ -1198,8 +1455,8 @@ function renderScreenText() {
     const div = document.createElement("div");
     div.className = "status";
     div.textContent = screenState.frames
-      ? "Tool screen has no text right now — Back/Home above still drive it."
-      : "Waiting for the tool screen…";
+      ? "No screen text."
+      : "Waiting…";
     box.appendChild(div);
     return;
   }
@@ -1248,8 +1505,7 @@ function handleScreen(j, force) {
   if (seq !== null) screenState.seq = Math.max(screenState.seq, seq);
   screenState.frames++;
   screenState.errors += errors;
-  $("screenState").textContent = "screen text · seq " + (seq === null ? "?" : seq) +
-    " · frame " + screenState.frames + (demoBoard ? " · DEMO" : "");
+  $("screenState").textContent = "";
   updateNavUi();
 }
 
@@ -1257,11 +1513,11 @@ function handleScreen(j, force) {
 // `tool status|start <sdr|channel|sniffer|evilportal|ble>|stop|
 //  set <key> <value>`; panel data arrives as {ev:"tool",tool,running,...}.
 const TOOLS = {
-  sdr:        { label: "SDR Spectrum",     btn: "toolSdr",        panel: "toolPanelSdr" },
-  channel:    { label: "Channel Analyzer", btn: "toolChannel",    panel: "toolPanelChannel" },
-  sniffer:    { label: "Sniffer",          btn: "toolSniffer",    panel: "toolPanelSniffer" },
-  evilportal: { label: "Evil Portal",      btn: "toolEvilportal", panel: "toolPanelEvilportal" },
-  ble:        { label: "BLE Scan",         btn: "toolBle",        panel: "toolPanelBle" },
+  sdr:        { label: "SDR Spectrum",     cat: "RF",        panel: "toolPanelSdr" },
+  channel:    { label: "Channel Analyzer", cat: "WiFi",      panel: "toolPanelChannel" },
+  sniffer:    { label: "Sniffer",          cat: "WiFi",      panel: "toolPanelSniffer" },
+  evilportal: { label: "Evil Portal",      cat: "WiFi",      panel: "toolPanelEvilportal" },
+  ble:        { label: "BLE Scan",         cat: "Bluetooth", panel: "toolPanelBle" },
 };
 // Menu labels that map onto a dedicated panel (auto-show on menu launch,
 // even before the first panel event arrives).
@@ -1281,9 +1537,6 @@ function resetScreenToolUi() {
   toolState.data = {}; waterfallRows = 0; menuRunning = ""; navPath = [];
   renderScreenText();
 }
-function startTool(name) { send("tool start " + name); }
-for (const [name, t] of Object.entries(TOOLS))
-  $(t.btn).onclick = () => startTool(name);
 $("toolStop").onclick = () => send("tool stop");
 $("sdrFreqDown").onclick = () => send("tool set freq_down 1");
 $("sdrFreqUp").onclick = () => send("tool set freq_up 1");
@@ -1331,7 +1584,7 @@ function renderSdr(j) {
   }
   const peak = bins.length ? Math.max(...bins) : 0;
   $("sdrStatus").textContent = bins.length + " bins · peak " + Math.round(peak) +
-    "% · waterfall " + waterfallRows + " rows" + (demoBoard ? " · DEMO data" : "");
+    "% · waterfall " + waterfallRows + " rows";
 }
 function renderChannel(j) {
   const load = Array.isArray(j.load) ? j.load : [];
@@ -1359,8 +1612,7 @@ function renderChannel(j) {
     row.appendChild(lab); row.appendChild(bar); row.appendChild(val);
     box.appendChild(row);
   }
-  $("channelStatus").textContent = "scanning ch " + (j.ch || "?") +
-    " · bar = load, yellow tick = peak" + (demoBoard ? " · DEMO data" : "");
+  $("channelStatus").textContent = "ch " + (j.ch || "?");
 }
 function renderSniffer(j) {
   const stats = [["Packets", j.packets], ["EAPOL", j.eapol],
@@ -1379,13 +1631,12 @@ function renderSniffer(j) {
     box.appendChild(div);
   }
   $("snifferStatus").textContent = "ch " + (j.channel ?? "?") + " · mode " +
-    (j.mode || "?") + (demoBoard ? " · DEMO data" : "");
+    (j.mode || "?");
 }
 function renderEvilportal(j) {
   $("evilTitle").textContent = "Evil Portal" + (j.ssid ? " · " + j.ssid : "");
   $("evilStatus").textContent = "SSID " + (j.ssid || "—") + " · clients " +
-    (j.clients ?? 0) + " · victims " + (j.victims ?? 0) +
-    (demoBoard ? " · DEMO data" : "");
+    (j.clients ?? 0) + " · victims " + (j.victims ?? 0);
   const box = $("evilCreds");
   box.innerHTML = "";
   const creds = Array.isArray(j.creds) ? j.creds : [];
@@ -1425,8 +1676,7 @@ function renderBle(j) {
     row.appendChild(a); row.appendChild(b);
     box.appendChild(row);
   }
-  $("bleStatus").textContent = devices.length + " devices, strongest first" +
-    (demoBoard ? " · DEMO data" : "");
+  $("bleStatus").textContent = devices.length + " devices";
 }
 const TOOL_RENDERERS = { sdr: renderSdr, channel: renderChannel,
   sniffer: renderSniffer, evilportal: renderEvilportal, ble: renderBle };
@@ -1434,13 +1684,19 @@ function handleToolEvent(j) {
   if (!TOOLS[j.tool]) return;
   toolState.tool = j.tool;
   toolState.running = !!j.running;
-  if (j.hint) toolState.hint = j.hint;
+  if (j.hint) toolState.hint = cleanHint(j.hint);
   if (j.running) {
     toolState.data[j.tool] = j;
     scanRunning = false; updateScanUi();   // arbitration: detector stopped
     TOOL_RENDERERS[j.tool](j);
   }
   updateNavUi();
+}
+function cleanHint(h) {
+  return String(h || "").replace(/ in Navigator/g, "")
+    .replace(/\(demo\);? ?/g, "").replace(/detector stopped;? ?/g, "")
+    .replace(/radio owned by [^;]+;? ?/g, "").replace(/tool stopped;? ?/g, "")
+    .replace(/no tool running;? ?/g, "").trim();
 }
 function handleToolReply(j) {
   resolvePending(j);
@@ -1450,7 +1706,7 @@ function handleToolReply(j) {
     updateNavUi();
     return;
   }
-  if (j.hint) toolState.hint = j.hint;
+  if (j.hint) toolState.hint = cleanHint(j.hint);
   if (TOOLS[j.tool]) toolState.tool = j.tool;
   if (typeof j.running === "boolean") {
     toolState.running = j.running;
@@ -1632,6 +1888,7 @@ function renderSys(j) {
     ["Detector", j.detector.running ? "scanning (" + j.detector.mode + ", ch " + j.detector.channel + ")" : "stopped"],
     ["AP config page (WebUI)", j.webui ? "running" : "off"],
     ["BLE", j.ble ? "connected/active" : "off"],
+    ["BLE API", j.bleApi ? "on" : "off"],
     ["Menu", j.menuActive ? "active" : j.running ? "tool running: " + j.running : "—"],
   ];
   const div = $("sysInfo");
@@ -1666,7 +1923,53 @@ function renderCfg(j) {
   $("cfgClock24").value = String(j.clock24hr); $("cfgSound").value = String(j.soundEnabled === 1 || j.soundEnabled === true);
   $("cfgSoundVol").value = j.soundVolume;
   $("cfgWifiStart").value = String(j.wifiAtStartup === 1 || j.wifiAtStartup === true);
-  $("cfgStartup").value = j.startupApp;
+  const startupSel = $("cfgStartup");
+  startupSel.innerHTML = "";
+  for (const name of ["", ...(j.startupApps || ["WebUI","Clock","Sniffer","Wardriving"])]) {
+    const o = document.createElement("option");
+    o.value = name; o.textContent = name || "(main menu)";
+    startupSel.appendChild(o);
+  }
+  startupSel.value = j.startupApp || "";
+  $("cfgInstantBoot").value = String(!!j.instantBoot);
+  $("cfgKeyboardLang").value = j.keyboardLang || "QWERTY";
+  $("cfgNtp").value = String(j.automaticTimeUpdateViaNTP !== false);
+  $("cfgBleName").value = j.bleName || "";
+  $("cfgWifiMac").value = j.wifiMac || "";
+  $("cfgEvilNames").value = (j.evilWifiNames || []).join(", ");
+  $("cfgRfModule").value = String(j.rfModule ?? 0);
+  $("cfgRfFreq").value = j.rfFreq ?? 433.92;
+  $("cfgRfFixed").checked = !!j.rfFxdFreq;
+  $("cfgRotation").value = String(j.rotation ?? 1);
+  $("cfgBadLayout").value = j.badUSBBLEKeyboardLayout ?? 0;
+  $("cfgBadDelay").value = j.badUSBBLEKeyDelay ?? 10;
+  $("cfgBadOutput").value = String(j.badUSBBLEShowOutput !== false);
+  // LED: fields only live when the board has an RGB LED.
+  const led = j.led || {};
+  $("ledState").textContent = j.hasLed ? "" : "No RGB LED on this board.";
+  for (const id of ["cfgLedColor","cfgLedBright","cfgLedBlink","cfgLedEffect","cfgLedSpeed","cfgLedDir"])
+    $(id).disabled = !j.hasLed || !connectedNow();
+  if (j.hasLed) {
+    $("cfgLedColor").value = "#" + (led.color >>> 0).toString(16).padStart(6, "0");
+    $("cfgLedBright").value = led.bright; $("cfgLedBlink").value = String(!!led.blink);
+    $("cfgLedEffect").value = String(led.effect); $("cfgLedSpeed").value = led.effectSpeed;
+    $("cfgLedDir").value = String(led.effectDirection || 1);
+  }
+  // Hide/show main-menu apps (disabledMenus).
+  const mt = $("menuToggles"); mt.innerHTML = "";
+  for (const name of (j.menuItems || [])) {
+    const label = document.createElement("label");
+    label.className = "toggle";
+    label.setAttribute("data-tip", "Show " + name + " in the board main menu.");
+    const cb = document.createElement("input");
+    cb.type = "checkbox"; cb.className = "menuToggle"; cb.value = name;
+    cb.checked = !(j.disabledMenus || []).includes(name);
+    cb.disabled = !connectedNow();
+    label.appendChild(cb);
+    label.appendChild(document.createTextNode(name));
+    mt.appendChild(label);
+  }
+  renderPinFields(j.pins || {});
   $("cfgDev").value = String(j.devMode === 1 || j.devMode === true);
   $("cfgMenuStyle").value = String(j.mainMenuStyle);
   $("cfgTheme").value = j.themePath;
@@ -1698,6 +2001,61 @@ function renderCfg(j) {
   }
   $("cfgStatus").textContent = "loaded" + (j.full ? " (passwords shown)" : " (passwords redacted)");
 }
+const PIN_BUSES = [["cc1101","CC1101"],["nrf24","NRF24"],["pn532","PN532"],
+  ["sdcard","SD card"],["spi","SPI"],["i2c","I2C"],["uart","UART"],
+  ["gps","GPS"],["badusb","BadUSB"]];
+function renderPinFields(pins) {
+  const box = $("pinFields"); box.innerHTML = "";
+  const grid = document.createElement("div"); grid.className = "grid";
+  const add = (key, label, value) => {
+    const lab = document.createElement("label");
+    lab.className = "field"; lab.textContent = label;
+    lab.setAttribute("data-tip", "GPIO for " + label + " (-1 = unused). Applies on Save settings; reboot to take effect.");
+    const inp = document.createElement("input");
+    inp.type = "number"; inp.min = -1; inp.max = 48; inp.value = value;
+    inp.className = "pinField"; inp.dataset.pinKey = key;
+    inp.disabled = !connectedNow();
+    inp.setAttribute("data-tip", lab.getAttribute("data-tip"));
+    lab.appendChild(inp); grid.appendChild(lab);
+  };
+  for (const [bus, label] of PIN_BUSES) {
+    const b = pins[bus] || {};
+    for (const field of Object.keys(b)) add("pin_" + bus + "_" + field, label + " " + field, b[field]);
+  }
+  for (const [key, label] of [["pin_irtx","IR TX"],["pin_irrx","IR RX"],
+      ["pin_rftx","RF TX"],["pin_rfrx","RF RX"],["pin_buzzer","Buzzer"],
+      ["pin_ibutton","iButton"]]) {
+    const src = { pin_irtx:"irTx", pin_irrx:"irRx", pin_rftx:"rfTx",
+      pin_rfrx:"rfRx", pin_buzzer:"buzzer", pin_ibutton:"iButton" }[key];
+    add(key, label, pins[src] ?? -1);
+  }
+  box.appendChild(grid);
+}
+$("bleApiToggle").onclick = async () => {
+  const r = await request("sys bleapi toggle", "sys.bleapi");
+  $("cfgStatus").textContent = r.ok ? "BLE API " + (r.bleApi ? "on" : "off") : r.error;
+  setPressed($("bleApiToggle"), !!(r.ok && r.bleApi));
+};
+$("appStoreBtn").onclick = async () => {
+  const r = await request("sys appstore", "sys.appstore");
+  $("cfgStatus").textContent = r.ok ? "app store installed" : r.error;
+};
+$("serialUsbBtn").onclick = () => send("sys serial usb");
+$("serialUartBtn").onclick = () => {
+  if (confirm("Switch serial to UART? This page will stop hearing the board."))
+    send("sys serial uart");
+};
+$("factoryResetBtn").onclick = () => {
+  if (confirm("Factory reset? Config is backed up and the board restarts."))
+    send("sys factory_reset");
+};
+$("powerSleep").onclick = () => send("sys power sleep");
+$("powerDeepSleep").onclick = () => {
+  if (confirm("Deep sleep until wake pin/reset?")) send("sys power deepsleep");
+};
+$("powerOff").onclick = () => {
+  if (confirm("Power off the board?")) send("sys power off");
+};
 $("cfgFull").onchange = updateToggleUi;
 $("cfgLoad").onclick = () => send("cfg get" + ($("cfgFull").checked ? " full" : ""));
 $("cfgSave").onclick = async () => {
@@ -1708,7 +2066,27 @@ $("cfgSave").onclick = async () => {
     ["soundVolume", $("cfgSoundVol").value], ["wifiAtStartup", $("cfgWifiStart").value],
     ["startupApp", $("cfgStartup").value], ["devMode", $("cfgDev").value],
     ["mainMenuStyle", $("cfgMenuStyle").value], ["themePath", $("cfgTheme").value],
+    ["instantBoot", $("cfgInstantBoot").value],
+    ["keyboardLang", $("cfgKeyboardLang").value],
+    ["automaticTimeUpdateViaNTP", $("cfgNtp").value],
+    ["bleName", $("cfgBleName").value], ["rotation", $("cfgRotation").value],
+    ["wifiMac", $("cfgWifiMac").value.trim()],
+    ["evilWifiNames", $("cfgEvilNames").value.trim()],
+    ["rfModule", $("cfgRfModule").value], ["rfFreq", $("cfgRfFreq").value],
+    ["rfFxdFreq", $("cfgRfFixed").checked ? "1" : "0"],
+    ["badUSBBLEKeyboardLayout", $("cfgBadLayout").value],
+    ["badUSBBLEKeyDelay", $("cfgBadDelay").value],
+    ["badUSBBLEShowOutput", $("cfgBadOutput").value],
+    ["disabledMenus", [...document.querySelectorAll(".menuToggle")]
+      .filter(cb => !cb.checked).map(cb => cb.value).join(",")],
   ];
+  if (cfgLoaded && cfgLoaded.hasLed) sets.push(
+    ["ledColor", String(parseInt($("cfgLedColor").value.slice(1), 16))],
+    ["ledBright", $("cfgLedBright").value], ["ledBlinkEnabled", $("cfgLedBlink").value],
+    ["ledEffect", $("cfgLedEffect").value], ["ledEffectSpeed", $("cfgLedSpeed").value],
+    ["ledEffectDirection", $("cfgLedDir").value]);
+  for (const inp of document.querySelectorAll(".pinField"))
+    sets.push([inp.dataset.pinKey, inp.value]);
   try {
     for (const [k, v] of sets) {
       const r = await request("cfg set " + k + " " + b64enc(v), "cfg.set");
@@ -1808,6 +2186,7 @@ function handleLine(line) {
     resolvePending(j);
     if (j.ok) { renderSys(j);
       if (j.detector) { scanRunning = !!j.detector.running; updateScanUi(); }
+      setPressed($("bleApiToggle"), !!j.bleApi);
     } else $("sysStatus").textContent = j.error;
   } else if (j.cmd === "cfg.get") {
     resolvePending(j);
@@ -1858,13 +2237,18 @@ const DEMO_SCENARIO = [
   { at:13000, life:45000, gap:35000, mac:"60:60:1F:0A:0B:0C", type:"DRONE",     conf:"med",  rssi:-76, ch:0,  ble:true,  name:"",             vendor:"DJI" },
 ];
 const DEMO_MENUS = {
-  "Main Menu": { type: 0, items: ["WiFi", "Bluetooth", "RF", "Files", "Config"] },
-  "WiFi": { type: 1, items: ["Detector", "Sniffer", "Evil Portal", "Channel Analyzer", "Config", "Main Menu"] },
-  "Bluetooth": { type: 1, items: ["BLE Scan", "BLE Spam", "Main Menu"] },
-  "RF": { type: 1, items: ["SDR Spectrum", "SubGHz RX", "SubGHz TX", "Main Menu"] },
+  "Main Menu": { type: 0, items: ["WiFi", "BLE", "RF", "NRF24", "IR", "RFID", "Files", "Config"] },
+  "WiFi": { type: 1, items: ["Detector", "Wifi Atks", "Evil Portal", "Sniffer", "Channel Analyzer", "SDR", "Config", "Main Menu"] },
+  "Bluetooth": { type: 1, items: ["BLE Scan", "BLE Spam", "BLE Suite", "Main Menu"] },
+  "Radio Frequency": { type: 1, items: ["Scan/copy", "Record RAW", "Spectrum", "Bruteforce", "Jammer", "Config", "Main Menu"] },
+  "NRF24": { type: 1, items: ["NRF24 Scan", "Main Menu"] },
+  "IR": { type: 1, items: ["IR RX", "IR TX", "Main Menu"] },
+  "RFID": { type: 1, items: ["Read Tag", "Main Menu"] },
   "Files": { type: 1, items: ["LittleFS", "SD Card", "Main Menu"] },
   "Config": { type: 1, items: ["Display & UI", "WiFi Config", "Power Menu", "Back"] },
+  "SDR": { type: 1, items: ["Spectrum", "Back"] },
 };
+const DEMO_MENU_ALIAS = { "BLE": "Bluetooth", "RF": "Radio Frequency" };
 function demoObj(sim) {
   return { mac:sim.mac, type:sim.type, conf:sim.conf, rssi:Math.round(sim.rssi),
     peak:Math.round(sim.peak), ch:sim.ch, ble:sim.ble, name:sim.name, vendor:sim.vendor,
@@ -1929,13 +2313,15 @@ function demoGoHome() {
 }
 function demoSelect(n) {
   const b = demoBoard, label = DEMO_MENUS[b.menuTitle].items[n];
+  if (label === "Spectrum" && b.menuTitle === "SDR") { demoStartTool("sdr"); return; }
   if (MENU_TOOL_PANELS[label]) { demoStartTool(MENU_TOOL_PANELS[label]); return; }
   if (label === "Main Menu") { demoGoHome(); return; }
   if (label === "Back") { demoGoBack(); return; }
-  if (DEMO_MENUS[label]) {
-    if (b.running && label !== "Detector") b.running = false; // arbitration
+  if (DEMO_MENUS[label] || DEMO_MENU_ALIAS[label]) {
+    // navigation keeps the detector running
     (b.menuStack ||= []).push({ title: b.menuTitle, index: n });
-    b.menuTitle = label; b.menuIndex = 0; b.menuActive = true; b.menuRunning = "";
+    b.menuTitle = DEMO_MENU_ALIAS[label] || label;
+    b.menuIndex = 0; b.menuActive = true; b.menuRunning = "";
   } else {
     if (b.running && label !== "Detector") b.running = false; // arbitration
     b.menuActive = false; b.menuRunning = label;
@@ -2112,7 +2498,15 @@ function demoCfgObj(full) {
     secColor:c.secColor, bgColor:c.bgColor, themePath:c.themePath,
     wifiAp:{ ssid:c.apSsid, pwd:red(c.apPwd) }, webUI:{ user:c.webuiUser, pwd:red(c.webuiPwd) },
     wifi:Object.entries(c.wifi).map(([ssid, pwd]) => ({ ssid, pwd:red(pwd) })),
-    disabledMenus:c.disabledMenus };
+    instantBoot:c.instantBoot, keyboardLang:c.keyboardLang,
+    automaticTimeUpdateViaNTP:c.automaticTimeUpdateViaNTP,
+    badUSBBLEKeyboardLayout:c.badUSBBLEKeyboardLayout,
+    badUSBBLEKeyDelay:c.badUSBBLEKeyDelay, badUSBBLEShowOutput:c.badUSBBLEShowOutput,
+    bleName:c.bleName, wifiMac:c.wifiMac, evilWifiNames:c.evilWifiNames,
+    rfModule:c.rfModule, rfFreq:c.rfFreq, rfFxdFreq:c.rfFxdFreq, rotation:c.rotation, hasLed:c.hasLed, led:c.led,
+    startupApps:["WebUI","Clock","Sniffer","Wardriving"],
+    menuItems:["WiFi","BLE","RF","NRF24","IR","RFID","Files","Config"],
+    pins:c.pins, disabledMenus:c.disabledMenus };
 }
 function demoCommand(line) {
   const b = demoBoard, t = line.trim().split(/\s+/);
@@ -2171,6 +2565,31 @@ function demoCommand(line) {
   }
 
   if (head === "sys") {
+    if (sub === "power") {
+      const a = (t[2] || "").toLowerCase();
+      if (!["sleep","deepsleep","off"].includes(a))
+        return err("sys.power", "sys power sleep|deepsleep|off");
+      if (a === "sleep") b.cfg.sleeping = true;
+      return reply({ ok:true, cmd:"sys.power", action:a });
+    }
+    if (sub === "bleapi") {
+      const a = (t[2] || "").toLowerCase();
+      if (a === "on") b.cfg.bleApi = true;
+      else if (a === "off") b.cfg.bleApi = false;
+      else if (a === "toggle" || a === "") b.cfg.bleApi = !b.cfg.bleApi;
+      else return err("sys.bleapi", "sys bleapi on|off|toggle");
+      return reply({ ok:true, cmd:"sys.bleapi", bleApi:b.cfg.bleApi });
+    }
+    if (sub === "serial") {
+      if (!b.cfg.devMode) return err("sys.serial", "dev mode off");
+      const a = (t[2] || "").toLowerCase();
+      if (!["usb","uart"].includes(a)) return err("sys.serial", "sys serial usb|uart");
+      return reply({ ok:true, cmd:"sys.serial", serial:a });
+    }
+    if (sub === "factory_reset")
+      return reply({ ok:true, cmd:"sys.factory_reset" });
+    if (sub === "appstore")
+      return reply({ ok:true, cmd:"sys.appstore", installed:true });
     if (sub === "reboot") {
       reply({ ok:true, cmd:"sys.reboot" });
       b.running = false; b.menuTitle = "Main Menu"; b.menuIndex = 0;
@@ -2180,7 +2599,9 @@ function demoCommand(line) {
       demoMenuChanged();
       return;
     }
-    if (sub !== "info" && sub !== "") return err("sys", "sys info|reboot");
+    if (sub !== "info" && sub !== "")
+      return err("sys", "sys info|reboot|power <sleep|deepsleep|off>|bleapi <on|off|toggle>|serial <usb|uart>|factory_reset|appstore");
+    b.cfg.sleeping = false;
     const used = Object.values(b.files).reduce((a, f) => a + (f.data ? f.data.length : 0), 0);
     reply({ ok:true, cmd:"sys.info", version:"dev", commit:"Homebrew",
       device:"ESP32-S3 DevkitC (demo)", chip:"ESP32-S3", chipRev:2, cores:2, cpuMHz:240,
@@ -2189,7 +2610,8 @@ function demoCommand(line) {
       littlefs:{ mounted:true, total:10485760, used:used + 200000 },
       sd:{ mounted:false, total:0, used:0 },
       wifi:{ mode:b.running ? "off" : "off", ssid:"", ip:"", rssi:0, mac:"AA:BB:CC:DD:EE:FF" },
-      detector:demoStatus(), webui:false, ble:false,
+      detector:demoStatus(), webui:false, ble:false, bleApi:b.cfg.bleApi,
+      sleeping:b.cfg.sleeping,
       menuActive:b.menuActive, running:b.menuRunning });
     return;
   }
@@ -2366,7 +2788,45 @@ function demoCommand(line) {
         const n = parseInt(v, 10);
         if (!(n >= 0 && n <= 65535)) return err("cfg.set", key + " 0..65535 (RGB565)");
         c[key] = n;
-      } else if (key === "disabledMenus") c.disabledMenus = v ? v.split(",").map(s => s.trim()).filter(Boolean) : [];
+      } else if (["instantBoot","automaticTimeUpdateViaNTP","badUSBBLEShowOutput"].includes(key)) {
+        if (!["true","false","1","0","on","off"].includes(v.toLowerCase()))
+          return err("cfg.set", "unknown key or bad value: " + key);
+        const bv = ["true","1","on"].includes(v.toLowerCase());
+        c[key] = key === "instantBoot" ? (bv ? 1 : 0) : bv;
+      } else if (key === "keyboardLang") {
+        if (!["QWERTY","AZERTY","QWERTZ"].includes(v))
+          return err("cfg.set", "keyboardLang QWERTY|AZERTY|QWERTZ");
+        c.keyboardLang = v;
+      } else if (["badUSBBLEKeyboardLayout","badUSBBLEKeyDelay","rotation"].includes(key)) {
+        const hi = { badUSBBLEKeyboardLayout:20, badUSBBLEKeyDelay:1000, rotation:3 }[key];
+        const n = parseInt(v, 10);
+        if (!(n >= 0 && n <= hi)) return err("cfg.set", "unknown key or bad value: " + key);
+        c[key] = n;
+      } else if (key === "bleName") {
+        if (!v || v.length > 30) return err("cfg.set", "bleName 1..30 chars");
+        c.bleName = v;
+      } else if (key === "wifiMac") {
+        if (v && v.length !== 17) return err("cfg.set", "wifiMac bad MAC");
+        c.wifiMac = v;
+      } else if (key === "evilWifiNames") {
+        c.evilWifiNames = v.split(",").map(x => x.trim()).filter(Boolean);
+      } else if (key === "rfModule" && (v === "0" || v === "1")) c.rfModule = Number(v);
+      else if (key === "rfFreq" && Number(v) >= 300 && Number(v) <= 928) c.rfFreq = Number(v);
+      else if (key === "rfFxdFreq") c.rfFxdFreq = v === "1" || v === "true";
+      else if (key.startsWith("pin_")) {
+        const n = parseInt(v, 10), rest = key.slice(4);
+        const singles = { irtx:"irTx", irrx:"irRx", rftx:"rfTx", rfrx:"rfRx",
+          buzzer:"buzzer", ibutton:"iButton" };
+        if (!(n >= -1 && n <= 48)) return err("cfg.set", "bad pin key/value: " + key);
+        if (singles[rest]) c.pins[singles[rest]] = n;
+        else if (rest.includes("_")) {
+          const i = rest.lastIndexOf("_"), bus = rest.slice(0, i), field = rest.slice(i + 1);
+          if (!c.pins[bus] || typeof c.pins[bus] !== "object" || !(field in c.pins[bus]))
+            return err("cfg.set", "bad pin key/value: " + key);
+          c.pins[bus][field] = n;
+        } else return err("cfg.set", "bad pin key/value: " + key);
+      }
+      else if (key === "disabledMenus") c.disabledMenus = v ? v.split(",").map(s => s.trim()).filter(Boolean) : [];
       else return err("cfg.set", "unknown key or bad value: " + key);
       return reply({ ok:true, cmd:"cfg.set", key });
     }
@@ -2424,9 +2884,7 @@ function demoCommand(line) {
   }
 
   if (head === "tool") {
-    const hint = () => b.toolRunning
-      ? "detector stopped (demo); radio owned by " + TOOLS[b.tool].label
-      : "no tool running (demo)";
+    const hint = () => "";
     if (sub === "status" || sub === "")
       return reply({ ok:true, cmd:"tool.status", tool:b.tool,
         running:b.toolRunning, hint:hint() });
@@ -2435,14 +2893,14 @@ function demoCommand(line) {
       if (!TOOLS[name])
         return err("tool.start", "tool start <sdr|channel|sniffer|evilportal|ble>");
       reply({ ok:true, cmd:"tool.start", tool:name, running:true,
-        hint:"detector stopped (demo); radio owned by " + TOOLS[name].label });
+        hint:"" });
       demoStartTool(name);
       return;
     }
     if (sub === "stop") {
       const was = b.tool, wasRunning = b.toolRunning || (!b.menuActive && !!b.menuRunning);
       reply({ ok:true, cmd:"tool.stop", tool:was, running:false,
-        hint:wasRunning ? "tool stopped (demo)" : "no tool running (demo)" });
+        hint:"" });
       if (b.toolRunning) demoStopTool();
       else if (!b.menuActive && b.menuRunning) demoGoBack();
       return;
@@ -2536,7 +2994,20 @@ async function startDemo() {
       soundVolume:100, wifiAtStartup:0, startupApp:"", devMode:0, mainMenuStyle:0,
       priColor:0xF800, secColor:0x07E0, bgColor:0, themePath:"",
       apSsid:"BruceNet", apPwd:"brucenet", webuiUser:"admin", webuiPwd:"bruce",
-      wifi:{ "HomeWiFi":"demo-password" }, disabledMenus:[] },
+      wifi:{ "HomeWiFi":"demo-password" }, disabledMenus:[],
+      instantBoot:0, keyboardLang:"QWERTY", automaticTimeUpdateViaNTP:true,
+      badUSBBLEKeyboardLayout:0, badUSBBLEKeyDelay:10, badUSBBLEShowOutput:true,
+      bleName:"Keyboard_DEMO", wifiMac:"", evilWifiNames:[], rfModule:0,
+      rfFreq:433.92, rfFxdFreq:true, rotation:1, hasLed:false, led:null,
+      bleApi:false, sleeping:false,
+      pins:{ cc1101:{sck:-1,miso:-1,mosi:-1,cs:-1,io0:-1,io2:-1},
+        nrf24:{sck:-1,miso:-1,mosi:-1,cs:-1,io0:-1,io2:-1},
+        pn532:{sck:-1,miso:-1,mosi:-1,cs:-1,io0:-1,io2:-1},
+        sdcard:{sck:-1,miso:-1,mosi:-1,cs:-1,io0:-1,io2:-1},
+        spi:{sck:-1,miso:-1,mosi:-1,cs:-1,io0:-1,io2:-1},
+        i2c:{sda:8,scl:9}, uart:{rx:-1,tx:-1}, gps:{rx:-1,tx:-1},
+        badusb:{rx:-1,tx:-1}, irTx:-1, irRx:-1, rfTx:8, rfRx:9,
+        buzzer:-1, iButton:0 } },
     script:DEMO_SCENARIO.map((s, i) => ({ ...s, phase:i * 1.7, present:false, nextAt:s.at, lostAt:0 })) };
   detections.clear(); render();
   $("demobanner").style.display = "block";
@@ -2552,7 +3023,7 @@ async function startDemo() {
   await send("detector start");
   await send("detector list");
   updateScreenStream();
-  if (currentTab === "Navigator" && screenOn) await send("screen get");
+  if (CATEGORIES.includes(currentTab) && screenOn) await send("screen get");
 }
 function stopDemo() {
   if (!demoBoard) return;
@@ -2561,7 +3032,7 @@ function stopDemo() {
   $("demobanner").style.display = "none";
   $("demo").textContent = "Demo (simulated board)";
   $("devstatus").textContent = "";
-  $("menuState").textContent = "not connected";
+  $("menuState").textContent = "";
   $("huntfill").style.width = "0%"; $("huntval").textContent = "—";
   setUi(false);
   log("demo mode ended");
@@ -2590,16 +3061,11 @@ function transportCandidates() {
 const transportLabel = kind => kind === "webserial" ? "Web Serial" : "WebUSB";
 function updateTransportHint() {
   const choice = $("transport").value || "auto";
-  const android = isAndroidPlatform();
   $("transportHint").textContent =
-    choice === "webusb" ? "Transport: WebUSB (CDC-ACM over bulk endpoints). " +
-      "Best on Android Chrome; on Windows the OS CDC driver may block the claim — try Web Serial there."
-    : choice === "webserial" ? "Transport: Web Serial (OS serial/COM port). " +
-      "Best on PC Chrome/Edge. On Android this picker only lists Bluetooth devices, so it cannot reach the USB board."
-    : android ? "Transport: Auto → WebUSB on Android (Chrome + USB-C cable to the board's native USB port). " +
-      "The radio only scans; all data here arrived over the cable."
-    : "Transport: Auto → Web Serial on PC (Chrome/Edge + USB cable; pick the board's COM/serial port). " +
-      "The radio only scans; all data here arrived over the cable.";
+    choice === "webusb" ? "Transport: WebUSB."
+    : choice === "webserial" ? "Transport: Web Serial. On Android the picker only lists Bluetooth."
+    : isAndroidPlatform() ? "Auto → WebUSB on Android."
+    : "Auto → Web Serial on PC.";
 }
 
 // Shared byte->line splitter for both transports (fragmented packets and
@@ -2681,7 +3147,7 @@ async function postConnect(label) {
   await send("menu get");
   await send("sys info");
   updateScreenStream();
-  if (currentTab === "Navigator" && screenOn) await send("screen get");
+  if (CATEGORIES.includes(currentTab) && screenOn) await send("screen get");
 }
 
 async function connectWebUsb(useFilter) {
