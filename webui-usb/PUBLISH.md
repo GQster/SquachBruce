@@ -51,12 +51,16 @@ The page has a built-in simulated board. After publishing:
    — or open the plain URL and tap **Demo (simulated board)**.
 2. A yellow **DEMO MODE** banner shows; fake detections (Flock, AirTag,
    Meta glasses, deauth alarm, evil twin, …) stream in over ~15 seconds.
-3. Everything works against the sim, all tabs: Detector (Start/Stop,
-   Filter "All" reveals low-confidence skimmer/camera, tap a row to hunt,
-   history export), Navigator (tap WiFi → Sniffer; detector stops —
-   arbitration; Back returns), Files (edit notes.txt and Save, mkdir,
-   rename, delete; SD shows not mounted), System (sys info, Load/Save
-   settings, WiFi/AP creds), Terminal (`sys info`, `menu get`, ↑ history).
-4. Tap **Exit demo** to return to the real Connect USB flow.
+3. Everything works against the sim, all tabs: Detector (single Start/Stop
+   toggle, Filter "All" reveals low-confidence skimmer/camera, tap a row
+   to hunt, history export), Navigator (tap WiFi → Sniffer directly; the
+   Up/Down/Select buttons are gone; detector stops — arbitration; Back
+   returns), Files (edit notes.txt and Save, mkdir, rename, delete; SD
+   shows not mounted), System (sys info, Load/Save settings, WiFi/AP
+   creds), Terminal (`sys info`, `menu get`, ↑ history).
+4. Tooltips work on touch too: on desktop hover any control; on a phone
+   long-press a control (~0.5 s), or tap **? Tips** then tap any control
+   to see what it does without activating it. Tap **? Tips** again to exit.
+5. Tap **Exit demo** to return to the real Connect USB flow.
 
 Demo data is fake and labeled as such; nothing leaves the device.

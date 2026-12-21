@@ -4,8 +4,17 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+PY=python3
+if ! command -v "$PY" >/dev/null 2>&1; then
+  PY=python
+  if ! command -v "$PY" >/dev/null 2>&1; then
+    echo "ERROR: python3/python not found; simulator tests cannot run" >&2
+    exit 1
+  fi
+fi
+
 echo "== python: simulator + protocol conformance =="
-python3 -m unittest test_simulator test_conformance -v
+"$PY" -m unittest test_simulator test_conformance -v
 
 echo "== docs/ published copies match webui-usb/ canonical =="
 for f in index.html manifest.webmanifest sw.js; do

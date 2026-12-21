@@ -81,6 +81,12 @@
     overflow:auto; font:13px ui-monospace, monospace; white-space:pre-wrap; word-break:break-all; }
   #demobanner { display:none; background:#5b431a; color:#ffd9a2; border-bottom:1px solid #8a6a2a;
     padding:10px 16px; font-weight:700; text-align:center; }
+  /* Custom tooltips: hover on desktop, long-press or ? Tips tap on touch. */
+  #tipbubble { position:fixed; z-index:80; display:none; left:6px; top:6px; max-width:min(300px, calc(100vw - 16px));
+    background:#1f2937; color:#e6edf3; border:1px solid #4b5563; border-radius:8px; padding:8px 10px;
+    font-size:13px; line-height:1.35; box-shadow:0 8px 24px rgba(0,0,0,.5); pointer-events:none; }
+  body.tips-on [data-tip] { outline:2px dashed #22c55e; outline-offset:2px; cursor:help; }
+  body [data-tip]:not(input):not(textarea) { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
   nav.tabs { display:flex; gap:6px; padding:8px 10px; max-width:900px; margin:0 auto;
     overflow-x:auto; flex-wrap:nowrap; scrollbar-width:none; position:sticky; top:0; z-index:5;
     background:#0b0f14; border-bottom:1px solid #1f2937; }
@@ -136,35 +142,35 @@
 <header>
   <h1>🦈 Bruce</h1>
   <span class="status" id="conn">not connected</span>
-  <label class="status">Transport
-    <select id="transport" title="Auto: Web Serial on PC, WebUSB on Android">
+  <label class="status" data-tip="Transport to the board: Auto picks Web Serial on PC and WebUSB on Android.">Transport
+    <select id="transport" data-tip="Transport to the board: Auto (Web Serial on PC, WebUSB on Android), WebUSB (CDC-ACM over bulk endpoints; Android Chrome), or Web Serial (OS COM port; PC Chrome/Edge).">
       <option value="auto" selected>Auto</option>
       <option value="webusb">WebUSB</option>
       <option value="webserial">Web Serial</option>
     </select>
   </label>
-  <button id="connect">Connect USB</button>
-  <button id="connectAll" title="Picker without VID filter">Show all devices/ports</button>
-  <button id="demo" title="Simulated board, no hardware needed">Demo (simulated board)</button>
+  <button id="connect" data-tip="Connect to the board over USB. Opens a device/port picker filtered to Espressif VID 0x303A.">Connect USB</button>
+  <button id="connectAll" data-tip="Picker without the Espressif VID filter: show every USB device/port. Use if the board isn't listed.">Show all devices/ports</button>
+  <button id="tips" aria-pressed="false" data-tip="Tips mode: tap any control to see what it does without activating it. On touch, you can also long-press any control for its tooltip.">? Tips</button>
+  <button id="demo" data-tip="Toggle a simulated board inside the page: every tab works with fake data, no hardware needed.">Demo (simulated board)</button>
 </header>
 <div id="demobanner">⚠ DEMO MODE — simulated board, all data is fake</div>
 <nav class="tabs">
-  <button id="tabDetector" class="active">Detector</button>
-  <button id="tabNavigator">Navigator</button>
-  <button id="tabFiles">Files</button>
-  <button id="tabSystem">System</button>
-  <button id="tabTerminal">Terminal</button>
+  <button id="tabDetector" class="active" data-tip="Detector: live WiFi/BLE detections, hunt RSSI meter, history exports.">Detector</button>
+  <button id="tabNavigator" data-tip="Navigator: live mirror of the board's menu — tap items to launch tools on the board.">Navigator</button>
+  <button id="tabFiles" data-tip="Files: browse, edit, upload/download, rename and delete files on LittleFS or SD.">Files</button>
+  <button id="tabSystem" data-tip="System: board info, settings editor, saved WiFi, AP/WebUI logins, reboot.">System</button>
+  <button id="tabTerminal" data-tip="Terminal: raw Bruce CLI and the JSON protocol log.">Terminal</button>
 </nav>
 <main>
 <!-- ================= Detector ================= -->
 <section class="panel active" id="panelDetector">
   <div class="row">
-    <button id="start" disabled>▶ Start scan</button>
-    <button id="stop" disabled>■ Stop</button>
-    <button id="refresh" disabled>↻ List</button>
-    <button id="clear" disabled>Clear</button>
-    <label>Filter
-      <select id="filter" disabled>
+    <button id="scanToggle" disabled data-tip="Start scanning WiFi + BLE full-time (channel hops 1–13). Stops the board's AP config page; tap again to stop.">▶ Start scan</button>
+    <button id="refresh" disabled data-tip="Reload the detection list and status from the board (detector list + status).">↻ List</button>
+    <button id="clear" disabled data-tip="Clear the board's detection list and the rows shown here.">Clear</button>
+    <label data-tip="Minimum confidence shown. LOW rows use shared module-vendor OUIs and can false-positive on ordinary dev boards.">Filter
+      <select id="filter" disabled data-tip="Minimum confidence shown: High only, Med + High (default), or All incl. low-confidence matches.">
         <option value="high">High only</option>
         <option value="med" selected>Med + High</option>
         <option value="low">All (incl. low)</option>
@@ -173,29 +179,36 @@
     <span class="status" id="devstatus"></span>
   </div>
   <div class="row">
-    <input id="huntmac" placeholder="Hunt MAC AA:BB:CC:DD:EE:FF" size="24" disabled>
-    <button id="hunt" disabled>Hunt</button>
-    <button id="huntoff" disabled>Hunt off</button>
-    <div id="huntbar"><div id="huntfill"></div></div>
+    <input id="huntmac" placeholder="Hunt MAC AA:BB:CC:DD:EE:FF" size="24" disabled data-tip="MAC of the device to track (AA:BB:CC:DD:EE:FF). Tap a detection row to fill this in.">
+    <button id="hunt" disabled data-tip="Lock onto the hunt MAC and stream its RSSI ~4×/s. Auto-starts the scan if stopped.">Hunt</button>
+    <button id="huntoff" disabled data-tip="Stop hunting and reset the RSSI meter.">Hunt off</button>
+    <div id="huntbar" data-tip="Live RSSI of the hunted device: -100 dBm = 0%, -30 dBm = 100%."><div id="huntfill"></div></div>
     <span class="status" id="huntval">—</span>
   </div>
-  <canvas id="huntgraph" width="800" height="180"></canvas>
+  <canvas id="huntgraph" width="800" height="180" data-tip="RSSI of the hunted device over the last 60 seconds."></canvas>
   <table>
-    <thead><tr><th>Type</th><th>Conf</th><th>RSSI</th><th>Name / Vendor</th><th>MAC</th><th>Seen</th></tr></thead>
+    <thead><tr>
+      <th data-tip="Matched surveillance/tracker signature (FLOCK, AIRTAG, AXON, …).">Type</th>
+      <th data-tip="Match confidence: high, med or low.">Conf</th>
+      <th data-tip="Signal strength in dBm (closer to 0 = stronger).">RSSI</th>
+      <th data-tip="SSID or BLE name and the matched vendor label.">Name / Vendor</th>
+      <th data-tip="BSSID (WiFi) or BLE address. Tap a row to hunt this MAC.">MAC</th>
+      <th data-tip="How many times this device has been seen.">Seen</th>
+    </tr></thead>
     <tbody id="rows"><tr><td colspan="6" class="status">No detections yet. Connect, then Start scan.</td></tr></tbody>
   </table>
   <div class="card">
     <div class="big">Phone offload</div>
     <div class="row">
-      <label class="toggle" id="gpsLabel"><input type="checkbox" id="gpsToggle"> GPS-tag detections</label>
+      <label class="toggle" id="gpsLabel" data-tip="Attach the phone's GPS coordinates (lat/lon/accuracy) to new history entries. Needs location permission."><input type="checkbox" id="gpsToggle" data-tip="Attach the phone's GPS coordinates to new history entries."> GPS-tag detections</label>
       <span class="status" id="gpsStatus">off</span>
-      <label class="toggle" id="alertLabel"><input type="checkbox" id="alertToggle"> Vibrate/notify on HIGH</label>
+      <label class="toggle" id="alertLabel" data-tip="Vibrate the phone and show a notification when a HIGH-confidence device is detected."><input type="checkbox" id="alertToggle" data-tip="Vibrate + notify on HIGH-confidence detections."> Vibrate/notify on HIGH</label>
     </div>
     <div class="status" id="stats">No history yet this session.</div>
     <div class="row">
-      <button id="exportJson">Export history JSON</button>
-      <button id="exportCsv">Export history CSV</button>
-      <button id="clearHistory">Clear history</button>
+      <button id="exportJson" data-tip="Download this session's phone-side detection history as JSON (includes GPS fields if tagged).">Export history JSON</button>
+      <button id="exportCsv" data-tip="Download this session's phone-side detection history as CSV.">Export history CSV</button>
+      <button id="clearHistory" data-tip="Clear the phone-side history and stats (does not clear the board's list).">Clear history</button>
     </div>
   </div>
   <p class="status" id="transportHint">Android: Chrome + USB-C cable to the board's
@@ -208,15 +221,12 @@
   <div class="row">
     <span class="big" id="menuTitle">Menu</span>
     <span class="status" id="menuState">not connected</span>
-    <button id="menuRefresh" disabled>↻ Refresh</button>
+    <button id="menuRefresh" disabled data-tip="Ask the board for its current menu snapshot (menu get).">↻ Refresh</button>
   </div>
   <div id="menuList"></div>
   <div class="row">
-    <button id="navUp" disabled>▲ Up</button>
-    <button id="navDown" disabled>▼ Down</button>
-    <button id="navSelect" disabled>⏎ Select</button>
-    <button id="navBack" disabled>← Back</button>
-    <button id="navHome" disabled>⌂ Home</button>
+    <button id="navBack" disabled data-tip="Back / leave the running tool on the board.">← Back</button>
+    <button id="navHome" disabled data-tip="Return the board to the Main Menu.">⌂ Home</button>
   </div>
   <p class="status">Live mirror of the board menu (tap an item to launch it).
   Selecting anything except Detector/Back/Main Menu stops the detector first —
@@ -228,15 +238,15 @@
 <!-- ================= Files ================= -->
 <section class="panel" id="panelFiles">
   <div class="row">
-    <label>FS
-      <select id="fsSelect" disabled>
+    <label data-tip="Filesystem to browse: LittleFS (internal flash) or SD card (needs a card/mount).">FS
+      <select id="fsSelect" disabled data-tip="Filesystem to browse: LittleFS (internal flash) or SD card.">
         <option value="littlefs" selected>LittleFS</option>
         <option value="sd">SD</option>
       </select>
     </label>
     <span class="big" id="fsPath">/</span>
-    <button id="fsUp" disabled>↑ Up</button>
-    <button id="fsRefresh" disabled>↻ Refresh</button>
+    <button id="fsUp" disabled data-tip="Go up one folder.">↑ Up</button>
+    <button id="fsRefresh" disabled data-tip="Re-list the current folder.">↻ Refresh</button>
     <span class="status" id="fsStatus"></span>
   </div>
   <table>
@@ -244,15 +254,15 @@
     <tbody id="fsRows"><tr><td colspan="3" class="status">Connect to browse files.</td></tr></tbody>
   </table>
   <div class="row">
-    <input id="fsNewName" placeholder="new folder / file name" disabled>
-    <button id="fsMkdir" disabled>New folder</button>
-    <label class="status">Upload <input type="file" id="fsUpload" disabled></label>
+    <input id="fsNewName" placeholder="new folder / file name" disabled data-tip="Name for a new folder (or a filename to use with Upload).">
+    <button id="fsMkdir" disabled data-tip="Create a folder with this name in the current path.">New folder</button>
+    <label class="status" data-tip="Upload a file from this phone/PC into the current folder (up to 4 MB).">Upload <input type="file" id="fsUpload" disabled data-tip="Upload a file from this phone/PC into the current folder (up to 4 MB)."></label>
   </div>
   <h3>Editor</h3>
   <div class="status" id="editorPath">No file open. Tap “Edit” on a text file.</div>
-  <textarea id="editor" disabled></textarea>
+  <textarea id="editor" disabled data-tip="Editor for the selected text file. Save writes it back to the board (refused while a menu tool is running)."></textarea>
   <div class="row">
-    <button id="editorSave" disabled>Save to board</button>
+    <button id="editorSave" disabled data-tip="Write the editor contents back to the board file.">Save to board</button>
     <span class="status" id="editorStatus"></span>
   </div>
   <p class="status">Writes are refused while a menu tool is running. SD shows
@@ -262,55 +272,55 @@
 <!-- ================= System ================= -->
 <section class="panel" id="panelSystem">
   <div class="row">
-    <button id="sysRefresh" disabled>↻ System info</button>
-    <button id="sysReboot" disabled>Reboot board</button>
+    <button id="sysRefresh" disabled data-tip="Fetch fresh board info (sys info): chip, memory, storage, WiFi, detector and menu state.">↻ System info</button>
+    <button id="sysReboot" disabled data-tip="Reboot the board (asks first).">Reboot board</button>
     <span class="status" id="sysStatus"></span>
   </div>
   <div id="sysInfo" class="status">No data yet.</div>
 
   <h3>Settings</h3>
   <div class="row">
-    <button id="cfgLoad" disabled>Load settings</button>
-    <label class="toggle" id="cfgFullLabel"><input type="checkbox" id="cfgFull"> Show passwords (cfg get full)</label>
-    <button id="cfgSave" disabled>Save settings</button>
+    <button id="cfgLoad" disabled data-tip="Load the board's current settings (cfg get). Check “Show passwords” to include redacted secrets.">Load settings</button>
+    <label class="toggle" id="cfgFullLabel" data-tip="Include saved WiFi/AP/WebUI passwords in the loaded settings (cfg get full)."><input type="checkbox" id="cfgFull" data-tip="Include saved passwords in the loaded settings (cfg get full)."> Show passwords (cfg get full)</label>
+    <button id="cfgSave" disabled data-tip="Write all settings on this page to the board and reload them.">Save settings</button>
     <span class="status" id="cfgStatus"></span>
   </div>
   <div class="grid">
-    <label class="field">Brightness 0–100<input id="cfgBright" type="number" min="0" max="100" disabled></label>
-    <label class="field">Dimmer (s, 0=never)<input id="cfgDimmer" type="number" min="0" max="60" disabled></label>
-    <label class="field">Timezone offset<input id="cfgTmz" type="number" step="0.5" min="-12" max="14" disabled></label>
-    <label class="field">DST<select id="cfgDst" disabled><option value="false">off</option><option value="true">on</option></select></label>
-    <label class="field">Clock<select id="cfgClock24" disabled><option value="true">24h</option><option value="false">12h</option></select></label>
-    <label class="field">Sound<select id="cfgSound" disabled><option value="true">on</option><option value="false">off</option></select></label>
-    <label class="field">Sound volume 0–100<input id="cfgSoundVol" type="number" min="0" max="100" disabled></label>
-    <label class="field">WiFi at startup<select id="cfgWifiStart" disabled><option value="false">off</option><option value="true">on</option></select></label>
-    <label class="field">Startup app (empty = main menu)<input id="cfgStartup" disabled></label>
-    <label class="field">Dev mode<select id="cfgDev" disabled><option value="false">off</option><option value="true">on</option></select></label>
-    <label class="field">Main menu style<select id="cfgMenuStyle" disabled><option value="0">carousel</option><option value="1">grid</option></select></label>
-    <label class="field">Theme path<input id="cfgTheme" disabled></label>
-    <label class="field">Primary color<input id="cfgPri" type="color" disabled></label>
-    <label class="field">Secondary color<input id="cfgSec" type="color" disabled></label>
-    <label class="field">Background color<input id="cfgBg" type="color" disabled></label>
+    <label class="field" data-tip="Board display brightness, 0–100.">Brightness 0–100<input id="cfgBright" type="number" min="0" max="100" disabled data-tip="Board display brightness, 0–100."></label>
+    <label class="field" data-tip="Screen dimmer timeout in seconds (0 = never dim).">Dimmer (s, 0=never)<input id="cfgDimmer" type="number" min="0" max="60" disabled data-tip="Screen dimmer timeout in seconds (0 = never dim)."></label>
+    <label class="field" data-tip="Timezone offset from UTC in hours (e.g. -5, 5.5).">Timezone offset<input id="cfgTmz" type="number" step="0.5" min="-12" max="14" disabled data-tip="Timezone offset from UTC in hours (e.g. -5, 5.5)."></label>
+    <label class="field" data-tip="Daylight saving time adjustment on/off.">DST<select id="cfgDst" disabled data-tip="Daylight saving time adjustment on/off."><option value="false">off</option><option value="true">on</option></select></label>
+    <label class="field" data-tip="Use a 24-hour or 12-hour clock on the board.">Clock<select id="cfgClock24" disabled data-tip="Use a 24-hour or 12-hour clock on the board."><option value="true">24h</option><option value="false">12h</option></select></label>
+    <label class="field" data-tip="Enable or disable the board's UI sounds.">Sound<select id="cfgSound" disabled data-tip="Enable or disable the board's UI sounds."><option value="true">on</option><option value="false">off</option></select></label>
+    <label class="field" data-tip="UI sound volume, 0–100.">Sound volume 0–100<input id="cfgSoundVol" type="number" min="0" max="100" disabled data-tip="UI sound volume, 0–100."></label>
+    <label class="field" data-tip="Join WiFi automatically at boot (needs saved networks).">WiFi at startup<select id="cfgWifiStart" disabled data-tip="Join WiFi automatically at boot (needs saved networks)."><option value="false">off</option><option value="true">on</option></select></label>
+    <label class="field" data-tip="App to launch at boot: WebUI, Clock, Sniffer or Wardriving. Empty = main menu.">Startup app (empty = main menu)<input id="cfgStartup" disabled data-tip="App to launch at boot: WebUI, Clock, Sniffer or Wardriving. Empty = main menu."></label>
+    <label class="field" data-tip="Developer mode: exposes extra debug menus and options on the board.">Dev mode<select id="cfgDev" disabled data-tip="Developer mode: exposes extra debug menus and options on the board."><option value="false">off</option><option value="true">on</option></select></label>
+    <label class="field" data-tip="Board main menu layout: carousel or grid.">Main menu style<select id="cfgMenuStyle" disabled data-tip="Board main menu layout: carousel or grid."><option value="0">carousel</option><option value="1">grid</option></select></label>
+    <label class="field" data-tip="Path to a custom theme file on LittleFS (empty = default theme).">Theme path<input id="cfgTheme" disabled data-tip="Path to a custom theme file on LittleFS (empty = default theme)."></label>
+    <label class="field" data-tip="Primary theme color (stored as RGB565 on the board).">Primary color<input id="cfgPri" type="color" disabled data-tip="Primary theme color (stored as RGB565 on the board)."></label>
+    <label class="field" data-tip="Secondary theme color (stored as RGB565 on the board).">Secondary color<input id="cfgSec" type="color" disabled data-tip="Secondary theme color (stored as RGB565 on the board)."></label>
+    <label class="field" data-tip="Background color (stored as RGB565 on the board).">Background color<input id="cfgBg" type="color" disabled data-tip="Background color (stored as RGB565 on the board)."></label>
   </div>
 
   <h3>Saved WiFi networks</h3>
   <div id="wifiList" class="status">Load settings to see saved networks.</div>
   <div class="row">
-    <input id="wifiSsid" placeholder="SSID" disabled>
-    <input id="wifiPwd" placeholder="password" disabled>
-    <button id="wifiAdd" disabled>Add / update</button>
+    <input id="wifiSsid" placeholder="SSID" disabled data-tip="SSID of a WiFi network to save on the board (1–32 chars).">
+    <input id="wifiPwd" placeholder="password" disabled data-tip="Password for the saved WiFi network (may be empty for open networks).">
+    <button id="wifiAdd" disabled data-tip="Add or update this WiFi network in the board's saved networks.">Add / update</button>
   </div>
   <h3>Board AP (Bruce AP config page)</h3>
   <div class="row">
-    <input id="apSsid" placeholder="AP SSID" disabled>
-    <input id="apPwd" placeholder="AP password (8–63)" disabled>
-    <button id="apSave" disabled>Save AP creds</button>
+    <input id="apSsid" placeholder="AP SSID" disabled data-tip="SSID of the board's own WiFi access point for Bruce's AP config page.">
+    <input id="apPwd" placeholder="AP password (8–63)" disabled data-tip="Password for the board's own AP (8–63 chars).">
+    <button id="apSave" disabled data-tip="Save the board AP SSID and password.">Save AP creds</button>
   </div>
   <h3>AP config page login</h3>
   <div class="row">
-    <input id="webuiUser" placeholder="user" disabled>
-    <input id="webuiPwd" placeholder="password" disabled>
-    <button id="webuiSave" disabled>Save login</button>
+    <input id="webuiUser" placeholder="user" disabled data-tip="Login user for Bruce's built-in AP config page (served over the radio).">
+    <input id="webuiPwd" placeholder="password" disabled data-tip="Login password for Bruce's built-in AP config page.">
+    <button id="webuiSave" disabled data-tip="Save the AP config page login.">Save login</button>
   </div>
   <p class="status">These credentials are for Bruce's AP config page (served over
   the radio when you start WebUI) — not for this phone page, which needs no
@@ -320,9 +330,9 @@
 <!-- ================= Terminal ================= -->
 <section class="panel" id="panelTerminal">
   <div class="row">
-    <input id="termInput" placeholder="raw CLI command, e.g. help / sys info / detector status" style="flex:1" disabled>
-    <button id="termSend" disabled>Send</button>
-    <button id="termClear">Clear log</button>
+    <input id="termInput" placeholder="raw CLI command, e.g. help / sys info / detector status" style="flex:1" disabled data-tip="Raw Bruce CLI command; ↑/↓ walks history. JSON API prefixes: sys, menu, files, cfg/settings, detector.">
+    <button id="termSend" disabled data-tip="Send the command to the board.">Send</button>
+    <button id="termClear" data-tip="Clear the local raw log (does not affect the board).">Clear log</button>
   </div>
   <div id="log"></div>
   <p class="status">Every line to/from the board. ↑/↓ for history. JSON API:
@@ -340,6 +350,147 @@ function log(line, cls) {
   logEl.appendChild(div);
   while (logEl.childNodes.length > 400) logEl.removeChild(logEl.firstChild);
   logEl.scrollTop = logEl.scrollHeight;
+}
+
+// ---- tooltips: hover/focus on desktop, long-press or ? Tips tap on touch ----
+const tipEl = document.createElement("div");
+tipEl.id = "tipbubble";
+tipEl.setAttribute("role", "tooltip");
+tipEl.style.display = "none";
+if (document.body) document.body.appendChild(tipEl);
+let tipShown = null, tipHideTimer = null, pressTimer = null, pressEl = null;
+let pressX = 0, pressY = 0, longPressShown = false, suppressClick = false, tipsMode = false;
+const LONG_PRESS_MS = 450;
+function tipTargetOf(target) {
+  if (!target || !target.closest) return null;
+  const el = target.closest("[data-tip]");
+  return el && el.getAttribute && el.getAttribute("data-tip") ? el : null;
+}
+// Disabled form controls swallow events; hit-test the point as a fallback.
+function tipTargetFromEvent(e) {
+  const direct = tipTargetOf(e.target);
+  if (direct) return direct;
+  if (typeof document.elementFromPoint !== "function") return null;
+  try { return tipTargetOf(document.elementFromPoint(e.clientX || 0, e.clientY || 0)); }
+  catch { return null; }
+}
+function showTip(el) {
+  if (!el || !el.getAttribute || !el.getAttribute("data-tip")) return;
+  if (tipHideTimer) { clearTimeout(tipHideTimer); tipHideTimer = null; }
+  tipShown = el;
+  tipEl.textContent = el.getAttribute("data-tip");
+  tipEl.style.display = "block";
+  const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+  const vw = (typeof window !== "undefined" && window.innerWidth) || 360;
+  const vh = (typeof window !== "undefined" && window.innerHeight) || 640;
+  const tw = Math.min(tipEl.offsetWidth || 240, vw - 12);
+  const th = tipEl.offsetHeight || 44;
+  let left = 6, top = 6;
+  if (r) {
+    left = Math.max(6, Math.min(r.left + r.width / 2 - tw / 2, vw - tw - 6));
+    top = r.bottom + 8;
+    if (top + th > vh - 6) top = Math.max(6, r.top - th - 8);
+  }
+  tipEl.style.left = left + "px";
+  tipEl.style.top = top + "px";
+  tipEl.style.maxWidth = (vw - 16) + "px";
+}
+function hideTip() {
+  if (tipHideTimer) { clearTimeout(tipHideTimer); tipHideTimer = null; }
+  tipShown = null;
+  tipEl.style.display = "none";
+}
+function scheduleHideTip(ms) {
+  if (tipHideTimer) clearTimeout(tipHideTimer);
+  tipHideTimer = setTimeout(() => { tipHideTimer = null; hideTip(); }, ms || 2500);
+}
+function cancelPress() {
+  if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+  pressEl = null;
+  longPressShown = false;
+}
+function setTipsMode(on) {
+  tipsMode = !!on;
+  if (document.body) setClass(document.body, "tips-on", tipsMode);
+  setPressed($("tips"), tipsMode);
+  if (tipsMode) showTip($("tips")); else hideTip();
+}
+if ($("tips")) $("tips").onclick = () => setTipsMode(!tipsMode);
+if (document.addEventListener) {
+  document.addEventListener("pointerover", e => {
+    if (e.pointerType === "touch") return;
+    const el = tipTargetFromEvent(e);
+    if (el) showTip(el);
+    else if (!pressEl) hideTip();
+  });
+  document.addEventListener("pointerout", e => {
+    if (e.pointerType === "touch" || pressEl) return;
+    const to = tipTargetOf(e.relatedTarget);
+    if (!to || to !== tipShown) hideTip();
+  });
+  document.addEventListener("focusin", e => {
+    const el = tipTargetOf(e.target);
+    if (el && el.matches && el.matches(":focus-visible")) showTip(el);
+  });
+  document.addEventListener("focusout", () => { if (!pressEl && !tipsMode) hideTip(); });
+  document.addEventListener("pointerdown", e => {
+    suppressClick = false;
+    const el = tipTargetFromEvent(e);
+    if (tipsMode) {
+      // Show immediately: disabled controls may never deliver a click event.
+      if (el) { showTip(el); scheduleHideTip(4000); } else hideTip();
+      return;
+    }
+    if (e.pointerType !== "touch" && e.pointerType !== "pen") return;
+    if (!el) { hideTip(); return; }
+    if (pressTimer) clearTimeout(pressTimer);
+    pressEl = el; longPressShown = false;
+    pressX = e.clientX || 0; pressY = e.clientY || 0;
+    pressTimer = setTimeout(() => {
+      pressTimer = null; longPressShown = true; suppressClick = true;
+      showTip(el);
+      if (navigator.vibrate) { try { navigator.vibrate(10); } catch {} }
+    }, LONG_PRESS_MS);
+  });
+  document.addEventListener("pointermove", e => {
+    if (!pressEl) return;
+    if (Math.abs((e.clientX || 0) - pressX) > 10 || Math.abs((e.clientY || 0) - pressY) > 10) cancelPress();
+  });
+  const endPress = () => {
+    if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+    const wasLong = longPressShown;
+    pressEl = null; longPressShown = false;
+    if (wasLong) scheduleHideTip(2500);
+  };
+  document.addEventListener("pointerup", endPress);
+  document.addEventListener("pointercancel", () => { suppressClick = false; cancelPress(); });
+  document.addEventListener("contextmenu", e => {
+    if (longPressShown || suppressClick) { if (e.preventDefault) e.preventDefault(); }
+  });
+  document.addEventListener("click", e => {
+    const el = tipTargetFromEvent(e);
+    if (suppressClick) {
+      suppressClick = false;
+      if (e.preventDefault) e.preventDefault();
+      if (e.stopPropagation) e.stopPropagation();
+      return;
+    }
+    if (tipsMode && el && el.id !== "tips") {
+      if (e.preventDefault) e.preventDefault();
+      if (e.stopPropagation) e.stopPropagation();
+      showTip(el);
+      scheduleHideTip(4000);
+    } else if (tipShown && (!tipsMode || !el || el.id === "tips")) {
+      hideTip();
+    }
+  }, true);
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") { suppressClick = false; cancelPress(); hideTip(); }
+  });
+}
+if (typeof window !== "undefined" && window.addEventListener) {
+  window.addEventListener("scroll", () => { if (!pressEl) hideTip(); }, true);
+  window.addEventListener("resize", () => { if (!pressEl) hideTip(); });
 }
 
 // ---- base64 (pure JS; free-form args travel encoded, see DETECTOR.md) ----
@@ -402,14 +553,18 @@ function setClass(el, cls, on) {
 }
 function setPressed(el, on) { setClass(el, "state-on", !!on); el.ariaPressed = on ? "true" : "false"; }
 function updateScanUi() {
-  const on = scanRunning && connectedNow();
-  setPressed($("start"), on);
-  $("start").textContent = on ? "▶ Scanning…" : "▶ Start scan";
-  setPressed($("stop"), connectedNow() && !scanRunning);
-  const hunting = !!(huntMacActive && connectedNow());
+  const connected = connectedNow();
+  const on = scanRunning && connected;
+  const scan = $("scanToggle");
+  setPressed(scan, on);
+  scan.textContent = on ? "■ Stop" : "▶ Start scan";
+  scan.setAttribute("data-tip", on
+    ? "Stop scanning and free the radio for other board tools."
+    : "Start scanning WiFi + BLE full-time (channel hops 1–13). Stops the board's AP config page.");
+  const hunting = !!(huntMacActive && connected);
   setPressed($("hunt"), hunting);
   $("hunt").textContent = hunting ? "Hunting " + huntMacActive : "Hunt";
-  setPressed($("huntoff"), connectedNow() && !hunting);
+  setPressed($("huntoff"), connected && !hunting);
 }
 function updateToggleUi() {
   setClass($("gpsLabel"), "toggle-on", $("gpsToggle").checked);
@@ -440,8 +595,8 @@ if (document.addEventListener) {
 }
 setInterval(() => { if (lastHuntMs && Date.now() - lastHuntMs > 3000) { $("huntfill").style.width = "0%"; $("huntval").textContent = "— (no signal)"; lastHuntMs = 0; } }, 1000);
 
-const CONNECTED_IDS = ["start","stop","refresh","clear","filter","huntmac","hunt","huntoff",
-  "menuRefresh","navUp","navDown","navSelect","navBack","navHome",
+const CONNECTED_IDS = ["scanToggle","refresh","clear","filter","huntmac","hunt","huntoff",
+  "menuRefresh","navBack","navHome",
   "fsSelect","fsUp","fsRefresh","fsNewName","fsMkdir","fsUpload",
   "sysRefresh","sysReboot","cfgLoad","cfgSave","cfgBright","cfgDimmer","cfgTmz","cfgDst",
   "cfgClock24","cfgSound","cfgSoundVol","cfgWifiStart","cfgStartup","cfgDev","cfgMenuStyle",
@@ -517,7 +672,7 @@ function render() {
     tr.children[0].querySelector("b").textContent = d.type;
     tr.children[3].textContent = name || "—";
     tr.children[4].textContent = d.mac;
-    tr.title = "Tap to hunt";
+    tr.setAttribute("data-tip", "Tap to hunt " + d.mac + " — locks RSSI tracking onto this device.");
     if (huntMacActive && d.mac && d.mac.toUpperCase() === huntMacActive) tr.className = "hunted";
     tr.onclick = () => { $("huntmac").value = d.mac; $("hunt").click(); };
     tb.appendChild(tr);
@@ -641,14 +796,14 @@ function renderMenu(j) {
     btn.textContent = (o.n === j.index ? "▶ " : "") + o.label + (o.selected ? " ✓" : "");
     btn.disabled = !o.enabled || !connectedNow();
     btn.ariaPressed = o.n === j.index ? "true" : "false";
+    btn.setAttribute("data-tip", o.enabled
+      ? "Open “" + o.label + "” on the board (stops the detector unless it's Detector)."
+      : "Disabled on the board right now.");
     btn.onclick = () => send("menu select " + o.n + " " + j.seq);
     list.appendChild(btn);
   }
 }
 $("menuRefresh").onclick = () => send("menu get");
-$("navUp").onclick = () => send("menu up");
-$("navDown").onclick = () => send("menu down");
-$("navSelect").onclick = () => send("menu select");
 $("navBack").onclick = () => send("menu back");
 $("navHome").onclick = () => send("menu home");
 
@@ -680,6 +835,7 @@ function renderFsRows(entries) {
     tr.innerHTML = "<td></td><td></td><td></td>";
     const nameBtn = document.createElement("button");
     nameBtn.textContent = (e.dir ? "📁 " : "📄 ") + e.name;
+    nameBtn.setAttribute("data-tip", e.dir ? "Open folder " + e.name + "." : "Open " + e.name + " in the editor.");
     nameBtn.onclick = () => {
       if (e.dir) { fsCwd = fsJoin(fsCwd, e.name); fsList(); }
       else fsEdit(fsJoin(fsCwd, e.name));
@@ -687,10 +843,11 @@ function renderFsRows(entries) {
     tr.children[0].appendChild(nameBtn);
     tr.children[1].textContent = e.dir ? "—" : e.size + " B";
     const acts = tr.children[2];
-    const mk = (label, fn) => { const b = document.createElement("button"); b.textContent = label; b.onclick = fn; acts.appendChild(b); };
+    const mk = (label, fn, tip) => { const b = document.createElement("button"); b.textContent = label;
+      b.setAttribute("data-tip", tip); b.onclick = fn; acts.appendChild(b); };
     if (!e.dir) {
-      mk("Edit", () => fsEdit(fsJoin(fsCwd, e.name)));
-      mk("Download", () => fsDownload(fsJoin(fsCwd, e.name)));
+      mk("Edit", () => fsEdit(fsJoin(fsCwd, e.name)), "Open this file in the editor below.");
+      mk("Download", () => fsDownload(fsJoin(fsCwd, e.name)), "Download this file to this phone/PC (up to 4 MB).");
     }
     mk("Rename", async () => {
       const nn = prompt("New name for " + e.name, e.name);
@@ -699,13 +856,13 @@ function renderFsRows(entries) {
         " " + b64enc(fsJoin(fsCwd, nn)), "files.rename");
       $("fsStatus").textContent = j.ok ? "renamed" : j.error;
       fsList();
-    });
+    }, "Rename this " + (e.dir ? "folder" : "file") + " on the board.");
     mk("Delete", async () => {
       if (!confirm("Delete " + e.name + (e.dir ? " and everything in it" : "") + "?")) return;
       const j = await request("files delete " + fsName() + " " + b64enc(fsJoin(fsCwd, e.name)), "files.delete");
       $("fsStatus").textContent = j.ok ? "deleted" : j.error;
       fsList();
-    });
+    }, "Delete this " + (e.dir ? "folder and its contents" : "file") + " from the board (asks first).");
     tb.appendChild(tr);
   }
 }
@@ -876,6 +1033,7 @@ function renderCfg(j) {
     span.textContent = w.ssid + "  ·  " + (w.pwd || "(open)");
     const btn = document.createElement("button");
     btn.textContent = "Remove";
+    btn.setAttribute("data-tip", "Remove saved network " + w.ssid + " from the board.");
     btn.onclick = async () => {
       const r = await request("cfg wifi_remove " + b64enc(w.ssid), "cfg.wifi_remove");
       $("cfgStatus").textContent = r.ok ? "removed " + w.ssid : r.error;
@@ -987,7 +1145,10 @@ function handleLine(line) {
   } else if (j.cmd && /^(files|cfg|menu|sys)\./.test(j.cmd)) {
     resolvePending(j);
     if (!j.ok) log("error: " + j.error, "err");
-    if (j.cmd.startsWith("menu.") && j.ok) send("menu get");
+    if (j.cmd.startsWith("menu.") && j.ok) {
+      send("menu get");
+      if (/^menu\.(select|back|home|goto)$/.test(j.cmd)) send("detector status");
+    }
   } else if ("ok" in j) {
     // detector ok replies carry no state; refresh status so UI never goes stale.
     if (!j.ok && j.error) log("error: " + j.error, "err");
@@ -1705,8 +1866,10 @@ async function connect(useFilter) {
 $("connect").onclick = () => connect(true);
 $("connectAll").onclick = () => connect(false);
 $("demo").onclick = () => demoBoard ? stopDemo() : startDemo();
-$("start").onclick = async () => { await send("detector start"); await send("detector list"); };
-$("stop").onclick = () => send("detector stop");
+$("scanToggle").onclick = async () => {
+  if (scanRunning && connectedNow()) await send("detector stop");
+  else { await send("detector start"); await send("detector list"); }
+};
 $("refresh").onclick = async () => { await send("detector list"); await send("detector status"); };
 $("clear").onclick = async () => { detections.clear(); render(); await send("detector clear"); };
 $("filter").onchange = async e => { updateSelectUi(); await send("detector filter " + e.target.value); await send("detector list"); };

@@ -29,14 +29,16 @@ const HOOK = `
 
 class El {
   constructor(tag, id = "") {
-    this.tagName = tag; this.id = id; this.children = [];
+    this.tagName = tag; this.id = id; this.children = []; this.parent = null;
     this.style = {}; this.disabled = false; this.value = "";
     this.textContent = ""; this.className = ""; this.title = "";
-    this.onclick = null; this.onchange = null;
+    this.onclick = null; this.onchange = null; this.attrs = {};
     this.scrollTop = 0; this.scrollHeight = 999; this._html = ""; this._b = null;
     this.checked = false; this.files = []; this.width = 800; this.height = 180;
     this.href = ""; this.download = "";
   }
+  getAttribute(n) { return Object.prototype.hasOwnProperty.call(this.attrs, n) ? this.attrs[n] : null; }
+  setAttribute(n, v) { this.attrs[n] = String(v); }
   get childNodes() { return this.children; }
   get firstChild() { return this.children[0] ?? null; }
   set innerHTML(v) {
@@ -45,12 +47,23 @@ class El {
     this.children = Array.from({ length: tds }, () => new El("td"));
   }
   get innerHTML() { return this._html; }
-  appendChild(c) { this.children.push(c); return c; }
+  appendChild(c) { c.parent = this; this.children.push(c); return c; }
   removeChild(c) { this.children = this.children.filter(x => x !== c); return c; }
   querySelector(sel) {
     if (sel === "b") return (this._b ??= new El("b"));
     throw new Error("fake DOM: querySelector " + sel);
   }
+  closest(sel) {
+    if (sel === "button") {
+      for (let n = this; n; n = n.parent) if (n.tagName === "button") return n;
+      return null;
+    }
+    if (sel !== "[data-tip]") throw new Error("fake DOM: closest " + sel);
+    for (let n = this; n; n = n.parent)
+      if (n.attrs && n.attrs["data-tip"]) return n;
+    return null;
+  }
+  getBoundingClientRect() { return { left: 10, top: 20, right: 110, bottom: 50, width: 100, height: 30 }; }
   click() { if (!this.disabled && this.onclick) return this.onclick({ target: this }); }
   getContext() {
     return { fillStyle: "", strokeStyle: "", lineWidth: 1,
@@ -107,10 +120,18 @@ const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImme
 
 function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = null, search = "" } = {}) {
   const els = {};
-  for (const m of html.matchAll(/ id="(\w+)"/g)) els[m[1]] = new El("div", m[1]);
+  for (const m of html.matchAll(/<([a-z]+)([^>]*\bid="(\w+)"[^>]*)>/gi)) {
+    const el = new El(m[1].toLowerCase(), m[3]);
+    const tip = m[0].match(/data-tip="([^"]*)"/);
+    if (tip) el.attrs["data-tip"] = tip[1];
+    els[m[3]] = el;
+  }
   els.filter.value = "med";           // <option selected> in the page
   els.fsSelect.value = "littlefs";
-  const document = { getElementById: id => els[id], createElement: tag => new El(tag) };
+  const docListeners = {};
+  const body = new El("body");
+  const document = { getElementById: id => els[id], createElement: tag => new El(tag),
+    body, addEventListener: (type, fn) => { (docListeners[type] ||= []).push(fn); } };
   const listeners = {};
   const pickerCalls = [];
   const navigator = usb ? { usb: {
@@ -125,14 +146,24 @@ function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = nul
   class Blob { constructor(parts) { this.parts = parts; } }
   const URL = { createObjectURL: b => { downloads.push(b); return "blob:x"; },
                 revokeObjectURL: () => {} };
+  const window = { innerWidth: 412, innerHeight: 915, addEventListener: () => {} };
   const ctx = vm.createContext({ document, navigator, console, TextEncoder, TextDecoder,
-    URLSearchParams, location: { search }, queueMicrotask, Blob, URL,
+    URLSearchParams, location: { search }, queueMicrotask, Blob, URL, window,
     prompt: () => "renamed.txt", confirm: () => true,
     setInterval: () => 0, clearInterval: () => {}, setTimeout, clearTimeout });
   vm.runInContext(scriptSrc + HOOK, ctx);
   const api = ctx.__test;
   t.after(async () => { api.stopReading(); device.push(Buffer.alloc(0)); await tick(); });
-  return { els, device, api, pickerCalls, listeners, downloads,
+  const fire = (type, init = {}) => {
+    const e = Object.assign({ target: null, pointerType: "", relatedTarget: null,
+      clientX: 0, clientY: 0, key: "", _prevented: false, _stopped: false,
+      preventDefault() { this._prevented = true; },
+      stopPropagation() { this._stopped = true; } }, init);
+    for (const fn of docListeners[type] || []) fn(e);
+    return e;
+  };
+  const tipEl = () => body.children.find(c => c.id === "tipbubble");
+  return { els, device, api, pickerCalls, listeners, downloads, body, fire, tipEl,
            feed: async chunk => { device.push(chunk); await tick(); },
            logText: () => els.log.children.map(c => c.textContent).join("\n") };
 }
@@ -153,6 +184,76 @@ async function connected(t, opts) {
   return p;
 }
 
+// ---------- tooltips: hover on desktop; long-press or ? Tips tap on touch ----------
+test("tooltips: every control has data-tip (no hover-only title attributes)", () => {
+  const controls = [...html.matchAll(/<(button|select|input|textarea)\b[^>]*>/gi)].map(m => m[0]);
+  assert.ok(controls.length >= 50, "expected all page controls");
+  for (const tag of controls) {
+    assert.match(tag, /data-tip="[^"]+"/, tag);
+  }
+  assert.doesNotMatch(html, /\btitle="/, "hover-only title tooltips are gone");
+  assert.match(html, /id="huntbar"[^>]*data-tip="[^"]+"/);
+  assert.match(html, /id="huntgraph"[^>]*data-tip="[^"]+"/);
+  assert.match(html, /<th data-tip="[^"]+"/);
+});
+
+test("tooltips: hover, touch long-press, and ? Tips tap without activating", async t => {
+  const p = await connected(t);
+  const tip = p.tipEl();
+  assert.ok(tip, "tooltip bubble created");
+  assert.equal(tip.style.display, "none");
+  // desktop hover
+  p.fire("pointerover", { target: p.els.scanToggle, pointerType: "mouse" });
+  assert.equal(tip.style.display, "block");
+  assert.match(tip.textContent, /Start scanning/);
+  p.fire("pointerout", { target: p.els.scanToggle, pointerType: "mouse" });
+  assert.equal(tip.style.display, "none");
+  // Tips mode: tapping a control shows its tooltip and does not activate it
+  await p.els.tips.click();
+  assert.match(p.body.className, /tips-on/);
+  assert.equal(p.els.tips.ariaPressed, "true");
+  assert.match(tip.textContent, /Tips mode/);
+  p.device.sent.length = 0;
+  const tap = p.fire("click", { target: p.els.scanToggle, clientX: 10, clientY: 20 });
+  assert.equal(tap._prevented, true);
+  assert.equal(tap._stopped, true);
+  assert.match(tip.textContent, /Start scanning/);
+  assert.deepEqual(p.device.sentText(), [], "Tips tap did not start scan");
+  // tapping anywhere without a tooltip hides it
+  p.fire("click", { target: new El("div"), clientX: 1, clientY: 1 });
+  assert.equal(tip.style.display, "none");
+  // Tips mode: pointerdown shows immediately too (disabled controls may not click)
+  p.device.sent.length = 0;
+  const disabled = p.els.connect;  // disabled while connected
+  assert.equal(disabled.disabled, true);
+  p.fire("pointerdown", { target: disabled, pointerType: "touch", clientX: 5, clientY: 5 });
+  assert.equal(tip.style.display, "block");
+  assert.match(tip.textContent, /Connect to the board/);
+  p.fire("click", { target: disabled, clientX: 5, clientY: 5 });
+  assert.deepEqual(p.device.sentText(), []);
+  // tapping Tips itself leaves the mode
+  await p.els.tips.click();
+  assert.doesNotMatch(p.body.className, /tips-on/);
+  assert.equal(p.els.tips.ariaPressed, "false");
+  // touch long-press shows the tooltip and suppresses the click
+  p.device.sent.length = 0;
+  p.fire("pointerdown", { target: p.els.scanToggle, pointerType: "touch", clientX: 30, clientY: 40 });
+  await new Promise(r => setTimeout(r, 500));
+  assert.equal(tip.style.display, "block");
+  assert.match(tip.textContent, /Start scanning/);
+  p.fire("pointerup", { target: p.els.scanToggle, pointerType: "touch", clientX: 30, clientY: 40 });
+  const suppressed = p.fire("click", { target: p.els.scanToggle, clientX: 30, clientY: 40 });
+  assert.equal(suppressed._prevented, true);
+  assert.equal(suppressed._stopped, true);
+  assert.deepEqual(p.device.sentText(), [], "long-press did not activate button");
+  p.fire("keydown", { key: "Escape" });
+  assert.equal(tip.style.display, "none");
+  // quick tap does not pop a tooltip
+  p.fire("pointerdown", { target: p.els.refresh, pointerType: "touch", clientX: 50, clientY: 60 });
+  p.fire("pointerup", { target: p.els.refresh, pointerType: "touch", clientX: 50, clientY: 60 });
+  assert.equal(tip.style.display, "none");
+});
+
 // ---------- connect flow ----------
 test("connect: VID filter, CDC claim, line coding, DTR/RTS, status probe", async t => {
   const p = loadPage(t);
@@ -167,18 +268,18 @@ test("connect: VID filter, CDC claim, line coding, DTR/RTS, status probe", async
   assert.deepEqual(p.device.sentText(), ["detector stream on\n", "detector status\n",
     "menu stream on\n", "menu get\n", "sys info\n"]);
   assert.equal(p.device.sent[0].ep, 2);
-  for (const id of ["start", "stop", "refresh", "clear", "filter", "huntmac", "hunt", "huntoff"])
+  for (const id of ["scanToggle", "refresh", "clear", "filter", "huntmac", "hunt", "huntoff"])
     assert.equal(p.els[id].disabled, false, id);
   assert.equal(p.els.connect.disabled, true);
-  assert.equal(p.els.conn.textContent, "connected");
-  assert.match(p.logText(), /connected: ESP32-S3 VID=303a PID=1001/);
+  assert.equal(p.els.conn.textContent, "connected via WebUSB");
+  assert.match(p.logText(), /connected via WebUSB: ESP32-S3 VID=303a PID=1001/);
 });
 
 test("connectAll: picker without VID filter", async t => {
   const p = loadPage(t);
   await p.els.connectAll.click(); await tick();
   assert.deepEqual(JSON.parse(JSON.stringify(p.pickerCalls)), [{ filters: [] }]);
-  assert.equal(p.els.conn.textContent, "connected");
+  assert.equal(p.els.conn.textContent, "connected via WebUSB");
 });
 
 test("connect: selectConfiguration(1) only when configuration is null", async t => {
@@ -191,7 +292,7 @@ test("connect: selectConfiguration(1) only when configuration is null", async t 
 test("connect: no CDC control interface still connects, no control transfers", async t => {
   const p = loadPage(t, { device: new MockDevice({ interfaces: cdcInterfaces(false) }) });
   await p.els.connect.click(); await tick();
-  assert.equal(p.els.conn.textContent, "connected");
+  assert.equal(p.els.conn.textContent, "connected via WebUSB");
   assert.equal(p.device.control.length, 0);
   assert.deepEqual(p.device.sentText(), ["detector stream on\n", "detector status\n",
     "menu stream on\n", "menu get\n", "sys info\n"]);
@@ -202,14 +303,14 @@ test("connect: no CDC data interface -> error, UI stays disabled", async t => {
     { interfaceNumber: 0, alternates: [{ interfaceClass: 0x02, endpoints: [] }] }] }) });
   await p.els.connect.click(); await tick();
   assert.match(p.logText(), /connect failed: No CDC-ACM data interface/);
-  assert.equal(p.els.start.disabled, true);
+  assert.equal(p.els.scanToggle.disabled, true);
   assert.equal(p.api.device, null);
 });
 
-test("connect: picker rejection -> error logged, UI disabled", async t => {
+test("connect: picker cancel -> cancelled logged, UI disabled", async t => {
   const p = loadPage(t, { rejectPicker: new Error("No device selected") });
   await p.els.connect.click(); await tick();
-  assert.match(p.logText(), /connect failed: No device selected/);
+  assert.match(p.logText(), /connect cancelled \(WebUSB picker\)/);
   assert.equal(p.els.conn.textContent, "not connected");
 });
 
@@ -222,11 +323,11 @@ test("connect: WebUSB unavailable -> error logged, no throw", async t => {
 test("disconnect event resets UI; other device's disconnect ignored", async t => {
   const p = await connected(t);
   p.listeners.disconnect({ device: new MockDevice() });
-  assert.equal(p.els.conn.textContent, "connected");
+  assert.equal(p.els.conn.textContent, "connected via WebUSB");
   p.listeners.disconnect({ device: p.device });
   await tick();
   assert.equal(p.els.conn.textContent, "not connected");
-  assert.equal(p.els.start.disabled, true);
+  assert.equal(p.els.scanToggle.disabled, true);
   assert.match(p.logText(), /device disconnected/);
 });
 
@@ -236,18 +337,29 @@ test("read error breaks loop and disables UI", async t => {
   p.device.push(det() + "\n");        // wakes pending read; next read fails
   await tick();
   assert.match(p.logText(), /read error: device gone/);
-  assert.equal(p.els.start.disabled, true);
+  assert.equal(p.els.scanToggle.disabled, true);
 });
 
 // ---------- commands emitted, byte-exact ----------
-test("start/stop/refresh/clear emit byte-exact commands", async t => {
+test("scan toggle: one button starts when stopped, stops when running; refresh/clear", async t => {
   const p = await connected(t);
-  await p.els.start.click(); await tick();
+  assert.equal(p.els.start, undefined, "old Start button removed");
+  assert.equal(p.els.stop, undefined, "old Stop button removed");
+  await p.feed(status({ running: false, mode: "stopped", channel: 0 }) + "\n");
+  assert.equal(p.els.scanToggle.textContent, "▶ Start scan");
+  assert.doesNotMatch(p.els.scanToggle.className, /state-on/);
+  await p.els.scanToggle.click(); await tick();
   assert.deepEqual(p.device.sentText(), ["detector start\n", "detector list\n"]);
   p.device.sent.length = 0;
-  await p.els.stop.click(); await tick();
+  await p.feed(status({ running: true }) + "\n");
+  assert.equal(p.els.scanToggle.textContent, "■ Stop");
+  assert.match(p.els.scanToggle.className, /state-on/);
+  assert.match(p.els.scanToggle.getAttribute("data-tip"), /Stop scanning/);
+  await p.els.scanToggle.click(); await tick();
   assert.deepEqual(p.device.sentText(), ["detector stop\n"]);
   p.device.sent.length = 0;
+  await p.feed(status({ running: false, mode: "stopped", channel: 0 }) + "\n");
+  assert.equal(p.els.scanToggle.textContent, "▶ Start scan");
   await p.els.refresh.click(); await tick();
   assert.deepEqual(p.device.sentText(), ["detector list\n", "detector status\n"]);
   p.device.sent.length = 0;
@@ -390,6 +502,7 @@ test("render: BLE vs channel, badge, name/vendor, seen default", async t => {
   delete noSeen.seen;
   await p.feed(JSON.stringify(noSeen) + "\n");
   const row = p.els.rows.children[0];
+  assert.match(row.getAttribute("data-tip"), /Tap to hunt AA:BB:CC:DD:EE:FF/);
   assert.match(row.innerHTML, /BLE/);
   assert.match(row.innerHTML, /badge med">med</);
   assert.match(row.innerHTML, /1×/);
@@ -461,8 +574,9 @@ test("demo: button starts sim, banner + DEMO conn label, scan auto-starts", asyn
   assert.match(p.els.conn.textContent, /DEMO MODE/);
   assert.equal(p.els.demo.textContent, "Exit demo");
   assert.equal(p.els.connect.disabled, true);
-  assert.equal(p.els.start.disabled, false);
+  assert.equal(p.els.scanToggle.disabled, false);
   assert.match(p.logText(), /DEMO MODE: simulated board/);
+  assert.equal(p.els.scanToggle.textContent, "■ Stop");
   assert.match(p.els.devstatus.textContent, /scanning \(full, ch \d+\)/);
 });
 
@@ -516,13 +630,15 @@ test("demo: stop halts events; list still returns current set; start resumes", a
   const p = await demoPage(t);
   p.api.demoTick(5000); await tick();
   const sizeAtStop = p.api.detections.size;
-  await p.els.stop.click(); await tick();
+  await p.els.scanToggle.click(); await tick();
   assert.match(p.els.devstatus.textContent, /^stopped/);
+  assert.equal(p.els.scanToggle.textContent, "▶ Start scan");
   p.api.demoTick(60000); await tick();   // no spawns/expiry while stopped
   assert.equal(p.api.detections.size, sizeAtStop);
   await p.els.refresh.click(); await tick();
   assert.equal(p.api.detections.size, sizeAtStop);  // list = same set
-  await p.els.start.click(); await tick();
+  await p.els.scanToggle.click(); await tick();
+  assert.equal(p.els.scanToggle.textContent, "■ Stop");
   p.api.demoTick(20000); await tick();
   assert.ok(p.api.detections.size > sizeAtStop, "new detections after resume");
 });
@@ -553,7 +669,7 @@ test("demo: exit resets UI; demo unavailable while USB connected", async t => {
   assert.equal(p.api.demoBoard, null);
   assert.equal(p.els.demobanner.style.display, "none");
   assert.equal(p.els.conn.textContent, "not connected");
-  assert.equal(p.els.start.disabled, true);
+  assert.equal(p.els.scanToggle.disabled, true);
   assert.equal(p.api.detections.size, 0);
   const q = await connected(t);
   assert.equal(q.els.demo.disabled, true);
@@ -577,23 +693,27 @@ test("tabs switch panels; navigator/files/system request fresh data", async t =>
   assert.equal(p.els.panelTerminal.className, "panel active");
 });
 
-test("demo navigator: mirror renders, tap launches submenu then tool, back/home", async t => {
+test("demo navigator: mirror renders, tap item launches submenu then tool, back/home", async t => {
   const p = await demoPage(t);
   assert.equal(p.api.menuSnap.title, "Main Menu");
   assert.equal(p.els.menuList.children.length, 5);
   assert.match(p.els.menuList.children[0].textContent, /WiFi/);
+  assert.match(p.els.menuList.children[0].getAttribute("data-tip"), /Open “WiFi”/);
   await p.els.menuList.children[0].click(); await tick();   // WiFi submenu
   assert.equal(p.api.menuSnap.title, "WiFi");
   assert.equal(p.els.menuList.children.length, 5);
-  await p.els.navDown.click(); await tick();                // highlight Sniffer
-  assert.equal(p.api.menuSnap.index, 1);
-  await p.els.navSelect.click(); await tick();              // launch Sniffer
+  // Up/Down/Select buttons are gone: tap the item directly.
+  assert.equal(p.els.navUp, undefined);
+  assert.equal(p.els.navDown, undefined);
+  assert.equal(p.els.navSelect, undefined);
+  await p.els.menuList.children[1].click(); await tick();   // launch Sniffer
   assert.equal(p.api.menuSnap.active, false);
   assert.equal(p.api.menuSnap.running, "Sniffer");
   assert.match(p.els.menuState.textContent, /running: Sniffer/);
   assert.equal(p.api.demoBoard.running, false, "arbitration stopped detector");
+  assert.equal(p.els.scanToggle.textContent, "▶ Start scan", "toggle reflects stopped detector");
   // detector start refused while tool running
-  await p.els.start.click(); await tick();
+  await p.els.scanToggle.click(); await tick();
   assert.match(p.logText(), /tool running: Sniffer/);
   await p.els.navBack.click(); await tick();
   assert.equal(p.api.menuSnap.title, "Main Menu");
@@ -610,6 +730,9 @@ test("demo files: list/edit/save/upload-path/delete/rename/mkdir, sd unmounted",
   const notesRow = p.els.fsRows.children.find(r =>
     r.children[0].children[0].textContent.includes("notes.txt"));
   const editBtn = notesRow.children[2].children.find(b => b.textContent === "Edit");
+  assert.match(notesRow.children[0].children[0].getAttribute("data-tip"), /Open notes\.txt/);
+  for (const b of notesRow.children[2].children)
+    assert.ok(b.getAttribute("data-tip"), "action button tooltip: " + b.textContent);
   await editBtn.click(); await tick();
   assert.match(p.els.editor.value, /demo notes/);
   p.els.editor.value = "edited on phone\n";

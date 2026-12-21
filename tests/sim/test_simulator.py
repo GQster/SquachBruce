@@ -302,6 +302,8 @@ class TestScriptedScenario(unittest.TestCase):
 class TestCliTransports(unittest.TestCase):
     here = os.path.dirname(os.path.abspath(__file__))
 
+    @unittest.skipUnless(os.name == "posix",
+                         "simulator stdio/pty transports need POSIX select/pty")
     def test_stdio_crlf_and_scripted_event(self):
         p = subprocess.Popen(
             [sys.executable, os.path.join(self.here, "simulator.py")],
@@ -324,6 +326,7 @@ class TestCliTransports(unittest.TestCase):
             if line:
                 json.loads(line)                 # every line is JSON
 
+    @unittest.skipUnless(os.name == "posix", "simulator --pty needs POSIX pty/termios")
     def test_pty(self):
         import pty as pty_mod
         p = subprocess.Popen(

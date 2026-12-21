@@ -73,8 +73,10 @@ so it can channel-hop and scan full-time.
      as-is. Connect picker is filtered to Espressif VID `0x303A`,
      plus a show-all-devices/ports fallback. Firefox/Safari support
      neither API and are unsupported.
-   Live detection list with confidence badges, start/stop, filter,
-   tap-a-row-to-hunt RSSI meter, raw log — identical on both.
+   Live detection list with confidence badges, a single Start/Stop
+   toggle, filter, tap-a-row-to-hunt RSSI meter, raw log — identical on
+   both transports. Tooltips cover every control: hover on desktop,
+   long-press (~0.5 s) or **? Tips** tap on touch screens.
    - **Must be HTTPS-hosted** (secure context) — e.g. GitHub Pages.
      `file://` or the board's HTTP AP page won't expose `navigator.usb`
      or `navigator.serial`.
@@ -233,12 +235,13 @@ settings get|set|wifi_list|wifi_add|wifi_remove|ap|webui|colors ...
   nothing replicated. Covers signature tables (all 338 OUI rows
   reachable), dedupe/expiry/filter/eviction, deauth, evil-twin, BLE/WiFi
   callback matching, JSON/parseMac.
-- `tests/sim/run.sh` — 116 tests (60 python + 56 node): python board
+- `tests/sim/run.sh` — 107 tests (60 python + 47 node): python board
   simulator speaking the exact JSON protocol incl. sys/menu/files/cfg
   (stdio/pty), page logic extracted unmodified into Node with mock
   `navigator.usb` + mock `navigator.serial` (transport selection
   Android vs desktop, fallback, picker-cancel, connect flows,
-  fragmented packets, filter, hunt,
+  fragmented packets, filter, hunt, combined Start/Stop toggle,
+  tooltips on hover/touch/`? Tips`,
   tabs/navigator/files/system/terminal against the demo board, history
   export, byte-exact commands), and protocol conformance extracted
   from the C++ source at test time.
@@ -259,7 +262,9 @@ settings get|set|wifi_list|wifi_add|wifi_remove|ap|webui|colors ...
 2. **Android:** Chrome should offer to open
    https://gqster.github.io/SquachBruce/ (landing page); or open it
    manually. Tap **Connect USB** (Transport: Auto → WebUSB), pick the
-   board, **Start scan**.
+   board, then **Start scan** (the button becomes **Stop** while
+   scanning; on touch long-press any control or tap **? Tips** first for
+   its tooltip).
    **PC:** open https://gqster.github.io/SquachBruce/ in Chrome/Edge,
    click **Connect USB** (Transport: Auto → Web Serial), pick the
    board's COM/serial port, **Start scan**. If the port doesn't appear,
@@ -267,9 +272,10 @@ settings get|set|wifi_list|wifi_add|wifi_remove|ap|webui|colors ...
    to WebUSB (or force either in the Transport selector).
    Detections stream in; tap a row to hunt it.
    Or try every tab first with no board: open `?demo=1` / tap **Demo**.
-   Tabs: Detector / Navigator (tap WiFi, then Sniffer, watch arbitration,
-   Back) / Files (edit notes.txt, save) / System (load settings, save)
-   / Terminal (`sys info`, `menu get`).
+   Tabs: Detector / Navigator (tap items directly — no Up/Down/Select
+   buttons needed; e.g. tap WiFi, then Sniffer, and watch arbitration;
+   Back returns) / Files (edit notes.txt, save) / System (load settings,
+   save) / Terminal (`sys info`, `menu get`).
 3. Or from any computer terminal: open the CDC port at 115200 and type
    `detector start`, then watch JSON events; `detector list` any time.
 
