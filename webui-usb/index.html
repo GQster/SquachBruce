@@ -4,20 +4,28 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b0f14">
-<title>Bruce — Phone Page (USB)</title>
+<title>Bruce — Phone / PC Page (USB)</title>
 <link rel="manifest" href="manifest.webmanifest">
 <!--
-  Single-file WebUSB phone page for the Bruce detector fork. The phone is
-  the only screen: Detector / Navigator (menu mirror) / Files / System
+  Single-file phone/PC page for the Bruce detector fork. The phone or PC
+  is the screen: Detector / Navigator (menu mirror) / Files / System
   (incl. settings) / Terminal, all over the USB cable. The radio never
-  serves the phone, so scanning runs full-time while connected. (Bruce's
+  serves this page, so scanning runs full-time while connected. (Bruce's
   built-in AP config page is a different thing: WiFi AP + WebUI served
   over the radio; starting the detector stops that, not this page.)
 
-  Why WebUSB and not Web Serial: Chrome on Android supports WebUSB but its
-  Web Serial only lists Bluetooth serial devices, so a USB CDC board never
-  appears there. This page therefore speaks CDC-ACM itself over WebUSB bulk
-  endpoints. Must be HTTPS-hosted (secure context), e.g. GitHub Pages:
+  Transports (same JSON-lines protocol either way):
+  - Android Chrome: WebUSB, speaking CDC-ACM over bulk endpoints. Android
+    Chrome's Web Serial only lists Bluetooth serial devices, so a USB CDC
+    board never appears there; Auto therefore never prefers Web Serial on
+    Android.
+  - Desktop Chrome/Edge: Web Serial (navigator.serial), which uses the
+    OS CDC driver (COM port on Windows) instead of fighting it for a
+    WebUSB interface claim.
+  Auto picks per platform and falls back to the other transport if the
+  preferred one is unavailable or fails to open/claim (but not when the
+  user cancels a picker). The Transport selector can force either one.
+  Must be HTTPS-hosted (secure context), e.g. GitHub Pages:
   https://gqster.github.io/SquachBruce/  -- or tap Demo for a simulated
   board (all tabs work with fake data, no hardware).
 
@@ -71,8 +79,15 @@
 <header>
   <h1>🦈 Bruce</h1>
   <span class="status" id="conn">not connected</span>
+  <label class="status">Transport
+    <select id="transport" title="Auto: Web Serial on PC, WebUSB on Android">
+      <option value="auto" selected>Auto</option>
+      <option value="webusb">WebUSB</option>
+      <option value="webserial">Web Serial</option>
+    </select>
+  </label>
   <button id="connect">Connect USB</button>
-  <button id="connectAll" title="Picker without VID filter">Show all devices</button>
+  <button id="connectAll" title="Picker without VID filter">Show all devices/ports</button>
   <button id="demo" title="Simulated board, no hardware needed">Demo (simulated board)</button>
 </header>
 <div id="demobanner">⚠ DEMO MODE — simulated board, all data is fake</div>
@@ -126,8 +141,9 @@
       <button id="clearHistory">Clear history</button>
     </div>
   </div>
-  <p class="status">Chrome on Android + USB-C cable to the board's <b>native USB</b> port.
-  The radio only scans; all data here arrived over the cable.</p>
+  <p class="status" id="transportHint">Android: Chrome + USB-C cable to the board's
+  <b>native USB</b> port (WebUSB). PC: Chrome/Edge + USB cable (Web Serial; pick the
+  board's COM/serial port). The radio only scans; all data here arrived over the cable.</p>
 </section>
 
 <!-- ================= Navigator ================= -->
@@ -310,12 +326,15 @@ function showTab(name) {
 for (const t of TABS) $("tab" + t).onclick = () => showTab(t);
 
 let device = null, epIn = null, epOut = null, reading = false, lastHuntMs = 0;
+let serialPort = null, serialReader = null, serialWriter = null;
+let transportKind = null; // "webusb" | "webserial" | null
+let connectionSeq = 0;    // stale read loops must not clear a newer connection
 const detections = new Map(); // mac+type -> detection
 const history = [];           // phone-side detection history (offload)
 const huntPoints = [];        // {t, rssi} for the hunt graph
 let gpsPos = null, gpsWatch = null;
 const pending = new Map();    // cmd -> [resolve] for request/reply flows
-function connectedNow() { return !!(device || demoBoard); }
+function connectedNow() { return !!(device || serialPort || demoBoard); }
 setInterval(() => { if (lastHuntMs && Date.now() - lastHuntMs > 3000) { $("huntfill").style.width = "0%"; $("huntval").textContent = "— (no signal)"; lastHuntMs = 0; } }, 1000);
 
 const CONNECTED_IDS = ["start","stop","refresh","clear","filter","huntmac","hunt","huntoff",
@@ -330,16 +349,25 @@ function setUi(connected) {
   if (!connected) { $("editor").disabled = true; $("editorSave").disabled = true; }
   $("connect").disabled = connected;
   $("connectAll").disabled = connected;
+  $("transport").disabled = connected;
   $("demo").disabled = connected && !demoBoard;
   $("conn").textContent = demoBoard ? "DEMO MODE — simulated board"
-    : connected ? "connected" : "not connected";
+    : connected ? "connected via " + (transportKind === "webserial" ? "Web Serial" : "WebUSB")
+    : "not connected";
 }
 
 async function send(line) {
   if (demoBoard) { log("> " + line); demoCommand(line); return; }
+  const bytes = new TextEncoder().encode(line + "\n");
+  if (transportKind === "webserial") {
+    if (!serialWriter) return;
+    log("> " + line);
+    await serialWriter.write(bytes);
+    return;
+  }
   if (!device || epOut == null) return;
   log("> " + line);
-  await device.transferOut(epOut, new TextEncoder().encode(line + "\n"));
+  await device.transferOut(epOut, bytes);
 }
 // Send and wait for the reply object with matching cmd (files/cfg flows).
 function request(line, cmd, timeoutMs) {
@@ -1283,7 +1311,7 @@ function demoTick(ms) {
   }
 }
 async function startDemo() {
-  if (demoBoard || device) return;
+  if (demoBoard || device || serialPort) return;
   demoBoard = { running:false, elapsed:0, bootMs:0, channel:1, filter:"med", stream:true,
     huntMac:null, store:new Map(),
     menuTitle:"Main Menu", menuIndex:0, menuActive:true, menuRunning:"", menuSeq:1, menuStream:false,
@@ -1325,36 +1353,125 @@ function stopDemo() {
   log("demo mode ended");
 }
 
-// ---- WebUSB CDC-ACM transport ----
-async function readLoop() {
-  const dec = new TextDecoder();
-  let buf = "";
-  reading = true;
-  while (reading && device) {
-    let result;
-    try { result = await device.transferIn(epIn, 4096); }
-    catch (e) { log("read error: " + e.message, "err"); device = null; epIn = epOut = null; break; }
-    if (!result.data || result.data.byteLength === 0) continue;
-    buf += dec.decode(result.data, { stream: true });
-    if (buf.length > 65536) buf = buf.slice(-4096);
-    let idx;
-    while ((idx = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, idx).trim();
-      buf = buf.slice(idx + 1);
-      if (line) handleLine(line);
-    }
-  }
-  setUi(false);
+// ---- USB transports: WebUSB (Android) + Web Serial (PC) ----
+// Same JSON-lines protocol and parser either way; only the byte pipe
+// differs. Auto prefers Web Serial on desktop (OS CDC driver / COM port,
+// no fight with Windows for a WebUSB claim) and WebUSB on Android (its
+// Web Serial picker only lists Bluetooth devices). If the preferred
+// transport is unavailable or fails to open/claim, Auto falls back to
+// the other one -- except when the user cancels a picker, which is a
+// decision, not a failure. An explicit Transport selection is honored
+// as-is with no fallback.
+const ESPRESSIF_VID = 0x303A;
+function isAndroidPlatform() {
+  const ua = navigator.userAgent || "";
+  const platform = (navigator.userAgentData && navigator.userAgentData.platform) || "";
+  return /Android/i.test(ua) || /Android/i.test(platform);
+}
+function transportCandidates() {
+  const choice = $("transport").value || "auto";
+  if (choice === "webusb" || choice === "webserial") return [choice];
+  return isAndroidPlatform() ? ["webusb", "webserial"] : ["webserial", "webusb"];
+}
+const transportLabel = kind => kind === "webserial" ? "Web Serial" : "WebUSB";
+function updateTransportHint() {
+  const choice = $("transport").value || "auto";
+  const android = isAndroidPlatform();
+  $("transportHint").textContent =
+    choice === "webusb" ? "Transport: WebUSB (CDC-ACM over bulk endpoints). " +
+      "Best on Android Chrome; on Windows the OS CDC driver may block the claim — try Web Serial there."
+    : choice === "webserial" ? "Transport: Web Serial (OS serial/COM port). " +
+      "Best on PC Chrome/Edge. On Android this picker only lists Bluetooth devices, so it cannot reach the USB board."
+    : android ? "Transport: Auto → WebUSB on Android (Chrome + USB-C cable to the board's native USB port). " +
+      "The radio only scans; all data here arrived over the cable."
+    : "Transport: Auto → Web Serial on PC (Chrome/Edge + USB cable; pick the board's COM/serial port). " +
+      "The radio only scans; all data here arrived over the cable.";
 }
 
-async function connect(useFilter) {
-  if (!navigator.usb) {
-    log("WebUSB unavailable — need Chrome on Android over HTTPS.", "err");
-    return;
+// Shared byte->line splitter for both transports (fragmented packets and
+// split multi-byte UTF-8 included; firmware lines end CRLF).
+let rxBuf = "";
+const rxDecoder = new TextDecoder();
+function ingestBytes(bytes) {
+  rxBuf += rxDecoder.decode(bytes, { stream: true });
+  if (rxBuf.length > 65536) rxBuf = rxBuf.slice(-4096);
+  let idx;
+  while ((idx = rxBuf.indexOf("\n")) >= 0) {
+    const line = rxBuf.slice(0, idx).trim();
+    rxBuf = rxBuf.slice(idx + 1);
+    if (line) handleLine(line);
   }
+}
+
+async function cleanupConnection(reason) {
+  connectionSeq++;
+  reading = false;
+  const port = serialPort, reader = serialReader, writer = serialWriter;
+  device = null; epIn = epOut = null;
+  serialPort = null; serialReader = null; serialWriter = null;
+  transportKind = null;
+  rxBuf = "";
+  setUi(false);
+  if (reason) log(reason, "err");
+  if (reader) {
+    try { await reader.cancel(); } catch {}
+    try { reader.releaseLock(); } catch {}
+  }
+  if (writer) { try { writer.releaseLock(); } catch {} }
+  if (port) { try { await port.close(); } catch {} }
+}
+
+async function webUsbReadLoop(seq) {
+  reading = true;
+  while (reading && device && seq === connectionSeq) {
+    let result;
+    try { result = await device.transferIn(epIn, 4096); }
+    catch (e) {
+      if (seq === connectionSeq) await cleanupConnection("read error: " + e.message);
+      return;
+    }
+    if (!result.data || result.data.byteLength === 0) continue;
+    ingestBytes(result.data);
+  }
+}
+
+async function webSerialReadLoop(seq) {
+  reading = true;
+  while (reading && serialReader && seq === connectionSeq) {
+    let result;
+    try { result = await serialReader.read(); }
+    catch (e) {
+      if (seq === connectionSeq) await cleanupConnection("read error: " + e.message);
+      return;
+    }
+    if (result.done) {
+      if (seq === connectionSeq) await cleanupConnection("serial port closed");
+      return;
+    }
+    if (result.value && result.value.byteLength) ingestBytes(result.value);
+  }
+}
+
+async function postConnect(label) {
+  const seq = ++connectionSeq;
+  rxBuf = "";
+  setUi(true);
+  log("connected via " + transportLabel(transportKind) + ": " + label);
+  if (transportKind === "webserial") webSerialReadLoop(seq);
+  else webUsbReadLoop(seq);
+  await send("detector stream on");
+  await send("detector status");
+  await send("menu stream on");
+  await send("menu get");
+  await send("sys info");
+}
+
+async function connectWebUsb(useFilter) {
+  if (!navigator.usb)
+    throw new Error("WebUSB unavailable — need Chrome/Edge over HTTPS.");
+  device = await navigator.usb.requestDevice(
+    useFilter ? { filters: [{ vendorId: ESPRESSIF_VID }] } : { filters: [] });
   try {
-    device = await navigator.usb.requestDevice(
-      useFilter ? { filters: [{ vendorId: 0x303A }] } : { filters: [] });
     await device.open();
     if (device.configuration === null) await device.selectConfiguration(1);
     let ctrlIface = null, dataIface = null;
@@ -1381,25 +1498,92 @@ async function connect(useFilter) {
       await device.controlTransferOut({
         requestType: "class", recipient: "interface",
         request: 0x20, value: 0, index: ctrlIface }, coding);
+      // Assert DTR+RTS once (like a terminal opening the port); no
+      // toggling, so no reset pulse on native USB.
       await device.controlTransferOut({
         requestType: "class", recipient: "interface",
         request: 0x22, value: 0x03, index: ctrlIface });
     }
-    setUi(true);
-    log("connected: " + (device.productName || "ESP32-S3") +
-        " VID=" + device.vendorId.toString(16) + " PID=" + device.productId.toString(16));
-    readLoop();
-    await send("detector stream on");
-    await send("detector status");
-    await send("menu stream on");
-    await send("menu get");
-    await send("sys info");
+    transportKind = "webusb";
+    await postConnect((device.productName || "ESP32-S3") +
+      " VID=" + device.vendorId.toString(16) + " PID=" + device.productId.toString(16));
   } catch (e) {
-    log("connect failed: " + e.message, "err");
     if (device) { try { await device.close(); } catch {} }
-    device = null; epIn = epOut = null;
-    setUi(false);
+    device = null; epIn = epOut = null; transportKind = null;
+    throw e;
   }
+}
+
+async function connectWebSerial(useFilter) {
+  if (!navigator.serial)
+    throw new Error("Web Serial unavailable — need Chrome/Edge on PC over HTTPS " +
+      "(Firefox/Safari don't support it; Android Chrome only lists Bluetooth).");
+  serialPort = await navigator.serial.requestPort(
+    useFilter ? { filters: [{ usbVendorId: ESPRESSIF_VID }] } : {});
+  try {
+    // 115200 8N1. Deliberately NOT 1200 baud: opening an ESP32-S3 native
+    // USB CDC port at 1200 is the "touch" that reboots into the ROM
+    // bootloader. DTR/RTS are asserted once after open (terminal-style,
+    // matches the WebUSB path) and never toggled, so no reset pulse.
+    await serialPort.open({ baudRate: 115200, dataBits: 8, stopBits: 1,
+      parity: "none", flowControl: "none" });
+    if (serialPort.setSignals) {
+      try {
+        await serialPort.setSignals({ dataTerminalReady: true, requestToSend: true });
+      } catch (e) { log("Web Serial: setSignals failed (" + e.message + "), continuing", "err"); }
+    }
+    if (!serialPort.readable || !serialPort.writable)
+      throw new Error("serial port has no readable/writable stream");
+    serialReader = serialPort.readable.getReader();
+    serialWriter = serialPort.writable.getWriter();
+    transportKind = "webserial";
+    const info = serialPort.getInfo ? serialPort.getInfo() : {};
+    const label = info.usbVendorId !== undefined
+      ? "VID=" + info.usbVendorId.toString(16) +
+        (info.usbProductId !== undefined ? " PID=" + info.usbProductId.toString(16) : "")
+      : "serial port";
+    await postConnect(label);
+  } catch (e) {
+    const port = serialPort, reader = serialReader, writer = serialWriter;
+    serialPort = null; serialReader = null; serialWriter = null; transportKind = null;
+    if (reader) { try { reader.releaseLock(); } catch {} }
+    if (writer) { try { writer.releaseLock(); } catch {} }
+    if (port) { try { await port.close(); } catch {} }
+    throw e;
+  }
+}
+
+const isPickerCancel = e =>
+  e && (e.name === "NotFoundError" ||
+        /no (device|port) selected|cancel/i.test(e.message || ""));
+
+async function connect(useFilter) {
+  if (connectedNow()) return;
+  const candidates = transportCandidates();
+  for (let i = 0; i < candidates.length; i++) {
+    const kind = candidates[i];
+    try {
+      if (kind === "webserial") await connectWebSerial(useFilter);
+      else await connectWebUsb(useFilter);
+      return;
+    } catch (e) {
+      await cleanupConnection();
+      if (isPickerCancel(e)) {
+        log("connect cancelled (" + transportLabel(kind) + " picker)");
+        return;
+      }
+      log(transportLabel(kind) + " connect failed: " + e.message, "err");
+      if (i + 1 < candidates.length) {
+        const next = candidates[i + 1];
+        log("falling back to " + transportLabel(next) +
+          (next === "webserial" && isAndroidPlatform()
+            ? " — note: Android's serial picker only lists Bluetooth devices" : "") + "…");
+      }
+    }
+  }
+  log("connect failed: no transport worked. Android: Chrome + WebUSB. " +
+      "PC: Chrome/Edge + Web Serial. Firefox/Safari are unsupported.", "err");
+  setUi(false);
 }
 
 $("connect").onclick = () => connect(true);
@@ -1419,8 +1603,13 @@ $("huntoff").onclick = () => {
   send("detector hunt off");
 };
 navigator.usb && navigator.usb.addEventListener("disconnect", e => {
-  if (e.device === device) { reading = false; device = null; setUi(false); log("device disconnected", "err"); }
+  if (e.device === device) cleanupConnection("device disconnected");
 });
+navigator.serial && navigator.serial.addEventListener("disconnect", e => {
+  if (e.target === serialPort) cleanupConnection("serial port disconnected");
+});
+$("transport").onchange = updateTransportHint;
+updateTransportHint();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});
 if (new URLSearchParams(location.search).get("demo") === "1") startDemo();
 </script>
