@@ -19,4 +19,20 @@ The firmware's WebUSB landing page points at
    URL manually / add to home screen — after first load it works offline.
 
 Updating later: replace `index.html` in the repo; bump the cache name in
-`sw.js` (`bruce-detector-v1` → `v2`) so phones pick up the new version.
+`sw.js` (`bruce-detector-v2` → `v3`) so phones pick up the new version.
+
+## Test on your phone without the board (demo mode)
+
+The page has a built-in simulated board. After publishing (or updating
+`index.html` + `sw.js` in the repo):
+
+1. On the phone, open https://gqster.github.io/bruce-detector/?demo=1
+   — or open the plain URL and tap **Demo (simulated board)**.
+2. A yellow **DEMO MODE** banner shows; fake detections (Flock, AirTag,
+   Meta glasses, deauth alarm, evil twin, …) stream in over ~15 seconds.
+3. Everything works against the sim: Start/Stop, Filter (try "All" to
+   reveal the low-confidence skimmer/camera), List, Clear, and tapping a
+   row to hunt it (RSSI meter updates ~4×/second as you "walk").
+4. Tap **Exit demo** to return to the real Connect USB flow.
+
+Demo detections are fake and labeled as such; nothing leaves the phone.

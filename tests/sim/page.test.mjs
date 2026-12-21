@@ -20,9 +20,10 @@ const html = readFileSync(path.join(here, "../../webui-usb/index.html"), "utf8")
 const scriptSrc = html.match(/<script>([\s\S]*)<\/script>/)[1];
 const HOOK = `
 ;globalThis.__test = { handleLine, connect, send, render, detections,
+  startDemo, stopDemo, demoTick,
   stopReading: () => { reading = false; },
   get device() { return device; }, get epIn() { return epIn; },
-  get epOut() { return epOut; } };`;
+  get epOut() { return epOut; }, get demoBoard() { return demoBoard; } };`;
 
 class El {
   constructor(tag, id = "") {
@@ -95,7 +96,7 @@ class MockDevice {
 const dv = buf => new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
 const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
 
-function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = null } = {}) {
+function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = null, search = "" } = {}) {
   const els = {};
   for (const m of html.matchAll(/ id="(\w+)"/g)) els[m[1]] = new El("div", m[1]);
   els.filter.value = "med";           // <option selected> in the page
@@ -110,7 +111,9 @@ function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = nul
     },
     addEventListener: (type, fn) => { listeners[type] = fn; },
   } } : {};
-  const ctx = vm.createContext({ document, navigator, console, TextEncoder, TextDecoder, setInterval: () => 0, clearInterval: () => {} });
+  const ctx = vm.createContext({ document, navigator, console, TextEncoder, TextDecoder,
+    URLSearchParams, location: { search }, queueMicrotask,
+    setInterval: () => 0, clearInterval: () => {} });
   vm.runInContext(scriptSrc + HOOK, ctx);
   const api = ctx.__test;
   t.after(async () => { api.stopReading(); device.push(Buffer.alloc(0)); await tick(); });
@@ -425,4 +428,118 @@ test("connectAll disabled while connected", async t => {
   const p = await connected(t);
   assert.equal(p.els.connect.disabled, true);
   assert.equal(p.els.connectAll.disabled, true);
+});
+
+// ---------- demo mode (simulated board, no hardware) ----------
+async function demoPage(t, opts) {
+  const p = loadPage(t, opts);
+  await p.els.demo.click(); await tick();
+  return p;
+}
+
+test("demo: button starts sim, banner + DEMO conn label, scan auto-starts", async t => {
+  const p = await demoPage(t);
+  assert.ok(p.api.demoBoard);
+  assert.equal(p.els.demobanner.style.display, "block");
+  assert.match(p.els.conn.textContent, /DEMO MODE/);
+  assert.equal(p.els.demo.textContent, "Exit demo");
+  assert.equal(p.els.connect.disabled, true);
+  assert.equal(p.els.start.disabled, false);
+  assert.match(p.logText(), /DEMO MODE: simulated board/);
+  assert.match(p.els.devstatus.textContent, /scanning \(full, ch \d+\)/);
+});
+
+test("demo: ?demo=1 auto-starts", async t => {
+  const p = loadPage(t, { search: "?demo=1" });
+  await tick();
+  assert.ok(p.api.demoBoard);
+  assert.equal(p.els.demobanner.style.display, "block");
+});
+
+test("demo: detections stream in over time through handleLine, med filter hides low", async t => {
+  const p = await demoPage(t);
+  p.api.demoTick(20000); await tick();   // whole scenario has appeared
+  const types = [...p.api.detections.values()].map(d => d.type);
+  for (const want of ["FLOCK", "AIRTAG", "META", "TILE", "AXON", "DEAUTH", "EVIL TWIN", "RING", "DRONE"])
+    assert.ok(types.includes(want), want);
+  assert.ok(!types.includes("SKIMMER"), "low-conf hidden at med filter");
+  assert.ok(!types.includes("CAMERA"), "low-conf hidden at med filter");
+  assert.equal(p.els.rows.children.length, types.length);
+  assert.match(p.logText(), /"ev":"detect".*"type":"FLOCK".*"conf":"high"/);
+});
+
+test("demo: filter low reveals skimmer/camera via list; high narrows", async t => {
+  const p = await demoPage(t);
+  p.api.demoTick(20000); await tick();
+  await p.els.filter.onchange({ target: { value: "low" } }); await tick();
+  let types = [...p.api.detections.values()].map(d => d.type);
+  assert.ok(types.includes("SKIMMER") && types.includes("CAMERA"));
+  assert.equal(types.length, 11);
+  await p.els.filter.onchange({ target: { value: "high" } }); await tick();
+  types = [...p.api.detections.values()].map(d => d.type).sort();
+  assert.deepEqual(types, ["AXON", "DEAUTH", "EVIL TWIN", "FLOCK"]);
+});
+
+test("demo: hunt produces ~4Hz RSSI updates; hunt off stops them", async t => {
+  const p = await demoPage(t);
+  p.api.demoTick(2000); await tick();    // FLOCK present
+  p.els.huntmac.value = "B8:27:EB:11:22:33";
+  p.els.hunt.click(); await tick();
+  const before = (p.logText().match(/"ev":"hunt"/g) || []).length;
+  p.api.demoTick(1000); await tick();    // 4 ticks of 250 ms
+  const after = (p.logText().match(/"ev":"hunt"/g) || []).length;
+  assert.equal(after - before, 4);
+  assert.match(p.els.huntval.textContent, /^B8:27:EB:11:22:33 {2}-\d+ dBm$/);
+  p.els.huntoff.click(); await tick();
+  p.api.demoTick(1000); await tick();
+  assert.equal((p.logText().match(/"ev":"hunt"/g) || []).length, after);
+});
+
+test("demo: stop halts events; list still returns current set; start resumes", async t => {
+  const p = await demoPage(t);
+  p.api.demoTick(5000); await tick();
+  const sizeAtStop = p.api.detections.size;
+  await p.els.stop.click(); await tick();
+  assert.match(p.els.devstatus.textContent, /^stopped/);
+  p.api.demoTick(60000); await tick();   // no spawns/expiry while stopped
+  assert.equal(p.api.detections.size, sizeAtStop);
+  await p.els.refresh.click(); await tick();
+  assert.equal(p.api.detections.size, sizeAtStop);  // list = same set
+  await p.els.start.click(); await tick();
+  p.api.demoTick(20000); await tick();
+  assert.ok(p.api.detections.size > sizeAtStop, "new detections after resume");
+});
+
+test("demo: detections expire with lost events and later reappear", async t => {
+  const p = await demoPage(t);
+  p.api.demoTick(20000); await tick();
+  assert.ok([...p.api.detections.values()].some(d => d.type === "DEAUTH"));
+  p.api.demoTick(25000); await tick();   // DEAUTH life ends ~37.5s
+  assert.ok(![...p.api.detections.values()].some(d => d.type === "DEAUTH"));
+  assert.match(p.logText(), /"ev":"lost".*"type":"DEAUTH"/);
+});
+
+test("demo: clear empties, board re-detects", async t => {
+  const p = await demoPage(t);
+  p.api.demoTick(10000); await tick();
+  assert.ok(p.api.detections.size > 0);
+  await p.els.clear.click(); await tick();
+  assert.equal(p.api.detections.size, 0);
+  p.api.demoTick(2000); await tick();
+  assert.ok(p.api.detections.size > 0, "re-detected after clear");
+});
+
+test("demo: exit resets UI; demo unavailable while USB connected", async t => {
+  const p = await demoPage(t);
+  p.api.demoTick(5000); await tick();
+  await p.els.demo.click(); await tick();   // Exit demo
+  assert.equal(p.api.demoBoard, null);
+  assert.equal(p.els.demobanner.style.display, "none");
+  assert.equal(p.els.conn.textContent, "not connected");
+  assert.equal(p.els.start.disabled, true);
+  assert.equal(p.api.detections.size, 0);
+  const q = await connected(t);
+  assert.equal(q.els.demo.disabled, true);
+  await q.els.demo.click(); await tick();
+  assert.equal(q.api.demoBoard, null);
 });
