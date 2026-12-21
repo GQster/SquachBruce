@@ -48,6 +48,7 @@
 #include "core/tool_stream.h"
 #include "hal/power/gauge.h"
 #include "modules/detector/detector.h"
+#include "modules/wifi/crack_capture.h"
 #include <SD.h>
 #include <WiFi.h>
 #include <globals.h>
@@ -966,6 +967,81 @@ static uint32_t toolCallback(cmd *c) {
     return fail("tool", "tool status|start <sdr|channel|sniffer|evilportal|ble>|stop|set <key> <value>");
 }
 
+// ---------------------------------------------------------------- crack
+// WiFi handshake/PMKID capture for the page Crack tab. The capture engine
+// lives in modules/wifi/crack_capture.cpp; this only speaks JSON.
+static uint32_t crackCallback(cmd *c) {
+    Command cmd(c);
+    String sub = cmd.getArgument("sub").getValue();
+    String a1 = cmd.getArgument("a1").getValue();
+    String a2 = cmd.getArgument("a2").getValue();
+    String a3 = cmd.getArgument("a3").getValue();
+    String a4 = cmd.getArgument("a4").getValue();
+    sub.trim();
+    sub.toLowerCase();
+    a1.trim();
+    a2.trim();
+    a3.trim();
+#if defined(LITE_VERSION)
+    (void)a1;
+    (void)a2;
+    (void)a3;
+    (void)a4;
+    return fail("crack", "not in this build");
+#else
+    if (sub == "scan" || sub == "") {
+        if (isSleeping) sleepModeOff(); // any USB contact wakes sleep
+        reply(crackScanJson());
+        return true;
+    }
+    if (sub == "start") {
+        long channel;
+        if (!parseIntRange(a2, 1, 196, channel))
+            return fail(
+                "crack.start", "crack start <bssid> <channel> <deauth on|off> [b64ssid]"
+            );
+        String want = a3;
+        want.toLowerCase();
+        if (want != "on" && want != "off" && want != "")
+            return fail("crack.start", "deauth on|off");
+        bool deauth = want == "on";
+        String ssid;
+        if (a4.length() && !b64DecodeStr(a4, ssid, 32))
+            return fail("crack.start", "bad base64 ssid");
+        String err;
+        if (!crackStart(a1, ssid, (int)channel, deauth, err)) return fail("crack.start", err);
+        return okCmd(
+            "crack.start", ",\"bssid\":" + jsonStr(a1) + ",\"ssid\":" + jsonStr(ssid) +
+                               ",\"channel\":" + String((int)channel) +
+                               ",\"deauth\":" + String(deauth ? "true" : "false")
+        );
+    }
+    if (sub == "stop") {
+        crackStop();
+        return okCmd("crack.stop", ",\"running\":false");
+    }
+    if (sub == "status") {
+        reply(crackStatusJson());
+        return true;
+    }
+    if (sub == "deauth") {
+        String v = a1;
+        v.toLowerCase();
+        if (v != "on" && v != "off") return fail("crack.deauth", "crack deauth on|off");
+        crackDeauthSet(v == "on");
+        return okCmd("crack.deauth", String(",\"deauth\":") + (v == "on" ? "true" : "false"));
+    }
+    if (sub == "export") {
+        reply(crackExportJson());
+        return true;
+    }
+    return fail(
+        "crack", "crack scan|start <bssid> <channel> <deauth on|off> [b64ssid]|"
+                 "stop|status|deauth on|off|export"
+    );
+#endif
+}
+
 void createPhoneCommands(SimpleCLI *cli) {
     Command sys = cli->addCommand("sys", sysCallback);
     sys.addPosArg("sub", "info");
@@ -987,6 +1063,13 @@ void createPhoneCommands(SimpleCLI *cli) {
     tool.addPosArg("sub", "status");
     tool.addPosArg("a1", "");
     tool.addPosArg("a2", "");
+
+    Command crack = cli->addCommand("crack", crackCallback);
+    crack.addPosArg("sub", "status");
+    crack.addPosArg("a1", "");
+    crack.addPosArg("a2", "");
+    crack.addPosArg("a3", "");
+    crack.addPosArg("a4", "");
 
     Command cfg = cli->addCommand("cfg", cfgCallback);
     cfg.addPosArg("sub", "get");

@@ -176,6 +176,10 @@
   }
   canvas.toolcanvas { display:block; width:100%; height:auto; background:#070b10;
     border:1px solid #1a2431; border-radius:8px; margin:6px 0; }
+  pre.cmdblock { background:#070b10; border:1px solid #1a2431; border-radius:8px; padding:10px;
+    overflow:auto; font:13px ui-monospace, monospace; white-space:pre-wrap; word-break:break-all; margin:6px 0; }
+  ul.tipslist { margin:6px 0; padding-left:22px; font-size:14px; color:#9fb0c0; }
+  ul.tipslist li { margin:4px 0; }
   .statgrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr)); gap:8px; }
   .statgrid .stat { border:1px solid #1a2431; border-radius:10px; padding:10px; background:#0e1620; }
   .statgrid .stat b { display:block; font-size:22px; }
@@ -242,6 +246,7 @@
   <button id="tabWiFi" data-tip="WiFi menu: attacks, Evil Portal, Sniffer, Channel Analyzer, SDR.">WiFi</button>
   <button id="tabBluetooth" data-tip="Bluetooth menu: BLE Scan, spam, suite, Bad BLE.">Bluetooth</button>
   <button id="tabRF" data-tip="RF menu: sub-GHz scan/record/spectrum and the SDR panel.">RF</button>
+  <button id="tabCrack" data-tip="Crack: capture a WiFi handshake/PMKID, export .hc22000 for hashcat, quick-check common passwords.">Crack</button>
   <button id="tabSystem" data-tip="System: board info, settings, files, power.">System</button>
   <button id="tabTerminal" data-tip="Terminal: raw Bruce CLI and the JSON protocol log.">Terminal</button>
 </nav>
@@ -369,6 +374,59 @@
     </div>
   </div>
 </div>
+
+<!-- ================= Crack ================= -->
+<section class="panel" id="panelCrack">
+  <div class="card">
+    <div class="big">1. Pick a target AP</div>
+    <div class="row">
+      <button id="crackScan" disabled data-tip="Scan nearby WiFi APs (crack scan). The detector scan stops while it scans.">↻ Scan APs</button>
+      <span class="status" id="crackScanStatus"></span>
+    </div>
+    <div id="crackApList"><div class="status">Scan to list nearby APs, then tap one.</div></div>
+  </div>
+  <div class="card">
+    <div class="big">2. Capture handshake / PMKID</div>
+    <div class="status" id="crackTarget">No target selected.</div>
+    <div class="row">
+      <label class="toggle" id="crackDeauthLabel" data-tip="Send deauth frames to force a handshake. Off by default: it kicks real clients off the target AP."><input type="checkbox" id="crackDeauth" data-tip="Send deauth frames to force a handshake. Off by default."> Deauth to force handshake</label>
+      <button id="crackStart" disabled data-tip="Start capturing the selected AP's handshake/PMKID on its channel.">▶ Start capture</button>
+      <button id="crackStop" disabled data-tip="Stop the capture. What was captured stays available for export.">■ Stop</button>
+    </div>
+    <div class="statgrid" id="crackStats"></div>
+    <div class="status" id="crackStatus">Idle.</div>
+  </div>
+  <div class="card">
+    <div class="big">3. Export &amp; crack on your PC</div>
+    <div class="row">
+      <button id="crackExport" disabled data-tip="Download the captured handshake as a hashcat .hc22000 file.">⬇ Export .hc22000</button>
+      <button id="crackCopyCmd" data-tip="Copy the hashcat commands to the clipboard.">Copy hashcat command</button>
+      <span class="status" id="crackCopyStatus"></span>
+    </div>
+    <textarea id="crackHashText" readonly data-tip="The captured .hc22000 line (also what the exported file contains). Select and copy it manually if needed."></textarea>
+    <pre class="cmdblock" id="crackCmd">hashcat -m 22000 handshake.hc22000 rockyou.txt</pre>
+    <p class="status">Mode <b>22000</b> = WPA-PBKDF2-PMKID+EAPOL: one mode covers both handshake and PMKID lines.</p>
+  </div>
+  <div class="card">
+    <div class="big">Wordlists &amp; rules</div>
+    <ul class="tipslist">
+      <li><b>rockyou.txt</b> first: 14M real-world passwords, still the best hit rate per minute.</li>
+      <li>Then WPA-specific lists (weakpass, hashcat example lists) and <b>rules</b>: <code>-r rules/best64.rule</code> multiplies a wordlist cheaply.</li>
+      <li>Numeric/phone-like PINs: mask attack <code>-a 3 ?d?d?d?d?d?d?d?d</code> (8 digits) or 11 <code>?d</code> for phone numbers.</li>
+      <li>A GPU is 10–100× a CPU. Add <code>-w 3</code> and <code>--status</code> for long runs; <code>--show</code> prints recovered keys.</li>
+      <li>The board only captures and exports. Real cracking runs on your PC.</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="big">Quick check (common passwords)</div>
+    <p class="status">Tries a short built-in list right here in the browser (PBKDF2 + MIC check, nothing leaves the page). Trivial passwords fall on the phone; everything else goes to hashcat.</p>
+    <div class="row">
+      <input id="crackPw" placeholder="extra password (optional)" data-tip="One extra password to try in addition to the built-in common list.">
+      <button id="crackCheck" disabled data-tip="Try the common-password list against the capture in this browser (no upload, no board radio).">Check common passwords</button>
+    </div>
+    <div class="status" id="crackCheckResult">Capture a handshake first.</div>
+  </div>
+</section>
 
 <!-- ================= System ================= -->
 <section class="panel" id="panelSystem">
@@ -839,6 +897,10 @@ const ABOUT = {
   ["Tap a tool to launch it in this view.", "Back = one level, Home = RF root."],
   "SDR spectrum panel shows here; RF tools show native screen text.",
   "Most RF tools need a CC1101 module wired; pins in System → Advanced."],
+"Crack": ["Capture a WiFi handshake or PMKID from a target AP, export it as hashcat .hc22000, and quick-check common passwords in the browser. The board only captures; real cracking runs on your PC.",
+  ["Scan APs, then tap the target.", "Start capture; turn on Deauth only if no handshake shows up (it kicks real clients).", "When a handshake/PMKID is ready, Export .hc22000 and run hashcat on a PC.", "The quick check tries a short common-password list right here."],
+  "Live status: beacons heard, EAPOL frames, M1/M2, PMKID, handshake ready, deauth frames sent, and the .hc22000 line.",
+  "Deauth disrupts real clients: only use it on your own or authorized networks. Only one tool can use the WiFi radio at a time, so the detector stops while capturing. The quick check is only as good as its short list; a real wordlist + GPU is what cracks a decent password."],
 "System": ["Board info, all settings (incl. former Config menu), files and power.",
   ["Load settings, edit, Save settings.", "Files section: browse/edit/upload/download.", "Power buttons ask before anything destructive."],
   "Settings round-trip to the board config; passwords only with Show passwords.",
@@ -879,7 +941,7 @@ function updateAbout(label) {
 }
 
 // ---- tabs ----
-const TABS = ["Detector", "WiFi", "Bluetooth", "RF", "System", "Terminal"];
+const TABS = ["Detector", "WiFi", "Bluetooth", "RF", "Crack", "System", "Terminal"];
 const CATEGORIES = ["WiFi", "Bluetooth", "RF"];
 // Main-menu label / submenu title per category tab (firmware: BleMenu
 // is "BLE" in the main menu, "Bluetooth" as a title; RF title is
@@ -949,6 +1011,7 @@ function showTab(name) {
   updateScreenStream();  // stream on in category tabs, off elsewhere
   if (CATEGORIES.includes(name) && connectedNow() && screenOn) send("screen get");
   if (name === "System" && connectedNow()) { send("sys info"); fsList(); }
+  if (name === "Crack" && connectedNow()) send("crack status");
   if (!CATEGORIES.includes(name)) updateAbout(name);
   else if (!menuRunning && !effectiveTool()) updateAbout(name);
   updateNavUi();
@@ -1027,7 +1090,8 @@ const CONNECTED_IDS = ["scanToggle","refresh","clear","filter","huntmac","hunt",
   "bleApiToggle","appStoreBtn","serialUsbBtn","serialUartBtn","factoryResetBtn",
   "powerSleep","powerDeepSleep","powerOff",
   "cfgTheme","cfgPri","cfgSec","cfgBg","wifiSsid","wifiPwd","wifiAdd",
-  "apSsid","apPwd","apSave","webuiUser","webuiPwd","webuiSave","termInput","termSend"];
+  "apSsid","apPwd","apSave","webuiUser","webuiPwd","webuiSave","termInput","termSend",
+  "crackScan","crackStart","crackStop","crackDeauth"];
 function setUi(connected) {
   for (const id of CONNECTED_IDS) $(id).disabled = !connected;
   for (const inp of document.querySelectorAll(".pinField, .menuToggle"))
@@ -1042,8 +1106,8 @@ function setUi(connected) {
   $("demo").disabled = connected && !demoBoard;
   setPressed($("connect"), connected && !demoBoard);
   setPressed($("demo"), !!demoBoard);
-  if (!connected) { scanRunning = false; huntMacActive = null; resetScreenToolUi(); }
-  updateScanUi(); updateSelectUi(); updateToggleUi(); updateNavUi();
+  if (!connected) { scanRunning = false; huntMacActive = null; crackRunning = false; resetScreenToolUi(); }
+  updateScanUi(); updateSelectUi(); updateToggleUi(); updateNavUi(); updateCrackUi();
   $("conn").textContent = demoBoard ? "simulated board"
     : connected ? "connected via " + (transportKind === "webserial" ? "Web Serial" : "WebUSB")
     : "not connected";
@@ -1787,6 +1851,260 @@ function handleToolReply(j) {
   updateNavUi();
 }
 
+// ---- Crack tab: AP scan, capture, .hc22000 export, quick check ----
+// Protocol (docs/DETECTOR.md): crack scan|start <bssid> <channel>
+// <deauth on|off> [b64ssid]|stop|status|deauth on|off|export. The firmware
+// captures M1/M2/PMKID; the page formats the hashcat line, downloads it and
+// runs a WebCrypto quick check for trivial passwords (real cracking = PC).
+const DEMO_APS = [
+  { ssid:"HomeWiFi", bssid:"AA:BB:CC:DD:EE:01", rssi:-42, channel:6, auth:"wpa2" },
+  { ssid:"CoffeeShop", bssid:"AA:BB:CC:DD:EE:03", rssi:-67, channel:11, auth:"wpa2" },
+  { ssid:"Neighbor", bssid:"AA:BB:CC:DD:EE:04", rssi:-78, channel:1, auth:"wpa/wpa2" },
+];
+// Real M2 handshake for SSID "HomeWiFi" / password "sunshine" (verified
+// PBKDF2 + HMAC-SHA1), so demo export and quick check are honest.
+const DEMO_HC22000 = "WPA*02*abfd39b4d8d5c1256addfe48e568f7b7*aabbccddee01*aabbccddee02*486f6d6557694669*000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f*0203005f02010a00100000000000000001202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000*02";
+const CRACK_COMMON_PASSWORDS = [
+  "12345678", "password", "123456789", "1234567890", "qwerty123",
+  "password1", "11111111", "00000000", "admin123", "iloveyou",
+  "sunshine", "princess", "dragon12", "football", "baseball",
+  "abc12345", "password123", "letmein1", "qwertyuiop", "welcome1",
+];
+let crackTarget = null, crackRunning = false, crackLine = "", crackFilename = "handshake.hc22000";
+function crackSetStatus(text) { $("crackStatus").textContent = text; }
+function crackFileName() {
+  if (crackFilename) return crackFilename;
+  const b = crackTarget ? crackTarget.bssid.replace(/:/g, "").toLowerCase() : "capture";
+  const s = (crackTarget && crackTarget.ssid ? crackTarget.ssid : "HIDDEN").replace(/[^\w.-]+/g, "_");
+  return "HS_" + b + "_" + s + ".hc22000";
+}
+function updateCrackCmd() {
+  const f = crackFileName();
+  $("crackCmd").textContent =
+    "hashcat -m 22000 " + f + " rockyou.txt\n" +
+    "hashcat -m 22000 " + f + " rockyou.txt -r rules/best64.rule\n" +
+    "hashcat -m 22000 " + f + " -a 3 ?d?d?d?d?d?d?d?d\n" +
+    "hashcat -m 22000 " + f + " --show";
+}
+function updateCrackUi() {
+  const connected = connectedNow();
+  $("crackScan").disabled = !connected;
+  $("crackStart").disabled = !connected || !crackTarget || crackRunning;
+  $("crackStop").disabled = !connected || !crackRunning;
+  $("crackExport").disabled = !crackLine;
+  $("crackCheck").disabled = !crackLine;
+  $("crackDeauth").disabled = !connected;
+  setPressed($("crackStart"), crackRunning);
+  setPressed($("crackStop"), false);
+  setClass($("crackDeauthLabel"), "toggle-on", $("crackDeauth").checked);
+  $("crackStart").textContent = crackRunning ? "● Capturing" : "▶ Start capture";
+  $("crackTarget").textContent = crackTarget
+    ? "Target: " + (crackTarget.ssid || "(hidden)") + " · " + crackTarget.bssid +
+      " · ch " + crackTarget.channel + " · " + (crackTarget.auth || "?")
+    : "No target selected.";
+}
+function renderCrackAps(aps) {
+  const box = $("crackApList");
+  box.innerHTML = "";
+  if (!aps.length) {
+    const div = document.createElement("div");
+    div.className = "status"; div.textContent = "No APs found.";
+    box.appendChild(div);
+    return;
+  }
+  for (const ap of aps) {
+    const btn = document.createElement("button");
+    btn.className = "menuitem";
+    btn.textContent = (ap.ssid || "(hidden)") + " · " + ap.bssid + " · " +
+      ap.rssi + " dBm · ch " + ap.channel + " · " + ap.auth;
+    btn.setAttribute("data-tip", "Use " + (ap.ssid || "this hidden AP") + " (" +
+      ap.bssid + ", ch " + ap.channel + ") as the capture target.");
+    btn.onclick = () => { crackTarget = ap; updateCrackUi(); };
+    box.appendChild(btn);
+  }
+}
+function renderCrackStats(j) {
+  const rows = [["Beacons", j.beacons], ["EAPOL", j.eapol],
+    ["M1", j.m1 ? "yes" : "no"], ["M2", j.m2 ? "yes" : "no"],
+    ["PMKID", j.pmkid ? "yes" : "no"],
+    ["Handshake", j.handshake ? "ready" : "waiting"], ["Deauth sent", j.deauthSent]];
+  const box = $("crackStats");
+  box.innerHTML = "";
+  for (const [label, value] of rows) {
+    const div = document.createElement("div");
+    div.className = "stat";
+    const b = document.createElement("b");
+    b.textContent = value === undefined || value === null ? "—" : String(value);
+    const span = document.createElement("span");
+    span.textContent = label;
+    div.appendChild(b); div.appendChild(span);
+    box.appendChild(div);
+  }
+}
+function renderCrack(j) {
+  if (typeof j.running === "boolean") crackRunning = j.running;
+  if (j.beacons !== undefined) renderCrackStats(j);
+  const hadLine = !!crackLine;
+  if (j.hash !== undefined) crackLine = j.hash || "";
+  if (!hadLine && crackLine) {
+    $("crackHashText").value = crackLine;
+    $("crackCheckResult").textContent = "Capture ready: run the quick check or export.";
+  }
+  const state = [];
+  if (typeof j.running === "boolean") state.push(j.running ? "capturing on ch " + j.channel : "stopped");
+  if (typeof j.deauth === "boolean") state.push("deauth " + (j.deauth ? "ON" : "off"));
+  if (j.handshake) state.push("handshake ready");
+  else if (j.pmkid) state.push("PMKID ready");
+  crackSetStatus(state.join(" · ") || "Idle.");
+  updateCrackUi();
+}
+function handleCrackReply(j) {
+  resolvePending(j);
+  if (!j.ok) {
+    crackSetStatus(j.error || "crack command failed");
+    log("error: " + (j.error || "crack command failed"), "err");
+    return;
+  }
+  if (j.cmd === "crack.scan") {
+    renderCrackAps(Array.isArray(j.aps) ? j.aps : []);
+    $("crackScanStatus").textContent = (j.count || 0) + " APs";
+    send("detector status");   // scanning stops the detector; refresh its UI
+    return;
+  }
+  if (j.cmd === "crack.start") {
+    crackRunning = true;
+    crackFilename = "";
+    if (crackTarget) crackTarget = { ...crackTarget, ssid: j.ssid || crackTarget.ssid,
+      channel: j.channel || crackTarget.channel };
+    $("crackCheckResult").textContent = "Waiting for a handshake…";
+    updateCrackCmd();
+  }
+  if (j.cmd === "crack.stop") { crackRunning = false; send("crack status"); }
+  if (j.cmd === "crack.export" && j.hash) {
+    crackLine = j.hash;
+    crackFilename = j.filename || crackFilename;
+    $("crackHashText").value = crackLine;
+    $("crackCheckResult").textContent = "Exported " + crackFilename + ".";
+    updateCrackCmd();
+    download(crackFilename, crackLine + "\n", "text/plain");
+  }
+  if (j.cmd === "crack.deauth") {
+    $("crackDeauth").checked = !!j.deauth;
+  }
+  renderCrack(j);
+}
+
+// Quick check: .hc22000 -> PBKDF2(SSID) -> PTK/MIC (or PMKID) via WebCrypto.
+function crackBytesHex(bytes) {
+  return [...bytes].map(v => v.toString(16).padStart(2, "0")).join("");
+}
+function crackHexBytes(hex) {
+  const clean = String(hex || "");
+  if (clean.length % 2 || /[^0-9a-fA-F]/.test(clean)) throw new Error("bad hex");
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+function crackMinMax(a, b) {
+  for (let i = 0; i < Math.min(a.length, b.length); i++)
+    if (a[i] !== b[i]) return a[i] < b[i] ? [a, b] : [b, a];
+  return a.length <= b.length ? [a, b] : [b, a];
+}
+function parseHc22000(line) {
+  const f = String(line || "").trim().split("*");
+  if (f.length < 6 || f[0] !== "WPA") return null;
+  try {
+    if (f[1] === "02" && f.length >= 8 && f[7].length)
+      return { kind: "eapol", mic: f[2].toLowerCase(), ap: crackHexBytes(f[3]),
+        sta: crackHexBytes(f[4]), ssid: f[5], anonce: crackHexBytes(f[6]),
+        eapol: crackHexBytes(f[7]) };
+    if (f[1] === "01" && f.length >= 6 && f[2].length)
+      return { kind: "pmkid", pmkid: f[2].toLowerCase(), ap: crackHexBytes(f[3]),
+        sta: crackHexBytes(f[4]), ssid: f[5] };
+  } catch { return null; }
+  return null;
+}
+async function crackPmk(pw, salt) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw),
+    "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: 4096, hash: "SHA-1" }, key, 256);
+  return new Uint8Array(bits);
+}
+async function crackHmac(keyBytes, data) {
+  const key = await crypto.subtle.importKey("raw", keyBytes,
+    { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", key, data));
+}
+function crackPtkMsg(c) {
+  const snonce = c.eapol.slice(17, 49);   // key nonce inside the EAPOL frame
+  const [ap, sta] = crackMinMax(c.ap, c.sta);
+  const [an, sn] = crackMinMax(c.anonce, snonce);
+  const label = new TextEncoder().encode("Pairwise key expansion");
+  const out = new Uint8Array(label.length + 1 + 12 + 64 + 1);
+  out.set(label, 0);
+  out.set(ap, label.length + 1);
+  out.set(sta, label.length + 7);
+  out.set(an, label.length + 13);
+  out.set(sn, label.length + 45);
+  return out;   // trailing 0x00 separator is already zero
+}
+async function crackTryPassword(c, pw) {
+  const pmk = await crackPmk(pw, crackHexBytes(c.ssid));
+  if (c.kind === "pmkid") {
+    const data = new Uint8Array(5 + 12);
+    data.set(new TextEncoder().encode("PMKID"), 0);
+    data.set(c.ap, 5); data.set(c.sta, 11);
+    const mac = await crackHmac(pmk, data);
+    return crackBytesHex(mac.slice(0, 16)) === c.pmkid;
+  }
+  const ptk = await crackHmac(pmk, crackPtkMsg(c));   // PRF-512 block 0
+  const mic = await crackHmac(ptk.slice(0, 16), c.eapol);
+  return crackBytesHex(mic.slice(0, 16)) === c.mic;
+}
+$("crackScan").onclick = () => send("crack scan");
+$("crackStart").onclick = () => {
+  if (!crackTarget) return;
+  send("crack start " + crackTarget.bssid + " " + (crackTarget.channel || 1) + " " +
+    ($("crackDeauth").checked ? "on" : "off") + " " + b64enc(crackTarget.ssid || ""));
+};
+$("crackStop").onclick = () => send("crack stop");
+$("crackExport").onclick = () => send("crack export");
+$("crackDeauth").onchange = () => {
+  updateCrackUi();
+  if (crackRunning) send("crack deauth " + ($("crackDeauth").checked ? "on" : "off"));
+};
+$("crackCopyCmd").onclick = async () => {
+  try {
+    if (!navigator.clipboard) throw new Error("clipboard unavailable");
+    await navigator.clipboard.writeText($("crackCmd").textContent);
+    $("crackCopyStatus").textContent = "copied";
+  } catch {
+    $("crackCopyStatus").textContent = "select the command text and copy manually";
+  }
+};
+$("crackCheck").onclick = async () => {
+  const out = $("crackCheckResult");
+  const c = parseHc22000(crackLine);
+  if (!c) { out.textContent = "Capture a handshake first."; return; }
+  if (!(typeof crypto !== "undefined" && crypto.subtle)) {
+    out.textContent = "WebCrypto unavailable (needs HTTPS).";
+    return;
+  }
+  const extra = $("crackPw").value.trim();
+  const list = extra && !CRACK_COMMON_PASSWORDS.includes(extra)
+    ? [extra, ...CRACK_COMMON_PASSWORDS] : CRACK_COMMON_PASSWORDS;
+  for (let i = 0; i < list.length; i++) {
+    out.textContent = "checking " + (i + 1) + "/" + list.length + "…";
+    let hit = false;
+    try { hit = await crackTryPassword(c, list[i]); }
+    catch (e) { out.textContent = "check failed: " + e.message; return; }
+    if (hit) { out.textContent = '✔ "' + list[i] + '" matches the capture!'; return; }
+  }
+  out.textContent = "✘ No common password matched. Export the .hc22000 and run hashcat with a real wordlist.";
+};
+updateCrackCmd();
+
 // ---- Files ----
 let fsCwd = "/";
 let editorFile = null; // {fs, path}
@@ -2248,6 +2566,36 @@ const COMMAND_REFERENCE = [
    [
     "detector stream <on|off>",
     "Unsolicited detect/lost/hunt JSON events on/off."
+   ]
+  ]
+ ],
+ [
+  "Crack (JSON replies)",
+  [
+   [
+    "crack scan",
+    "Scan nearby APs (ssid/bssid/rssi/channel/auth JSON). Stops the detector scan."
+   ],
+   [
+    "crack start <bssid> <channel> <deauth on|off> [b64ssid]",
+    "Capture a target AP's M1/M2 handshake and PMKID. Deauth is off unless 'on'.",
+    "crack start AA:BB:CC:DD:EE:01 6 off"
+   ],
+   [
+    "crack stop",
+    "Stop capturing (keeps the captured material for export)."
+   ],
+   [
+    "crack status",
+    "Capture state, counters, M1/M2/PMKID flags and the .hc22000 line."
+   ],
+   [
+    "crack deauth <on|off>",
+    "Toggle deauth bursts while a capture runs."
+   ],
+   [
+    "crack export",
+    "Return the .hc22000 line + filename (the page downloads it)."
    ]
   ]
  ],
@@ -2959,6 +3307,9 @@ function handleLine(line) {
         String(j.data || "").length + " chars]");
   else if (j.ev === "tool")
     log("[tool " + j.tool + (j.running ? " running" : " stopped") + "]");
+  else if (j.ev === "crack")
+    log("[crack " + (j.running ? "capturing" : "stopped") +
+        (j.handshake ? " handshake" : j.pmkid ? " pmkid" : "") + "]");
   else log(line);
   if (j.ev === "detect" || j.ev === "lost") {
     const key = j.mac + "|" + j.type;
@@ -2981,6 +3332,10 @@ function handleLine(line) {
     handleScreen(j, false);
   } else if (j.ev === "tool") {
     handleToolEvent(j);
+  } else if (j.ev === "crack") {
+    renderCrack(j);
+  } else if (j.cmd && j.cmd.startsWith("crack.")) {
+    handleCrackReply(j);
   } else if (j.cmd === "screen.get") {
     resolvePending(j);
     handleScreen(j, true);   // explicit request: render even if seq repeats
@@ -3088,6 +3443,13 @@ function demoStatus() {
     count:[...b.store.values()].filter(demoVisible).length, hunting:!!b.huntMac };
   if (b.huntMac) s.huntMac = b.huntMac;
   return s;
+}
+function demoCrackBody() {
+  const c = demoBoard.crack;
+  return { running:c.running, bssid:c.bssid, ssid:c.ssid, channel:c.channel,
+    deauth:c.deauth, beacons:c.beacons, eapol:c.eapol, m1:c.m1, m2:c.m2,
+    pmkid:c.pmkid, handshake:c.m1 && c.m2, deauthSent:c.deauthSent,
+    hash:c.m1 && c.m2 ? DEMO_HC22000 : "" };
 }
 function demoMenuObj(ev) {
   const b = demoBoard, m = DEMO_MENUS[b.menuTitle];
@@ -3743,6 +4105,46 @@ function demoCommand(line) {
     return err("tool", "tool status|start <sdr|channel|sniffer|evilportal|ble>|stop|set <key> <value>");
   }
 
+  if (head === "crack") {
+    const c = b.crack;
+    if (sub === "scan" || sub === "") {
+      return reply({ ok:true, cmd:"crack.scan", count:DEMO_APS.length, aps:DEMO_APS });
+    }
+    if (sub === "start") {
+      const bssid = (t[2] || "").toUpperCase();
+      const channel = parseInt(t[3] || "1", 10);
+      const want = (t[4] || "").toLowerCase();
+      if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(bssid) || !(channel >= 1 && channel <= 196))
+        return err("crack.start", "crack start <bssid> <channel> <deauth on|off> [b64ssid]");
+      if (!["on","off"].includes(want)) return err("crack.start", "deauth on|off");
+      let ssid = "";
+      try { ssid = t[5] ? b64dec(t[5]) : ""; } catch { return err("crack.start", "bad base64 ssid"); }
+      b.running = false;                       // arbitration: detector stops
+      Object.assign(c, { running:true, bssid, ssid, channel, deauth:want === "on",
+        beacons:0, eapol:0, m1:false, m2:false, pmkid:false, deauthSent:0, tick:0 });
+      return reply({ ok:true, cmd:"crack.start", bssid:t[2], ssid, channel,
+        deauth:want === "on" });
+    }
+    if (sub === "stop") {
+      c.running = false; c.deauth = false;
+      return reply({ ok:true, cmd:"crack.stop", running:false });
+    }
+    if (sub === "status") return reply({ ok:true, cmd:"crack.status", ...demoCrackBody() });
+    if (sub === "deauth") {
+      const v = (t[2] || "").toLowerCase();
+      if (!["on","off"].includes(v)) return err("crack.deauth", "crack deauth on|off");
+      c.deauth = v === "on";
+      return reply({ ok:true, cmd:"crack.deauth", deauth:c.deauth });
+    }
+    if (sub === "export") {
+      const hash = c.m1 && c.m2 ? DEMO_HC22000 : "";
+      if (!hash) return err("crack.export", "nothing captured");
+      return reply({ ok:true, cmd:"crack.export",
+        filename:"HS_aabbccddee01_HomeWiFi.hc22000", hash });
+    }
+    return err("crack", "crack scan|start <bssid> <channel> <deauth on|off> [b64ssid]|stop|status|deauth on|off|export");
+  }
+
   // Unknown command: SimpleCLI error line (non-JSON), like firmware.
   queueMicrotask(() => { if (demoBoard === b) log('ERROR: unknown command "' + t[0] + '"'); });
 }
@@ -3795,6 +4197,15 @@ function demoTick(ms) {
      demoEmitTool();
      b.screenDirty = true;
    }
+   if (b.crack.running) {
+     b.crack.tick++;
+     b.crack.beacons += 9;
+     if (b.crack.tick >= 3) b.crack.m1 = true;
+     if (b.crack.tick >= 6) b.crack.m2 = true;
+     b.crack.eapol = (b.crack.m1 ? 1 : 0) + (b.crack.m2 ? 1 : 0);
+     if (b.crack.deauth) b.crack.deauthSent += 5;
+     if (b.crack.tick % 4 === 0) demoEmit({ ev:"crack", ...demoCrackBody() });
+   }
    demoMaybeScreen();
   }
 }
@@ -3805,6 +4216,8 @@ async function startDemo() {
     menuTitle:"Main Menu", menuIndex:0, menuActive:true, menuRunning:"", menuSeq:1, menuStream:false,
     menuStack:[],
     tool:"", toolRunning:false, toolTick:0, sdrFreq:433.92,
+    crack:{ running:false, bssid:"", ssid:"", channel:0, deauth:false, beacons:0,
+      eapol:0, m1:false, m2:false, pmkid:false, deauthSent:0, tick:0 },
     channelPeak:Array(11).fill(0),
     sniffer:{ packets:0, eapol:0, handshakes:0, deauth:0, beacons:0 },
     screenStream:false, screenSeq:0, screenDirty:true,

@@ -8,7 +8,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from simulator import BoardSimulator, parse_mac_sscanf  # noqa: E402
+from simulator import BoardSimulator, CRACK_HASH, parse_mac_sscanf  # noqa: E402
 
 DET = {"mac": "AA:BB:CC:DD:EE:FF", "type": "FLOCK", "conf": "high",
        "rssi": -60, "ch": 6, "ble": False, "name": "x", "vendor": "y"}
@@ -788,3 +788,94 @@ class TestScreenAndTools(unittest.TestCase):
         self.assertEqual(len(evs), 4)
         seqs = [j["seq"] for j in evs]
         self.assertEqual(seqs, sorted(seqs))
+
+
+class TestCrack(unittest.TestCase):
+    """Crack tab JSON API (phone_commands.cpp crackCallback +
+    crack_capture.cpp) mirrored by the simulator."""
+
+    def test_scan_shape(self):
+        s = sim()
+        j = json.loads(s.handle_line("crack scan")[0])
+        self.assertEqual(j["cmd"], "crack.scan")
+        self.assertEqual(j["count"], len(j["aps"]))
+        self.assertTrue(j["aps"])
+        self.assertEqual(list(j["aps"][0].keys()),
+                         ["ssid", "bssid", "rssi", "channel", "auth"])
+
+    def test_capture_progress_status_and_export(self):
+        import base64
+        s = sim()
+        j = json.loads(s.handle_line(
+            "crack start AA:BB:CC:DD:EE:01 6 off "
+            + base64.b64encode(b"HomeWiFi").decode())[0])
+        self.assertTrue(j["ok"])
+        self.assertFalse(j["deauth"])
+        st = json.loads(s.handle_line("crack status")[0])
+        self.assertTrue(st["running"])
+        self.assertEqual(st["bssid"], "AA:BB:CC:DD:EE:01")
+        self.assertEqual(st["ssid"], "HomeWiFi")
+        self.assertEqual(st["hash"], "")
+        # live events + M1/M2/handshake after a few seconds
+        evs = jlines(s.advance(3000))
+        self.assertTrue(any(e.get("ev") == "crack" for e in evs))
+        st = json.loads(s.handle_line("crack status")[0])
+        self.assertTrue(st["m1"] and st["m2"] and st["handshake"])
+        self.assertEqual(st["eapol"], 2)
+        self.assertTrue(st["hash"].startswith("WPA*02*"))
+        # export returns the same line + filename
+        ex = json.loads(s.handle_line("crack export")[0])
+        self.assertEqual(ex["hash"], st["hash"])
+        self.assertTrue(ex["filename"].endswith(".hc22000"))
+        # stop keeps the captured material available
+        j = json.loads(s.handle_line("crack stop")[0])
+        self.assertFalse(j["running"])
+        self.assertTrue(json.loads(s.handle_line("crack export")[0])["ok"])
+
+    def test_deauth_off_by_default_and_toggle(self):
+        s = sim()
+        s.handle_line("crack start AA:BB:CC:DD:EE:01 6")
+        self.assertFalse(json.loads(s.handle_line("crack status")[0])["deauth"])
+        j = json.loads(s.handle_line("crack deauth on")[0])
+        self.assertTrue(j["deauth"])
+        s.advance(2000)
+        st = json.loads(s.handle_line("crack status")[0])
+        self.assertTrue(st["deauth"])
+        self.assertGreater(st["deauthSent"], 0)
+        self.assertFalse(json.loads(s.handle_line("crack deauth off")[0])["deauth"])
+
+    def test_errors(self):
+        s = sim()
+        j = json.loads(s.handle_line("crack export")[0])
+        self.assertFalse(j["ok"])
+        self.assertIn("nothing captured", j["error"])
+        j = json.loads(s.handle_line("crack start AA:BB:CC:DD:EE:01 999 off")[0])
+        self.assertFalse(j["ok"])
+        self.assertIn("channel 1..196", j["error"])
+        self.assertFalse(json.loads(s.handle_line("crack deauth maybe")[0])["ok"])
+
+    def test_detector_start_stops_capture(self):
+        s = sim()
+        s.handle_line("crack start AA:BB:CC:DD:EE:01 6")
+        s.handle_line("detector start")
+        self.assertFalse(json.loads(s.handle_line("crack status")[0])["running"])
+
+    def test_demo_hash_is_a_real_handshake(self):
+        # The embedded demo line must stay a valid M2 handshake for
+        # SSID HomeWiFi / password sunshine (page quick check relies on it).
+        import hashlib
+        import hmac
+        f = CRACK_HASH.split("*")
+        eapol = bytes.fromhex(f[7])
+        self.assertEqual(len(eapol), 99)
+        snonce = eapol[17:49]
+        pmk = hashlib.pbkdf2_hmac("sha1", b"sunshine",
+                                 bytes.fromhex(f[5]), 4096, 32)
+        ap, sta = bytes.fromhex(f[3]), bytes.fromhex(f[4])
+        anonce = bytes.fromhex(f[6])
+        data = (min(ap, sta) + max(ap, sta)
+                + min(anonce, snonce) + max(anonce, snonce))
+        ptk = hmac.new(pmk, b"Pairwise key expansion\x00" + data + b"\x00",
+                       hashlib.sha1).digest()
+        mic = hmac.new(ptk[:16], eapol, hashlib.sha1).digest()[:16].hex()
+        self.assertEqual(mic, f[2])

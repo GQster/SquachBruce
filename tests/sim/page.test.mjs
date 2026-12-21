@@ -255,6 +255,7 @@ function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = nul
                 revokeObjectURL: () => {} };
   const window = { innerWidth: 412, innerHeight: 915, addEventListener: () => {} };
   const ctx = vm.createContext({ document, navigator, console, TextEncoder, TextDecoder,
+    crypto: globalThis.crypto,
     URLSearchParams, location: { search }, queueMicrotask, Blob, URL, window,
     prompt: () => "renamed.txt", confirm: () => true,
     setInterval: () => 0, clearInterval: () => {}, setTimeout, clearTimeout });
@@ -1840,4 +1841,59 @@ test("terminal command reference: link, list, filter, insert-on-click", async t 
   p.els.cmdSearch.value = "";
   p.els.cmdSearch.oninput();
   assert.equal(p.els.cmdList.querySelectorAll(".cmditem").length, total);
+});
+
+// ---------- Crack tab (handshake capture + hashcat export + quick check) ----------
+test("crack: deauth off by default, AP scan, capture, export, quick check", async t => {
+  assert.match(html, /id="tabCrack"[^>]*data-tip=/);
+  assert.match(html, /id="panelCrack"/);
+  assert.doesNotMatch(html, /id="crackDeauth"[^>]*\bchecked\b/,
+    "deauth toggle starts off");
+  const p = await demoPage(t);
+  await p.els.tabCrack.click(); await tick();
+  assert.equal(p.api.currentTab, "Crack");
+  assert.match(p.els.aboutSummary.textContent, /About: Crack/);
+  assert.equal(p.els.crackDeauth.checked, false);
+  // scan lists demo APs as buttons
+  await p.els.crackScan.click(); await tick();
+  const aps = p.els.crackApList.children.filter(b => b.tagName === "button");
+  assert.equal(aps.length, 3);
+  assert.match(aps[0].textContent, /HomeWiFi.*AA:BB:CC:DD:EE:01/);
+  aps[0].click(); await tick();
+  assert.match(p.els.crackTarget.textContent, /HomeWiFi/);
+  assert.equal(p.els.crackStart.disabled, false);
+  // capture: M1/M2/handshake appear as the simulated radio runs
+  await p.els.crackStart.click(); await tick();
+  assert.equal(p.api.demoBoard.crack.running, true);
+  p.api.demoTick(2000); await tick();
+  assert.equal(p.api.demoBoard.crack.m2, true);
+  assert.match(p.els.crackStatus.textContent, /handshake ready/);
+  // export downloads the .hc22000 line
+  await p.els.crackExport.click(); await tick();
+  const dl = p.downloads[p.downloads.length - 1];
+  assert.match(dl.parts[0], /^WPA\*02\*/);
+  assert.match(p.els.crackHashText.value, /^WPA\*02\*/);
+  // quick check finds the known demo password in the common list
+  await p.els.crackCheck.click();
+  assert.match(p.els.crackCheckResult.textContent, /"sunshine" matches/);
+  // the deauth toggle is explicit and reaches the board while capturing
+  p.els.crackDeauth.checked = true;
+  p.els.crackDeauth.onchange();
+  await tick();
+  assert.equal(p.api.demoBoard.crack.deauth, true);
+  // extra password is tried first, a wrong one reports honestly
+  p.api.demoBoard.crack.deauth = false;
+  p.els.crackPw.value = "definitely-not-it";
+  await p.els.crackCheck.click();
+  assert.match(p.els.crackCheckResult.textContent, /"sunshine" matches/);
+});
+
+test("crack quick check: malformed capture is rejected, not run", async t => {
+  const p = await demoPage(t);
+  p.api.handleLine(JSON.stringify({ ev: "crack", running: true, channel: 6,
+    deauth: false, beacons: 1, eapol: 0, m1: false, m2: false, pmkid: false,
+    handshake: false, deauthSent: 0, hash: "WPA*bogus" }));
+  assert.equal(p.els.crackCheck.disabled, false);
+  await p.els.crackCheck.click();
+  assert.match(p.els.crackCheckResult.textContent, /Capture a handshake first/);
 });

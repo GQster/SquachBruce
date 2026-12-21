@@ -49,6 +49,24 @@ MAX_DETECTIONS = 128
 USAGE_ERROR = ('{"ok":false,"error":"detector start|stop|status|list|clear|'
                'filter <high|med|low>|hunt <mac|off>|stream <on|off>"}')
 
+# Crack tab capture (mirrors modules/wifi/crack_capture.cpp). The hash is a
+# real M2 handshake for SSID "HomeWiFi" / password "sunshine" (PBKDF2 +
+# HMAC-SHA1 verified), so the page quick-check finds it and hashcat would too.
+CRACK_HASH = (
+    "WPA*02*abfd39b4d8d5c1256addfe48e568f7b7*aabbccddee01*aabbccddee02*486f6d65576946"
+    "69*000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f*0203005f0201"
+    "0a00100000000000000001202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f00000000000000"
+    "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000*02"
+)
+CRACK_APS = [
+    {"ssid": "HomeWiFi", "bssid": "AA:BB:CC:DD:EE:01", "rssi": -42,
+     "channel": 6, "auth": "wpa2"},
+    {"ssid": "CoffeeShop", "bssid": "AA:BB:CC:DD:EE:03", "rssi": -67,
+     "channel": 11, "auth": "wpa2"},
+    {"ssid": "Neighbor", "bssid": "AA:BB:CC:DD:EE:04", "rssi": -78,
+     "channel": 1, "auth": "wpa/wpa2"},
+]
+
 DEFAULT_SCENARIO = {
     "detections": [
         {"atMs": 0,    "mac": "B8:27:EB:11:22:33", "type": "FLOCK",
@@ -155,6 +173,13 @@ class BoardSimulator:
         self._sniffer = {"packets": 0, "eapol": 0, "handshakes": 0,
                          "deauth": 0, "beacons": 0}
         self._last_tool_emit = 0
+        # Crack tab capture state (crack_capture.cpp)
+        self.crack = {"running": False, "bssid": "", "ssid": "",
+                      "channel": 0, "deauth": False, "beacons": 0,
+                      "eapol": 0, "m1": False, "m2": False,
+                      "pmkid": False, "deauth_sent": 0}
+        self._crack_started = 0
+        self._last_crack_emit = 0
         self.screen_stream = False
         self.screen_seq = 0
         self._screen_dirty = True
@@ -310,6 +335,18 @@ class BoardSimulator:
                 lines.append(self._tool_event_line())
                 self._screen_dirty = True
             lines += self._maybe_screen()
+            if self.crack["running"]:
+                elapsed = self.now_ms - self._crack_started
+                self.crack["beacons"] = elapsed // 200
+                self.crack["m1"] = elapsed >= 1200
+                self.crack["m2"] = elapsed >= 2400
+                self.crack["eapol"] = int(self.crack["m1"]) + \
+                    int(self.crack["m2"])
+                if self.crack["deauth"]:
+                    self.crack["deauth_sent"] = 5 * (elapsed // 1000)
+                if self.now_ms - self._last_crack_emit >= 1000:
+                    self._last_crack_emit = self.now_ms
+                    lines.append(self._crack_event_line())
             if not self.running:
                 continue
             if self.now_ms - self._last_hop >= DWELL_MS:
@@ -1130,6 +1167,8 @@ class BoardSimulator:
     def _start_tool(self, name):
         # Arbitration: detector stops, radio owned by the panel tool.
         self.running, self.mode, self.channel = False, "stopped", 0
+        self.crack["running"] = False
+        self.crack["deauth"] = False
         self.tool, self.tool_running, self.tool_tick = name, True, 0
         self._channel_peak = [0] * 11
         self._sniffer = {"packets": 0, "eapol": 0, "handshakes": 0,
@@ -1225,6 +1264,97 @@ class BoardSimulator:
                          "<sdr|channel|sniffer|evilportal|ble>|stop|"
                          "set <key> <value>")
 
+    # ---- Crack tab (phone_commands.cpp crackCallback +
+    # crack_capture.cpp): AP scan, capture, .hc22000 export ----
+    def _crack_body(self):
+        c = self.crack
+        return {"running": c["running"], "bssid": c["bssid"],
+                "ssid": c["ssid"], "channel": c["channel"],
+                "deauth": c["deauth"], "beacons": c["beacons"],
+                "eapol": c["eapol"], "m1": c["m1"], "m2": c["m2"],
+                "pmkid": c["pmkid"],
+                "handshake": c["m1"] and c["m2"],
+                "deauthSent": c["deauth_sent"],
+                "hash": CRACK_HASH if (c["m1"] and c["m2"]) else ""}
+
+    def _crack_status_line(self):
+        obj = {"ok": True, "cmd": "crack.status"}
+        obj.update(self._crack_body())
+        return _dumps(obj)
+
+    def _crack_event_line(self):
+        obj = {"ev": "crack"}
+        obj.update(self._crack_body())
+        return _dumps(obj)
+
+    def _crack(self, tokens):
+        sub = tokens[1].lower() if len(tokens) > 1 else "status"
+        if sub in ("scan", ""):
+            return [_dumps({"ok": True, "cmd": "crack.scan",
+                            "count": len(CRACK_APS), "aps": CRACK_APS})]
+        if sub == "start":
+            if len(tokens) < 4:
+                return self._err("crack.start", "crack start <bssid> "
+                                 "<channel> <deauth on|off> [b64ssid]")
+            try:
+                channel = int(tokens[3])
+            except ValueError:
+                return self._err("crack.start", "crack start <bssid> "
+                                 "<channel> <deauth on|off> [b64ssid]")
+            if not 1 <= channel <= 196:
+                return self._err("crack.start", "channel 1..196")
+            want = tokens[4].lower() if len(tokens) > 4 else ""
+            if want not in ("on", "off", ""):
+                return self._err("crack.start", "deauth on|off")
+            ssid = ""
+            if len(tokens) > 5:
+                try:
+                    ssid = base64.b64decode(tokens[5]).decode(
+                        "utf-8", "replace")
+                except (binascii.Error, ValueError):
+                    return self._err("crack.start", "bad base64 ssid")
+            bssid = tokens[2].upper()
+            if not re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", bssid):
+                return self._err("crack.start",
+                                 "bssid AA:BB:CC:DD:EE:FF")
+            # Arbitration: one radio owner, the detector stops.
+            self.running, self.mode, self.channel = False, "stopped", 0
+            self.crack = {"running": True, "bssid": bssid, "ssid": ssid,
+                          "channel": channel, "deauth": want == "on",
+                          "beacons": 0, "eapol": 0, "m1": False,
+                          "m2": False, "pmkid": False, "deauth_sent": 0}
+            self._crack_started = self.now_ms
+            self._last_crack_emit = self.now_ms
+            return [_dumps({"ok": True, "cmd": "crack.start",
+                            "bssid": tokens[2], "ssid": ssid,
+                            "channel": channel,
+                            "deauth": want == "on"})]
+        if sub == "stop":
+            self.crack["running"] = False
+            self.crack["deauth"] = False
+            return [_dumps({"ok": True, "cmd": "crack.stop",
+                            "running": False})]
+        if sub == "status":
+            return [self._crack_status_line()]
+        if sub == "deauth":
+            v = tokens[2].lower() if len(tokens) > 2 else ""
+            if v not in ("on", "off"):
+                return self._err("crack.deauth", "crack deauth on|off")
+            self.crack["deauth"] = v == "on"
+            return [_dumps({"ok": True, "cmd": "crack.deauth",
+                            "deauth": self.crack["deauth"]})]
+        if sub == "export":
+            hash_line = self._crack_body()["hash"]
+            if not hash_line:
+                return self._err("crack.export", "nothing captured")
+            return [_dumps({"ok": True, "cmd": "crack.export",
+                            "filename":
+                                "HS_aabbccddee01_HomeWiFi.hc22000",
+                            "hash": hash_line})]
+        return self._err(
+            "crack", "crack scan|start <bssid> <channel> <deauth on|off> "
+            "[b64ssid]|stop|status|deauth on|off|export")
+
     def _drain_extra(self):
         out, self._extra_events = self._extra_events, []
         return out
@@ -1259,6 +1389,8 @@ class BoardSimulator:
                                  "get", "set", "wifi_list", "wifi_add",
                                  "wifi_remove", "ap", "webui", "colors")):
             return self._cfg(tokens)
+        if head == "crack":
+            return self._crack(tokens)
         if tokens[0] != "detector":
             # SimpleCLI error path (cli.cpp) is non-JSON "ERROR: ..." --
             # exact wording comes from the external SimpleCLI lib, so
@@ -1275,6 +1407,8 @@ class BoardSimulator:
             blocked = self._tool_blocks_detector()
             if blocked:
                 return blocked
+            self.crack["running"] = False   # one radio owner
+            self.crack["deauth"] = False
             self.running = True
             self.mode = "full"
             if self._started_at is None:

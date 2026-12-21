@@ -100,6 +100,12 @@ so it can channel-hop and scan full-time.
    BLE Scan, RF hosts SDR — or crisp native tool-screen text;
    selecting a tab navigates the board menu to that category root,
    Home = category root, Back = one level, Back at root = main menu),
+   **Crack** (pick a target AP, capture handshake/PMKID with an
+   explicit off-by-default Deauth toggle, live capture status, export
+   as hashcat `.hc22000`, ready-to-paste hashcat commands + wordlist
+   guidance, and an in-browser quick check of common passwords via
+   WebCrypto — trivial passwords fall on the phone, real cracking goes
+   to hashcat on a PC),
    **System** (sys info, all Config settings — LED, audio, power,
    startup app, hide/show menus, device pins, BLE API, dev mode,
    BadUSB/BLE, factory reset, app store — screen-related ones in a
@@ -202,6 +208,7 @@ so it can channel-hop and scan full-time.
    | Capability | Phone page (USB) | AP config page (radio) |
    |---|---|---|
    | Detector live data/hunt | yes, while scanning full-time | no (starting detector stops it) |
+   | Crack capture (AP scan / handshake / PMKID / .hc22000) | yes (opt-in deauth, off by default) | no |
    | Menu navigation / launch tools | yes (WiFi/Bluetooth/RF tabs, Back = one level, Home = category root) | partial remote |
    | Tool screen | yes (native text from binlog, ≤4 Hz, category tabs) | yes (canvas `/getscreen`) |
    | Tool panels (SDR/Channel/Sniffer/Evil Portal/BLE) | yes (see limits) | no |
@@ -358,7 +365,31 @@ tool start <sdr|channel|sniffer|evilportal|ble>
 tool stop                      stop panel, return to parent menu
 tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
                                unsolicited {"ev":"tool",...} ~2 Hz
+crack scan                     APs: {count, aps:[{ssid,bssid,rssi,
+                               channel,auth}]} (stops the detector scan)
+crack start <bssid> <channel> <deauth on|off> [b64ssid]
+                               targeted M1/M2/PMKID capture; deauth
+                               bursts only when "on" (off by default)
+crack stop                     stop capture (keeps captured material)
+crack status                   {running,bssid,ssid,channel,deauth,
+                               beacons,eapol,m1,m2,pmkid,handshake,
+                               deauthSent,hash}
+crack deauth on|off            toggle deauth while capturing
+crack export                   {filename,hash} .hc22000 line, or
+                               error "nothing captured"
+                               unsolicited {"ev":"crack",...} 1 Hz
+                               while capturing (same fields as status)
 ```
+
+`.hc22000` lines are the hashcat mode-22000 format:
+`WPA*02*MIC*MAC_AP*MAC_STA*ESSID*ANONCE*EAPOL*MESSAGEPAIR` for a
+4-way handshake (MIC and EAPOL field with the MIC zeroed) and
+`WPA*01*PMKID*MAC_AP*MAC_STA*ESSID*` for a PMKID. The page downloads
+the exported line; the quick check recomputes PBKDF2(SSID) +
+PTK/MIC (or PMKID) for a short common-password list in the browser
+and never uploads anything. Deauth is a deliberate opt-in because it
+disconnects real clients; `crack start` takes the radio (detector
+stops) and detector/tool starts stop the capture.
 
 ## Tests (host-side, all passing at last run)
 
@@ -370,9 +401,9 @@ tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
   reference-encoder vectors (Basic/Location/System) plus constructed
   Self/Operator messages, BLE/beacon/NAN extraction, invalid/truncated
   rejection, dedupe by UAS ID, rid JSON.
-- `tests/sim/run.sh` — 158 tests (79 python + 79 node): python board
+- `tests/sim/run.sh` — 166 tests (85 python + 81 node): python board
   simulator speaking the exact JSON protocol incl. sys/menu/files/cfg/
-  screen/tool (stdio/pty; menu stack: Back pops one level, Home goes
+  crack/screen/tool (stdio/pty; menu stack: Back pops one level, Home goes
   straight to main, tool exit returns to parent menu), page logic
   extracted unmodified into Node with mock `navigator.usb` + mock
   `navigator.serial` (transport selection Android vs desktop,
@@ -381,7 +412,7 @@ tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
   Main Menu/Back/Files/Config display filtering with firmware-index mapping,
   demo Back one-level / Home category-root semantics, SquachBruce
   branding, collapsed screen settings, unified category view + tool
-  panels, Detector/WiFi/Bluetooth/RF/System/Terminal tabs against the
+  panels, Detector/WiFi/Bluetooth/RF/Crack/System/Terminal tabs against the
   demo board, About per tool, no repeated status text, history
   export, byte-exact commands), and protocol conformance extracted
   from the C++ source at test time.

@@ -6,6 +6,7 @@
 #include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h"
 #include "modules/detector/detector.h"
+#include "modules/wifi/crack_capture.h"
 
 #include <NimBLEAdvertisedDevice.h>
 #include <NimBLEDevice.h>
@@ -779,6 +780,9 @@ bool toolPanelStart(const String &nameIn, String &err, String &hint, bool &runni
     err = "";
     hint = "";
     OpLock op;
+#if !defined(LITE_VERSION)
+    crackStop(); // the panel takes the radio from a running capture
+#endif
     {
         Lock lock;
         if (panel == want) { // idempotent re-arm
