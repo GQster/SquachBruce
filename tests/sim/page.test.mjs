@@ -1,4 +1,5 @@
-// Page-logic tests for webui-usb/index.html against a mock navigator.usb.
+// Page-logic tests for webui-usb/index.html against mock navigator.usb
+// (Android WebUSB) and mock navigator.serial (desktop Web Serial).
 //
 // DIRECT EXTRACTION, not replication: the <script> block is pulled out of
 // index.html at test time and run unmodified in a vm context with a fake
@@ -25,6 +26,9 @@ const HOOK = `
   stopReading: () => { reading = false; },
   get device() { return device; }, get epIn() { return epIn; },
   get epOut() { return epOut; }, get demoBoard() { return demoBoard; },
+  get serialPort() { return serialPort; },
+  get transportKind() { return transportKind; },
+  transportCandidates, isAndroidPlatform,
   get menuSnap() { return menuSnap; }, get fsCwd() { return fsCwd; } };`;
 
 class El {
@@ -102,25 +106,89 @@ class MockDevice {
   }
   sentText() { return this.sent.map(s => s.bytes.toString()); }
 }
+class MockSerialPort {
+  constructor({ openError = null, info = { usbVendorId: 0x303A, usbProductId: 0x1001 } } = {}) {
+    this.openError = openError; this._info = info;
+    this.calls = []; this.sent = []; this.signals = [];
+    this.closed = false; this._queue = []; this._pending = null;
+    this._readError = null; this._done = false;
+    const port = this;
+    this.reader = {
+      released: false, cancelled: false,
+      read() {
+        if (port._readError) { const e = port._readError; port._readError = null; return Promise.reject(e); }
+        if (port._queue.length) return Promise.resolve({ value: port._queue.shift(), done: false });
+        if (port._done || this.cancelled) return Promise.resolve({ value: undefined, done: true });
+        return new Promise(res => { port._pending = res; });
+      },
+      async cancel() {
+        this.cancelled = true;
+        if (port._pending) { const r = port._pending; port._pending = null; r({ value: undefined, done: true }); }
+      },
+      releaseLock() { this.released = true; },
+    };
+    this.writer = {
+      released: false,
+      async write(data) { port.sent.push(Buffer.from(data)); },
+      releaseLock() { this.released = true; },
+    };
+    this.readable = { getReader: () => this.reader };
+    this.writable = { getWriter: () => this.writer };
+  }
+  async open(opts) {
+    this.calls.push("open"); this.openOpts = opts;
+    if (this.openError) throw this.openError;
+  }
+  async setSignals(sig) { this.signals.push(sig); }
+  async close() {
+    this.calls.push("close"); this.closed = true;
+    if (this._pending) { const r = this._pending; this._pending = null; r({ value: undefined, done: true }); }
+  }
+  getInfo() { return this._info; }
+  push(chunk) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if (this._pending) { const r = this._pending; this._pending = null; r({ value: new Uint8Array(buf), done: false }); }
+    else this._queue.push(new Uint8Array(buf));
+  }
+  pushDone() {
+    this._done = true;
+    if (this._pending) { const r = this._pending; this._pending = null; r({ value: undefined, done: true }); }
+  }
+  sentText() { return this.sent.map(b => b.toString()); }
+}
 const dv = buf => new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
 const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
 
-function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = null, search = "" } = {}) {
+function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = null, search = "",
+                       port = new MockSerialPort(), serial = false,
+                       rejectSerialPicker = null, userAgent = "", transport = "auto" } = {}) {
   const els = {};
   for (const m of html.matchAll(/ id="(\w+)"/g)) els[m[1]] = new El("div", m[1]);
   els.filter.value = "med";           // <option selected> in the page
   els.fsSelect.value = "littlefs";
+  els.transport.value = transport;     // <option selected> in the page
   const document = { getElementById: id => els[id], createElement: tag => new El(tag) };
   const listeners = {};
+  const serialListeners = {};
   const pickerCalls = [];
-  const navigator = usb ? { usb: {
+  const serialPickerCalls = [];
+  const navigator = { userAgent };
+  if (usb) navigator.usb = {
     requestDevice: async opts => {
       pickerCalls.push(opts);
       if (rejectPicker) throw rejectPicker;
       return device;
     },
     addEventListener: (type, fn) => { listeners[type] = fn; },
-  } } : {};
+  };
+  if (serial) navigator.serial = {
+    requestPort: async opts => {
+      serialPickerCalls.push(opts);
+      if (rejectSerialPicker) throw rejectSerialPicker;
+      return port;
+    },
+    addEventListener: (type, fn) => { serialListeners[type] = fn; },
+  };
   const downloads = [];
   class Blob { constructor(parts) { this.parts = parts; } }
   const URL = { createObjectURL: b => { downloads.push(b); return "blob:x"; },
@@ -132,8 +200,10 @@ function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = nul
   vm.runInContext(scriptSrc + HOOK, ctx);
   const api = ctx.__test;
   t.after(async () => { api.stopReading(); device.push(Buffer.alloc(0)); await tick(); });
-  return { els, device, api, pickerCalls, listeners, downloads,
+  return { els, device, port, api, pickerCalls, serialPickerCalls,
+           listeners, serialListeners, downloads,
            feed: async chunk => { device.push(chunk); await tick(); },
+           feedSerial: async chunk => { port.push(chunk); await tick(); },
            logText: () => els.log.children.map(c => c.textContent).join("\n") };
 }
 
@@ -170,15 +240,15 @@ test("connect: VID filter, CDC claim, line coding, DTR/RTS, status probe", async
   for (const id of ["start", "stop", "refresh", "clear", "filter", "huntmac", "hunt", "huntoff"])
     assert.equal(p.els[id].disabled, false, id);
   assert.equal(p.els.connect.disabled, true);
-  assert.equal(p.els.conn.textContent, "connected");
-  assert.match(p.logText(), /connected: ESP32-S3 VID=303a PID=1001/);
+  assert.equal(p.els.conn.textContent, "connected via WebUSB");
+  assert.match(p.logText(), /connected via WebUSB: ESP32-S3 VID=303a PID=1001/);
 });
 
 test("connectAll: picker without VID filter", async t => {
   const p = loadPage(t);
   await p.els.connectAll.click(); await tick();
   assert.deepEqual(JSON.parse(JSON.stringify(p.pickerCalls)), [{ filters: [] }]);
-  assert.equal(p.els.conn.textContent, "connected");
+  assert.equal(p.els.conn.textContent, "connected via WebUSB");
 });
 
 test("connect: selectConfiguration(1) only when configuration is null", async t => {
@@ -191,7 +261,7 @@ test("connect: selectConfiguration(1) only when configuration is null", async t 
 test("connect: no CDC control interface still connects, no control transfers", async t => {
   const p = loadPage(t, { device: new MockDevice({ interfaces: cdcInterfaces(false) }) });
   await p.els.connect.click(); await tick();
-  assert.equal(p.els.conn.textContent, "connected");
+  assert.equal(p.els.conn.textContent, "connected via WebUSB");
   assert.equal(p.device.control.length, 0);
   assert.deepEqual(p.device.sentText(), ["detector stream on\n", "detector status\n",
     "menu stream on\n", "menu get\n", "sys info\n"]);
@@ -209,20 +279,23 @@ test("connect: no CDC data interface -> error, UI stays disabled", async t => {
 test("connect: picker rejection -> error logged, UI disabled", async t => {
   const p = loadPage(t, { rejectPicker: new Error("No device selected") });
   await p.els.connect.click(); await tick();
-  assert.match(p.logText(), /connect failed: No device selected/);
+  assert.match(p.logText(), /connect cancelled \(WebUSB picker\)/);
   assert.equal(p.els.conn.textContent, "not connected");
 });
 
-test("connect: WebUSB unavailable -> error logged, no throw", async t => {
-  const p = loadPage(t, { usb: false });
+test("connect: no transport available -> clear error, no throw", async t => {
+  const p = loadPage(t, { usb: false, serial: false });
   await p.els.connect.click(); await tick();
+  assert.match(p.logText(), /Web Serial unavailable/);
   assert.match(p.logText(), /WebUSB unavailable/);
+  assert.match(p.logText(), /Firefox\/Safari are unsupported/);
+  assert.equal(p.els.conn.textContent, "not connected");
 });
 
 test("disconnect event resets UI; other device's disconnect ignored", async t => {
   const p = await connected(t);
   p.listeners.disconnect({ device: new MockDevice() });
-  assert.equal(p.els.conn.textContent, "connected");
+  assert.equal(p.els.conn.textContent, "connected via WebUSB");
   p.listeners.disconnect({ device: p.device });
   await tick();
   assert.equal(p.els.conn.textContent, "not connected");
@@ -237,6 +310,156 @@ test("read error breaks loop and disables UI", async t => {
   await tick();
   assert.match(p.logText(), /read error: device gone/);
   assert.equal(p.els.start.disabled, true);
+});
+
+// ---------- Web Serial (PC) + transport selection ----------
+const UA_WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140 Safari/537.36";
+const UA_ANDROID = "Mozilla/5.0 (Linux; Android 16; OnePlus 13R) AppleWebKit/537.36 Chrome/140 Mobile Safari/537.36";
+const pickerCancel = () => Object.assign(new Error("No port selected by the user."),
+  { name: "NotFoundError" });
+
+test("desktop Auto prefers Web Serial: VID filter, 115200 8N1, DTR/RTS once, probes", async t => {
+  const p = loadPage(t, { serial: true, userAgent: UA_WINDOWS });
+  assert.deepEqual([...p.api.transportCandidates()], ["webserial", "webusb"]);
+  assert.match(p.els.transportHint.textContent, /Auto → Web Serial on PC/);
+  await p.els.connect.click(); await tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(p.serialPickerCalls)),
+    [{ filters: [{ usbVendorId: 0x303A }] }]);
+  assert.equal(p.pickerCalls.length, 0, "WebUSB picker not used");
+  assert.deepEqual(JSON.parse(JSON.stringify(p.port.openOpts)),
+    { baudRate: 115200, dataBits: 8, stopBits: 1, parity: "none", flowControl: "none" });
+  assert.deepEqual(JSON.parse(JSON.stringify(p.port.signals)),
+    [{ dataTerminalReady: true, requestToSend: true }]);
+  assert.deepEqual(p.port.sentText(), ["detector stream on\n", "detector status\n",
+    "menu stream on\n", "menu get\n", "sys info\n"]);
+  assert.equal(p.api.transportKind, "webserial");
+  assert.equal(p.els.conn.textContent, "connected via Web Serial");
+  assert.equal(p.els.transport.disabled, true);
+  assert.match(p.logText(), /connected via Web Serial: VID=303a PID=1001/);
+  // commands go out the serial writer, byte-exact
+  p.port.sent.length = 0;
+  await p.els.start.click(); await tick();
+  assert.deepEqual(p.port.sentText(), ["detector start\n", "detector list\n"]);
+});
+
+test("Web Serial reads: fragmented packets + split UTF-8 reassemble", async t => {
+  const p = loadPage(t, { serial: true, userAgent: UA_WINDOWS });
+  await p.els.connect.click(); await tick();
+  const buf = Buffer.from(det({ name: "cam é📷" }) + "\r\n");
+  for (const b of buf) p.port.push(Buffer.from([b]));
+  await tick();
+  assert.equal(p.api.detections.size, 1);
+  assert.match(p.els.rows.children[0].children[3].textContent, /cam é📷/);
+  await p.feedSerial(status() + "\n");
+  assert.match(p.els.devstatus.textContent, /scanning \(full, ch 6\)/);
+});
+
+test("Android Auto prefers WebUSB, never Web Serial first", async t => {
+  const p = loadPage(t, { serial: true, userAgent: UA_ANDROID });
+  assert.equal(p.api.isAndroidPlatform(), true);
+  assert.deepEqual([...p.api.transportCandidates()], ["webusb", "webserial"]);
+  assert.match(p.els.transportHint.textContent, /Auto → WebUSB on Android/);
+  await p.els.connect.click(); await tick();
+  assert.equal(p.pickerCalls.length, 1);
+  assert.equal(p.serialPickerCalls.length, 0);
+  assert.equal(p.api.transportKind, "webusb");
+  assert.equal(p.els.conn.textContent, "connected via WebUSB");
+});
+
+test("explicit transport selector is honored on both platforms", async t => {
+  const pc = loadPage(t, { serial: true, userAgent: UA_WINDOWS, transport: "webusb" });
+  await pc.els.connect.click(); await tick();
+  assert.equal(pc.api.transportKind, "webusb");
+  assert.equal(pc.serialPickerCalls.length, 0);
+
+  const phone = loadPage(t, { serial: true, userAgent: UA_ANDROID, transport: "webserial" });
+  await phone.els.connect.click(); await tick();
+  assert.equal(phone.api.transportKind, "webserial");
+  assert.equal(phone.pickerCalls.length, 0);
+});
+
+test("connectAll on PC: serial picker without VID filter", async t => {
+  const p = loadPage(t, { serial: true, userAgent: UA_WINDOWS });
+  await p.els.connectAll.click(); await tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(p.serialPickerCalls)), [{}]);
+  assert.equal(p.els.conn.textContent, "connected via Web Serial");
+});
+
+test("desktop fallback: Web Serial open fails -> WebUSB connects", async t => {
+  const port = new MockSerialPort({ openError: new Error("port busy") });
+  const p = loadPage(t, { serial: true, port, userAgent: UA_WINDOWS });
+  await p.els.connect.click(); await tick();
+  assert.match(p.logText(), /Web Serial connect failed: port busy/);
+  assert.match(p.logText(), /falling back to WebUSB/);
+  assert.equal(p.api.transportKind, "webusb");
+  assert.equal(p.els.conn.textContent, "connected via WebUSB");
+  assert.equal(port.closed, true, "failed port closed before fallback");
+});
+
+test("Android fallback: WebUSB claim fails -> Web Serial tried with warning", async t => {
+  const device = new MockDevice({ interfaces: [
+    { interfaceNumber: 0, alternates: [{ interfaceClass: 0x02, endpoints: [] }] }] });
+  const p = loadPage(t, { serial: true, device, userAgent: UA_ANDROID });
+  await p.els.connect.click(); await tick();
+  assert.match(p.logText(), /WebUSB connect failed: No CDC-ACM data interface/);
+  assert.match(p.logText(), /falling back to Web Serial — note: Android's serial picker only lists Bluetooth/);
+  assert.equal(p.api.transportKind, "webserial");
+});
+
+test("picker cancel does not fall back to the other transport", async t => {
+  const p = loadPage(t, { serial: true, userAgent: UA_WINDOWS,
+                          rejectSerialPicker: pickerCancel() });
+  await p.els.connect.click(); await tick();
+  assert.equal(p.pickerCalls.length, 0, "no surprise second picker");
+  assert.match(p.logText(), /connect cancelled \(Web Serial picker\)/);
+  assert.equal(p.els.conn.textContent, "not connected");
+  assert.equal(p.els.transport.disabled, false);
+});
+
+test("Web Serial disconnect event cleans up; other port ignored", async t => {
+  const p = loadPage(t, { serial: true, userAgent: UA_WINDOWS });
+  await p.els.connect.click(); await tick();
+  p.serialListeners.disconnect({ target: new MockSerialPort() });
+  await tick();
+  assert.equal(p.els.conn.textContent, "connected via Web Serial");
+  p.serialListeners.disconnect({ target: p.port });
+  await tick();
+  assert.equal(p.els.conn.textContent, "not connected");
+  assert.equal(p.els.start.disabled, true);
+  assert.equal(p.api.serialPort, null);
+  assert.equal(p.api.transportKind, null);
+  assert.equal(p.port.reader.released, true);
+  assert.equal(p.port.writer.released, true);
+  assert.equal(p.port.closed, true);
+  assert.match(p.logText(), /serial port disconnected/);
+});
+
+test("Web Serial read error and stream end both reset UI", async t => {
+  const p = loadPage(t, { serial: true, userAgent: UA_WINDOWS });
+  await p.els.connect.click(); await tick();
+  p.port._readError = new Error("device gone");
+  p.port.push(det() + "\n");        // wakes pending read; next read fails
+  await tick();
+  assert.match(p.logText(), /read error: device gone/);
+  assert.equal(p.els.conn.textContent, "not connected");
+
+  const q = loadPage(t, { serial: true, userAgent: UA_WINDOWS });
+  await q.els.connect.click(); await tick();
+  q.port.pushDone();
+  await tick();
+  assert.match(q.logText(), /serial port closed/);
+  assert.equal(q.els.start.disabled, true);
+});
+
+test("transport selector updates hint copy", async t => {
+  const p = loadPage(t, { serial: true, userAgent: UA_WINDOWS });
+  p.els.transport.value = "webusb";
+  p.els.transport.onchange();
+  assert.match(p.els.transportHint.textContent, /Transport: WebUSB/);
+  p.els.transport.value = "webserial";
+  p.els.transport.onchange();
+  assert.match(p.els.transportHint.textContent, /Transport: Web Serial/);
+  assert.match(p.els.transportHint.textContent, /Android.*Bluetooth/);
 });
 
 // ---------- commands emitted, byte-exact ----------

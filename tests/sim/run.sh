@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run all detector simulation + WebUSB page tests. No hardware, no deps
+# Run all detector simulation + WebUSB/Web Serial page tests. No hardware, no deps
 # beyond python3 (stdlib) and node (built-in test runner).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -15,7 +15,7 @@ for f in index.html manifest.webmanifest sw.js; do
   fi
 done
 
-echo "== node: webui-usb page logic vs mock navigator.usb =="
+echo "== node: webui-usb page logic vs mock navigator.usb + navigator.serial =="
 if ! command -v node >/dev/null 2>&1; then
   echo "ERROR: node not found; page tests cannot run" >&2
   exit 1

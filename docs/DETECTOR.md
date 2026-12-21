@@ -8,7 +8,8 @@ so it can channel-hop and scan full-time.
 
 > ⚠️ **Untested on hardware.** This was built and compiled off-device.
 > Boot on your exact board, detector accuracy, WebUSB behavior on your
-> phone, USB current draw, and hunt mode all need a bench check. Upstream
+> phone, Web Serial behavior on your PC, USB current draw, and hunt mode
+> all need a bench check. Upstream
 > Bruce issue #2689 reports a headless N16R8 boot hang on some boards —
 > if yours hangs at boot, that's the first suspect, not the detector.
 
@@ -53,15 +54,30 @@ so it can channel-hop and scan full-time.
    WebUI Bruce normally serves over the radio), so the radio is free
    for channel-hopping scans. That AP config page is config only and
    is *not* the detector data path; the phone page (USB) below is.
-4. **Phone page (USB)** (`webui-usb/index.html`) — single self-contained
-   file, no CDN deps. Chrome on Android supports WebUSB (its Web Serial
-   only lists Bluetooth devices, so CDC boards never appear there); the
-   page implements a small CDC-ACM driver over WebUSB bulk endpoints:
-   Connect (picker filtered to Espressif VID `0x303A`, plus a
-   show-all-devices fallback), live detection list with confidence
-   badges, start/stop, filter, tap-a-row-to-hunt RSSI meter, raw log.
+4. **Phone/PC page (USB)** (`webui-usb/index.html`) — single
+   self-contained file, no CDN deps, same JSON-lines protocol over
+   either transport:
+   - **Android (Chrome): WebUSB.** Android Chrome's Web Serial only
+     lists Bluetooth devices, so CDC boards never appear there; the
+     page implements a small CDC-ACM driver over WebUSB bulk endpoints.
+   - **PC (Chrome/Edge): Web Serial** (`navigator.serial`), using the
+     OS CDC driver / COM port instead of fighting Windows for a WebUSB
+     interface claim. Opens 115200 8N1 — deliberately not 1200 baud
+     (the ESP32-S3 native-USB bootloader "touch") — and asserts
+     DTR/RTS once without toggling, so no reset pulse.
+   - **Transport selector: Auto / WebUSB / Web Serial.** Auto prefers
+     Web Serial on desktop and WebUSB on Android (never Web Serial
+     first there), and falls back to the other transport if the
+     preferred one is unavailable or fails to open/claim — but not
+     when the user cancels a picker. Explicit selection is honored
+     as-is. Connect picker is filtered to Espressif VID `0x303A`,
+     plus a show-all-devices/ports fallback. Firefox/Safari support
+     neither API and are unsupported.
+   Live detection list with confidence badges, start/stop, filter,
+   tap-a-row-to-hunt RSSI meter, raw log — identical on both.
    - **Must be HTTPS-hosted** (secure context) — e.g. GitHub Pages.
-     `file://` or the board's HTTP AP page won't expose `navigator.usb`.
+     `file://` or the board's HTTP AP page won't expose `navigator.usb`
+     or `navigator.serial`.
      Grant publishes it himself from this same repo (SquachBruce is
      public): see `webui-usb/PUBLISH.md` (Pages from branch
      `squach-detector`, folder `/docs`). Target URL:
@@ -108,7 +124,7 @@ so it can channel-hop and scan full-time.
    - **Security:** USB physical access = full control — files,
      settings including passwords (`cfg get full`), reboot, raw CLI.
      No login on the phone page because the cable is the trust
-     boundary; only plug into phones you trust. Passwords are
+     boundary; only plug into phones/PCs you trust. Passwords are
      redacted by default in `cfg get`.
 
    Feature map — phone page (USB) vs Bruce AP config page (radio):
@@ -217,10 +233,12 @@ settings get|set|wifi_list|wifi_add|wifi_remove|ap|webui|colors ...
   nothing replicated. Covers signature tables (all 338 OUI rows
   reachable), dedupe/expiry/filter/eviction, deauth, evil-twin, BLE/WiFi
   callback matching, JSON/parseMac.
-- `tests/sim/run.sh` — 105 tests (60 python + 45 node): python board
+- `tests/sim/run.sh` — 116 tests (60 python + 56 node): python board
   simulator speaking the exact JSON protocol incl. sys/menu/files/cfg
   (stdio/pty), page logic extracted unmodified into Node with mock
-  `navigator.usb` (connect flow, fragmented packets, filter, hunt,
+  `navigator.usb` + mock `navigator.serial` (transport selection
+  Android vs desktop, fallback, picker-cancel, connect flows,
+  fragmented packets, filter, hunt,
   tabs/navigator/files/system/terminal against the demo board, history
   export, byte-exact commands), and protocol conformance extracted
   from the C++ source at test time.
@@ -237,10 +255,17 @@ settings get|set|wifi_list|wifi_add|wifi_remove|ap|webui|colors ...
 
 ## Usage
 
-1. Flash, plug board into phone (USB-C, native USB port).
-2. Chrome should offer to open https://gqster.github.io/SquachBruce/
-   (landing page); or open it manually. Tap **Connect USB**, pick the
-   board, **Start scan**. Detections stream in; tap a row to hunt it.
+1. Flash, plug board into phone or PC (USB cable, native USB port).
+2. **Android:** Chrome should offer to open
+   https://gqster.github.io/SquachBruce/ (landing page); or open it
+   manually. Tap **Connect USB** (Transport: Auto → WebUSB), pick the
+   board, **Start scan**.
+   **PC:** open https://gqster.github.io/SquachBruce/ in Chrome/Edge,
+   click **Connect USB** (Transport: Auto → Web Serial), pick the
+   board's COM/serial port, **Start scan**. If the port doesn't appear,
+   use **Show all devices/ports**; if Web Serial fails, Auto falls back
+   to WebUSB (or force either in the Transport selector).
+   Detections stream in; tap a row to hunt it.
    Or try every tab first with no board: open `?demo=1` / tap **Demo**.
    Tabs: Detector / Navigator (tap WiFi, then Sniffer, watch arbitration,
    Back) / Files (edit notes.txt, save) / System (load settings, save)
@@ -273,9 +298,10 @@ settings get|set|wifi_list|wifi_add|wifi_remove|ap|webui|colors ...
 
 ## Transport options considered
 
-- **v1 (implemented): WebUSB CDC page.** Detector events / FFT bins are
-  tiny; throughput over CDC is a non-issue. Downside: page must be
-  HTTPS-hosted and opened manually.
+- **v1 (implemented): WebUSB (Android) + Web Serial (PC) page.**
+  Detector events / FFT bins are tiny; throughput over CDC is a
+  non-issue. Downside: page must be HTTPS-hosted and opened manually
+  (landing-page descriptor helps on Android).
 - **WebUSB landing-page descriptor: implemented** (see item 6 above).
   arduino-esp32 already ships BOS/WebUSB support; it only needed TinyUSB
   OTG mode + two build flags. No vendor interface needed — Chrome on

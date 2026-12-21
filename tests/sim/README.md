@@ -1,4 +1,4 @@
-# Detector simulation + WebUSB page tests
+# Detector simulation + WebUSB/Web Serial page tests
 
 No hardware needed. Run everything:
 
@@ -13,7 +13,7 @@ tests/sim/run.sh        # python3 stdlib + node built-in test runner
 | `simulator.py` | Board simulator (python3 stdlib only). Speaks the exact serial JSON protocol (detector + sys/menu/files/cfg phone API) over stdio or a pty; scripted detect/lost/hunt events, fake menu tree/files/settings. |
 | `test_simulator.py` | Simulator behaviour: every command/reply (incl. sys/menu/files/cfg, arbitration, traversal guards, redaction), filter, stream, hunt, expiry, channel hop, stdio + pty transports. |
 | `test_conformance.py` | Protocol conformance: field names/order/types, reply templates, subcommands and vocab are **extracted from the firmware C++ at test time** and asserted against simulator output, the page, and `docs/DETECTOR.md`. Firmware drift breaks these. |
-| `page.test.mjs` | Page logic vs mock `navigator.usb`. **Direct extraction**: the `<script>` block is pulled from `webui-usb/index.html` unmodified and run in a Node `vm` with a fake DOM + mock WebUSB device; only a test hook is appended (same scope) to expose internals. Not a replication — page changes are tested as-is. Fake-DOM limit: `innerHTML` is kept as a string with a `<td>` skeleton, so some render assertions check the generated HTML rather than a parsed tree. |
+| `page.test.mjs` | Page logic vs mock `navigator.usb` + mock `navigator.serial` (transport selection Android vs desktop, fallback, picker-cancel). **Direct extraction**: the `<script>` block is pulled from `webui-usb/index.html` unmodified and run in a Node `vm` with a fake DOM + mock WebUSB device; only a test hook is appended (same scope) to expose internals. Not a replication — page changes are tested as-is. Fake-DOM limit: `innerHTML` is kept as a string with a `<td>` skeleton, so some render assertions check the generated HTML rather than a parsed tree. |
 | `run.sh` | Runs all of the above. |
 
 ## Simulator usage
