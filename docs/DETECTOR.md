@@ -16,7 +16,8 @@ so it can channel-hop and scan full-time.
 
 1. **Board env fix** — `esp32-s3-devkitc-1-psram` now uses
    `custom_16Mb.csv`, 16 MB flash, QIO (it previously inherited the 8 MB
-   partition layout). Headless (dummy TFT), native USB CDC on boot.
+   partition layout). Headless (dummy TFT), native USB CDC on boot. Build verified:
+   SUCCESS, RAM 39.3% (128,616 B), Flash 24.5% (4,107,450 B of 16 MB).
 2. **Detector module** (`src/modules/detector/`) — passive surveillance-
    device detector ported from SquachWatch:
    - `signatures.{cpp,h}`: SquachWatch's signature tables, copied with
@@ -57,7 +58,26 @@ so it can channel-hop and scan full-time.
    badges, start/stop, filter, tap-a-row-to-hunt RSSI meter, raw log.
    - **Must be HTTPS-hosted** (secure context) — e.g. GitHub Pages.
      `file://` or the board's HTTP AP page won't expose `navigator.usb`.
-     Not published anywhere yet; that's a deliberate later step.
+     Grant publishes it himself: see `webui-usb/PUBLISH.md` (public repo
+     `bruce-detector`, Pages from `main` root). Target URL:
+     https://gqster.github.io/bruce-detector/ — nothing published yet.
+   - PWA manifest + service worker included; works offline after first load.
+6. **WebUSB landing page (option 2, implemented).** The psram env builds
+   with `ARDUINO_USB_MODE=0` (USB-OTG TinyUSB CDC-ACM — note the base
+   env's `=1` is actually Hardware CDC/JTAG per arduino-esp32 boards.txt,
+   despite Bruce's comment; HWCDC has no BOS descriptors and no BadUSB)
+   plus `USB_WEBUSB_ENABLED=true` and
+   `USB_WEBUSB_URL="https://gqster.github.io/bruce-detector/"`, using
+   arduino-esp32's built-in BOS/WebUSB descriptor support
+   (`cores/esp32/esp32-hal-tinyusb.c`, `USB.webUSB()/webUSBURL()`).
+   Chrome should offer to open the page on plug-in. Verified: URL string
+   is embedded in the built firmware. Not verified: actual Chrome
+   notification on Grant's phone (hardware test).
+   - Side effect: Bruce's `USBSerial` wrapper class was renamed
+     `BruceUSBSerial` (2 call sites) because TinyUSB CDC mode defines
+     `Serial` as `USBSerial`, colliding with the class name.
+   - CDC serial still works for desktop terminals; BadUSB HID registers
+     its interface on the same TinyUSB stack when invoked.
    - DTR/RTS are asserted after line coding; on native USB this shouldn't
      pulse reset like a UART-bridge board. If the board resets on
      connect, check that first.
@@ -83,12 +103,35 @@ First build downloads the pioarduino platform + Arduino core + libs
 downloads fail cert verification until the proxy CA is appended to the
 venv's (and `~/.platformio/penv`'s) `certifi/cacert.pem`.
 
+## Tests (host-side, all passing at last run)
+
+- `tests/host/run.sh` — 610 checks, ASan+UBSan. Compiles the real
+  `signatures.cpp` and `#include`s the real `detector.cpp` against stubs;
+  nothing replicated. Covers signature tables (all 338 OUI rows
+  reachable), dedupe/expiry/filter/eviction, deauth, evil-twin, BLE/WiFi
+  callback matching, JSON/parseMac.
+- `tests/sim/run.sh` — 79 tests: python board simulator speaking the
+  exact JSON protocol (stdio/pty), page logic extracted unmodified into
+  Node with mock `navigator.usb` (connect flow, fragmented packets,
+  filter, hunt, byte-exact commands), and protocol conformance extracted
+  from the C++ source at test time.
+- QEMU: not pursued. Espressif QEMU isn't installed here and its S3 model
+  doesn't usefully emulate WiFi/BLE/USB-OTG for this firmware; host tests
+  + simulator cover the logic, hardware covers the rest.
+- Bugs found by tests and fixed: stale hunt RSSI, lenient parseMac,
+  invalid-UTF8 JSON, LOW→HIGH upgrade event, evil-twin record expiry,
+  deauth cooldown slot theft, page status/filter/stream/connect bugs.
+  Known remaining (documented in tests): OpenDroneID service-data not
+  decoded, AirPods-block early return in isAirTagPayload, refresh
+  sightings don't stream (page RSSI updates on List), FS-<hex> name
+  graded HIGH.
+
 ## Usage
 
 1. Flash, plug board into phone (USB-C, native USB port).
-2. Open the WebUSB page in Chrome (once HTTPS-hosted), tap **Connect
-   USB**, pick the board, **Start scan**. Detections stream in; tap a row
-   to hunt it.
+2. Chrome should offer to open https://gqster.github.io/bruce-detector/
+   (landing page); or open it manually. Tap **Connect USB**, pick the
+   board, **Start scan**. Detections stream in; tap a row to hunt it.
 3. Or from any computer terminal: open the CDC port at 115200 and type
    `detector start`, then watch JSON events; `detector list` any time.
 
@@ -115,11 +158,10 @@ venv's (and `~/.platformio/penv`'s) `certifi/cacert.pem`.
 - **v1 (implemented): WebUSB CDC page.** Detector events / FFT bins are
   tiny; throughput over CDC is a non-issue. Downside: page must be
   HTTPS-hosted and opened manually.
-- **Best future add: WebUSB landing-page descriptor** (BOS/WebUSB URL) so
-  Chrome offers to open the UI on plug-in. Feasibility depends on whether
-  Bruce's Arduino TinyUSB stack can be customized that far without
-  breaking BadUSB/HID modes — assess before touching; don't destabilize
-  v1 for it. Not implemented.
+- **WebUSB landing-page descriptor: implemented** (see item 6 above).
+  arduino-esp32 already ships BOS/WebUSB support; it only needed TinyUSB
+  OTG mode + two build flags. No vendor interface needed — Chrome on
+  Android can claim the CDC interfaces (same approach as ESP Web Tools).
 - **v2 alternative (documented only): USB CDC-ECM ethernet gadget**
   serving the WebUI over the cable. Android needs ethernet tethering
   toggled per connection, and Bruce's Arduino TinyUSB lacks the network
