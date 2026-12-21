@@ -363,13 +363,6 @@
       </div>
     </div>
   </div>
-  <p class="status">One view for everything on the board: tap a menu item to
-  launch it and this same view becomes that tool — a dedicated panel where
-  one exists, otherwise the tool's screen as crisp native text. “Main Menu”,
-  “Back”, and main-menu “Files” entries are hidden (the Files tab is the
-  file manager); Back goes up exactly one level (or leaves a
-  running tool to its parent menu), Home returns to the main menu. Selecting
-  anything except Detector stops the detector first.</p>
 </section>
 
 <!-- ================= Files ================= -->
@@ -482,7 +475,7 @@
   <p class="status">Every line to/from the board. ↑/↓ for history. JSON API:
   <span class="mac">sys, menu, files, cfg/settings, detector, screen, tool</span> — see docs/DETECTOR.md.</p>
 </section>
-<p class="status">SquachBruce — Grant's fork of the Bruce firmware with the
+<p class="status">SquachBruce — GQsWorks's fork of the Bruce firmware with the
 SquachWatch detector. Upstream: Bruce and SquachWatch (see docs/DETECTOR.md).</p>
 </main>
 <script>
@@ -935,14 +928,9 @@ let menuRunning = "";
 let navPath = [];   // menu titles from Main Menu to current parent menu
 const isMainMenuLabel = label => String(label || "").trim().toLowerCase() === "main menu";
 const isBackLabel = label => String(label || "").trim().toLowerCase() === "back";
-const isFilesLabel = label => String(label || "").trim().toLowerCase() === "files";
 // Display-only filter: "Main Menu"/"Back" entries are hidden (the
-// Back/Home buttons cover them), and "Files" is hidden on the main
-// menu (the Files tab is the file manager; Bruce's on-device Files
-// browser is redundant — in-tool file pickers are unaffected).
-// Firmware indices are kept verbatim.
-const isNavHiddenLabel = (label, title) => isMainMenuLabel(label) ||
-  isBackLabel(label) || (isMainMenuLabel(title) && isFilesLabel(label));
+// Back/Home buttons cover them); firmware indices are kept verbatim.
+const isNavHiddenLabel = label => isMainMenuLabel(label) || isBackLabel(label);
 function trackNavPath(title) {
   if (!title) return;
   if (isMainMenuLabel(title)) { navPath = [title]; return; }
@@ -1018,9 +1006,9 @@ function renderMenu(j) {
   const list = $("menuList");
   list.innerHTML = "";
   if (j.active) {
-    // "Main Menu"/"Back" (and main-menu "Files") entries are hidden
-    // but the firmware index o.n is kept verbatim for select.
-    for (const o of (j.options || []).filter(o => !isNavHiddenLabel(o.label, j.title))) {
+    // "Main Menu"/"Back" entries are hidden (Back/Home buttons cover
+    // them) but the firmware index o.n is kept verbatim for select.
+    for (const o of (j.options || []).filter(o => !isNavHiddenLabel(o.label))) {
       const btn = document.createElement("button");
       btn.className = "menuitem" + (o.n === j.index ? " cursor" : "");
       btn.textContent = (o.n === j.index ? "▶ " : "") + o.label + (o.selected ? " ✓" : "");
