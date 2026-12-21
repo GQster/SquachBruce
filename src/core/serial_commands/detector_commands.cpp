@@ -97,7 +97,8 @@ static uint32_t detectorCallback(cmd *c) {
         return true;
     }
     if (sub == "hunt") {
-        if (arg == "off" || arg == "") {
+        String argLc = arg; argLc.toLowerCase();
+        if (argLc == "off" || arg == "") {
             e.hunt(nullptr);
             serialDevice->println("{\"ok\":true,\"cmd\":\"hunt\",\"hunting\":false}");
             return true;

@@ -88,7 +88,7 @@ void fireEvent(DetectorEvent ev, const Detection &d) {
 void upsert(Detection det) {
     noteHunt(det.mac, det.rssi);
     if (det.type == DetectionType::UNKNOWN) return;
-    bool isNew = false;
+    bool isNew = false, upgraded = false;
     Detection snapshot;
     {
         StoreLock lock;
@@ -112,18 +112,18 @@ void upsert(Detection det) {
             snapshot = det;
             isNew = true;
         } else {
-            it->rssi = (int8_t)(((int)it->rssi * 3 + det.rssi) / 4);
+            { int sum = (int)it->rssi * 3 + det.rssi; it->rssi = (int8_t)((sum + (sum < 0 ? -2 : 2)) / 4); } // rounded, no deadband
             if (det.rssi > it->rssiPeak) it->rssiPeak = det.rssi;
             it->lastSeenMs = millis();
             it->sightings++;
             if (det.channel) it->channel = det.channel;
             if (det.name[0]) strlcpy(it->name, det.name, sizeof(it->name));
             if (det.vendor) it->vendor = det.vendor;
-            if (det.conf > it->conf) it->conf = det.conf;
+            if (det.conf > it->conf) { upgraded = it->conf < DetectorEngine::instance().minConfidence() && det.conf >= DetectorEngine::instance().minConfidence(); it->conf = det.conf; }
             snapshot = *it;
         }
     }
-    if (isNew) fireEvent(DetectorEvent::DETECTED, snapshot);
+    if (isNew || upgraded) fireEvent(DetectorEvent::DETECTED, snapshot);
 }
 
 // ---- Evil-twin tracking (SquachWatch noteApBeacon rules) ----
@@ -139,6 +139,12 @@ size_t apCount = 0;
 bool noteApBeacon(const uint8_t bssid[6], const char *ssid, bool encrypted) {
     if (!ssid[0]) return false;
     uint32_t now = millis();
+    // Expire stale records (10 min) so old APs can't flag new ones forever.
+    for (size_t i = 0; i < apCount;) {
+        if (now - aps[i].lastSeenMs > 600000) aps[i] = aps[--apCount];
+        else i++;
+    }
+    bool flag = false;
     for (size_t i = 0; i < apCount; i++) {
         if (strncmp(aps[i].ssid, ssid, sizeof(aps[i].ssid) - 1) != 0) continue;
         if (memcmp(aps[i].bssid, bssid, 6) == 0) {
@@ -146,12 +152,12 @@ bool noteApBeacon(const uint8_t bssid[6], const char *ssid, bool encrypted) {
             aps[i].lastSeenMs = now;
             return false;
         }
-        // Same vendor OUI: mesh node / other band of the same box.
-        if (memcmp(aps[i].bssid, bssid, 3) == 0) return false;
-        // Different vendor but same security posture: can't call it.
-        if (aps[i].encrypted == encrypted) return false;
-        return true; // different vendor AND disagreeing encryption
+        // Same vendor OUI: mesh node / other band. Different vendor but
+        // same security posture: can't call it. Otherwise evil twin.
+        if (memcmp(aps[i].bssid, bssid, 3) != 0 && aps[i].encrypted != encrypted) flag = true;
     }
+    if (flag) return true;
+    // Record this BSSID too (quiet second APs were previously never stored).
     if (apCount < sizeof(aps) / sizeof(aps[0])) {
         strlcpy(aps[apCount].ssid, ssid, sizeof(aps[0].ssid));
         memcpy(aps[apCount].bssid, bssid, 6);
@@ -159,7 +165,6 @@ bool noteApBeacon(const uint8_t bssid[6], const char *ssid, bool encrypted) {
         aps[apCount].lastSeenMs = now;
         apCount++;
     } else {
-        // Replace stalest.
         size_t v = 0;
         for (size_t i = 1; i < apCount; i++)
             if (aps[i].lastSeenMs < aps[v].lastSeenMs) v = i;
@@ -192,7 +197,7 @@ void processDeauth(const WifiObs &o) {
         if (memcmp(c.mac, o.mac, 6) == 0) s = &c;
     if (!s) {
         for (auto &c : deauthSenders)
-            if (!c.winStart || now - c.winStart > DEAUTH_WINDOW_MS) {
+            if ((!c.winStart || now - c.winStart > DEAUTH_WINDOW_MS) && (!c.lastFireMs || now - c.lastFireMs > DEAUTH_COOLDOWN_MS)) {
                 s = &c;
                 break;
             }
@@ -584,7 +589,7 @@ void detectorTaskFn(void *) {
             lastExpire = now;
             expireStale();
         }
-        if (e.hunting() && huntSeen && now - lastHuntEmit >= 250) {
+        if (e.hunting() && huntSeen && now - huntSeenMs <= 3000 && now - lastHuntEmit >= 250) { // stale hunt RSSI stops after 3s silence
             lastHuntEmit = now;
             Detection hd;
             memcpy(hd.mac, e._huntMac, 6);
@@ -694,10 +699,20 @@ String DetectorEngine::macString(const uint8_t mac[6]) {
 }
 
 bool DetectorEngine::parseMac(const String &s, uint8_t mac[6]) {
-    unsigned v[6];
-    if (sscanf(s.c_str(), "%02x:%02x:%02x:%02x:%02x:%02x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) != 6)
-        return false;
-    for (int i = 0; i < 6; i++) mac[i] = (uint8_t)v[i];
+    // Strict AA:BB:CC:DD:EE:FF only (sscanf accepted junk like -1, 100, trailing text).
+    if (s.length() != 17) return false;
+    auto hexv = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (int i = 0; i < 6; i++) {
+        int hi = hexv(s.c_str()[i * 3]), lo = hexv(s.c_str()[i * 3 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        if (i < 5 && s.c_str()[i * 3 + 2] != ':') return false;
+        mac[i] = (uint8_t)(hi * 16 + lo);
+    }
     return true;
 }
 
@@ -708,6 +723,14 @@ static String jsonEscape(const char *s) {
         if (c == '"' || c == '\\') {
             out += '\\';
             out += (char)c;
+        } else if (c >= 0x80) {
+            // Pass valid UTF-8 through; replace invalid bytes so JSON.parse
+            // on the phone never drops a detection.
+            int need = (c >= 0xF0) ? 3 : (c >= 0xE0) ? 2 : (c >= 0xC0) ? 1 : -1;
+            bool ok = need > 0;
+            for (int i = 1; ok && i <= need; i++) ok = ((unsigned char)p[i] & 0xC0) == 0x80;
+            if (ok) { for (int i = 0; i <= need; i++) out += p[i]; p += need; }
+            else out += '?';
         } else if (c < 0x20) {
             char b[8];
             snprintf(b, sizeof(b), "\\u%04x", c);

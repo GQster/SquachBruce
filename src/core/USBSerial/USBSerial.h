@@ -3,8 +3,11 @@
 
 #include "SerialDevice.h"
 #include <Arduino.h>
+// Renamed from USBSerial: with ARDUINO_USB_MODE=0 (TinyUSB) + CDC_ON_BOOT,
+// arduino-esp32 defines Serial as USBSerial (its USBCDC instance), so a
+// Bruce class of the same name breaks every translation unit.
 
-class USBSerial : public SerialDevice {
+class BruceUSBSerial : public SerialDevice {
 public:
     size_t println(const String &s) override { return out->println(s); }
     size_t print(const String &s) override { return out->print(s); }
@@ -21,8 +24,8 @@ public:
     int read() override { return out->read(); }
     void setSerialOutput(Stream *in) { out = in; }
     Stream *getSerialOutput() { return out; }
-    USBSerial(Stream *in = &Serial) { out = in; }
-    ~USBSerial() override = default;
+    BruceUSBSerial(Stream *in = &Serial) { out = in; }
+    ~BruceUSBSerial() override = default;
 
 private:
     Stream *out;
