@@ -216,7 +216,7 @@
 <div id="demobanner">⚠ DEMO MODE — simulated SquachBruce board, all data is fake</div>
 <nav class="tabs">
   <button id="tabDetector" class="active" data-tip="Detector: live WiFi/BLE detections, hunt RSSI meter, history exports.">Detector</button>
-  <button id="tabWiFi" data-tip="WiFi menu: Detector, attacks, Evil Portal, Sniffer, Channel Analyzer, SDR.">WiFi</button>
+  <button id="tabWiFi" data-tip="WiFi menu: attacks, Evil Portal, Sniffer, Channel Analyzer, SDR.">WiFi</button>
   <button id="tabBluetooth" data-tip="Bluetooth menu: BLE Scan, spam, suite, Bad BLE.">Bluetooth</button>
   <button id="tabRF" data-tip="RF menu: sub-GHz scan/record/spectrum and the SDR panel.">RF</button>
   <button id="tabSystem" data-tip="System: board info, settings, files, power.">System</button>
@@ -302,14 +302,6 @@
     <div id="navContent">
       <div id="menuList"></div>
 
-      <div class="toolpanel" id="toolPanelDetector">
-        <div class="big">Detector</div>
-        <div class="status" id="navDetectorState"></div>
-        <div class="row">
-          <button id="navDetectorGo" data-tip="Open the full Detector tab (scan keeps running).">Detector tab →</button>
-          <button id="navDetectorStop" data-tip="Stop the scan and return to the WiFi menu.">■ Stop</button>
-        </div>
-      </div>
 
       <div class="toolpanel" id="toolPanelSdr">
         <div class="row">
@@ -699,7 +691,7 @@ const b64dec = s => new TextDecoder().decode(b64decodeBytes(s));
 // above stays terse. Keyed by menu label / panel label / tab name.
 const ABOUT = {
 "Detector": ["Passive WiFi + BLE scan for trackers and surveillance gear (Flock/ALPR, Axon, Meta glasses, AirTags, Tile/Samsung/Google tags, skimmers, drones) using SquachWatch signatures.",
-  ["Start scan (Detector tab, or WiFi → Detector).", "Filter Med + High unless hunting something faint.", "Tap a row to Hunt it; walk and watch RSSI rise toward the device.", "Export history (JSON/CSV) or GPS-tag from the Detector tab."],
+  ["Start scan on the Detector tab.", "Filter Med + High unless hunting something faint.", "Tap a row to Hunt it; walk and watch RSSI rise toward the device.", "Export history (JSON/CSV) or GPS-tag from the Detector tab."],
   "Type = matched signature, Conf = match confidence, RSSI closer to 0 = stronger. HIGH rows are the ones to act on.",
   "LOW matches use shared module-vendor address blocks and false-positive on ordinary dev boards. Passive only: it hears beacons, it cannot see silent devices."],
 "Sniffer": ["Counts WiFi frames in promiscuous mode: packets, beacons, EAPOL, handshakes, deauths.",
@@ -802,9 +794,9 @@ const ABOUT = {
   ["WiFi → Start WiFi AP.", "Join the AP from a phone/PC; credentials are in System."],
   "AP SSID/password on the tool screen.",
   "Uses the radio: detector and WiFi tools stop while the AP runs."],
-"WiFi": ["WiFi tools menu. Detector lives here too.",
+"WiFi": ["WiFi tools menu.",
   ["Tap a tool to launch it in this view.", "Back = one level, Home = WiFi root."],
-  "Running tool replaces the menu in this card; panels for Detector/Sniffer/Channel/Evil Portal/SDR.",
+  "Running tool replaces the menu in this card; panels for Sniffer/Channel/Evil Portal/SDR.",
   "One radio owner at a time: launching a tool stops the detector scan."],
 "Bluetooth": ["Bluetooth LE tools menu.",
   ["Tap a tool to launch it in this view.", "Back = one level, Home = Bluetooth root."],
@@ -880,7 +872,6 @@ function inCategory(cat) {
   if (navPath.some(t => categoryOfTitle(t) === cat)) return true;
   const eff = effectiveTool();
   if (eff && TOOLS[eff].cat === cat) return true;
-  if (menuRunning === "Detector" && cat === "WiFi") return true;
   return false;
 }
 // Navigate the board menu to a category root. Browsing elsewhere:
@@ -993,7 +984,7 @@ if (document.addEventListener) {
 setInterval(() => { if (lastHuntMs && Date.now() - lastHuntMs > 3000) { $("huntfill").style.width = "0%"; $("huntval").textContent = "— (no signal)"; lastHuntMs = 0; } }, 1000);
 
 const CONNECTED_IDS = ["scanToggle","refresh","clear","filter","huntmac","hunt","huntoff",
-  "menuRefresh","navBack","navHome","navDetectorStop",
+  "menuRefresh","navBack","navHome",
   "screenToggle","toolStop","sdrFreqDown","sdrFreqUp",
   "fsSelect","fsUp","fsRefresh","fsNewName","fsMkdir","fsUpload",
   "sysRefresh","sysReboot","cfgLoad","cfgSave","cfgBright","cfgDimmer","cfgTmz","cfgDst",
@@ -1180,7 +1171,7 @@ function drawHuntGraph() {
 // ---- Category tabs: ONE unified view ----
 // The card moves into the active WiFi/Bluetooth/RF tab. Breadcrumb/
 // title/state header + one control bar + one content area that swaps
-// in place: menu list -> dedicated panel (Detector/channel/sniffer/
+// in place: menu list -> dedicated panel (channel/sniffer/
 // evilportal/ble/sdr) -> native tool-screen text. Each fact is shown
 // once: breadcrumb = where, title = what, one short state line.
 let menuSnap = null;
@@ -1190,11 +1181,14 @@ const isMainMenuLabel = label => String(label || "").trim().toLowerCase() === "m
 const isBackLabel = label => String(label || "").trim().toLowerCase() === "back";
 const isFilesLabel = label => String(label || "").trim().toLowerCase() === "files";
 const isConfigLabel = label => String(label || "").trim().toLowerCase() === "config";
+const isDetectorLabel = label => String(label || "").trim().toLowerCase() === "detector";
 // Display-only filter: "Main Menu"/"Back" (buttons cover them) and
 // "Files"/"Config" (System tab covers them) are hidden in every menu;
-// firmware indices are kept verbatim for select.
+// "Detector" is hidden in the WiFi menu (it has its own tab).
+// Firmware indices are kept verbatim for select.
 const isNavHiddenLabel = (label, title) => isMainMenuLabel(label) ||
-  isBackLabel(label) || isFilesLabel(label) || isConfigLabel(label);
+  isBackLabel(label) || isFilesLabel(label) || isConfigLabel(label) ||
+  (isDetectorLabel(label) && String(title || "").trim() === "WiFi");
 function trackNavPath(title) {
   if (!title) return;
   if (isMainMenuLabel(title)) { navPath = [title]; return; }
@@ -1205,7 +1199,6 @@ function trackNavPath(title) {
 function navMode() {
   if (!connectedNow()) return "off";
   if (effectiveTool()) return "tool";
-  if (menuRunning === "Detector") return "detector";
   if (menuRunning) return "native";
   if (menuSnap && menuSnap.active) return "menu";
   return "waiting";
@@ -1214,26 +1207,23 @@ function updateNavUi() {
   const mode = navMode(), eff = effectiveTool();
   const runningLabel = eff ? TOOLS[eff].label : menuRunning;
   const crumb = [...navPath];
-  if ((mode === "tool" || mode === "native" || mode === "detector") &&
+  if ((mode === "tool" || mode === "native") &&
       runningLabel && crumb[crumb.length - 1] !== runningLabel)
     crumb.push(runningLabel);
   $("navCrumb").textContent = crumb.join(" › ");
   $("menuTitle").textContent =
-    mode === "tool" || mode === "native" || mode === "detector" ? runningLabel
+    mode === "tool" || mode === "native" ? runningLabel
     : menuSnap && menuSnap.title ? menuSnap.title
     : CATEGORIES.includes(currentTab) ? currentTab : "Menu";
   // One state line, one fact: running tool, or nothing.
   $("menuState").textContent = !connectedNow() ? "not connected"
-    : mode === "tool" || mode === "native" || mode === "detector"
+    : mode === "tool" || mode === "native"
       ? "▶ running" + (toolState.hint ? " · " + toolState.hint : "")
     : mode === "waiting" ? "waiting…"
     : scanRunning ? "▶ detector scanning" : "";
   $("menuList").style.display = mode === "menu" || mode === "waiting" || mode === "off" ? "block" : "none";
   for (const [name, t] of Object.entries(TOOLS))
     $(t.panel).style.display = mode === "tool" && eff === name ? "block" : "none";
-  $("toolPanelDetector").style.display = mode === "detector" ? "block" : "none";
-  if (mode === "detector")
-    $("navDetectorState").textContent = scanRunning ? "▶ scanning" : "stopped";
   $("navScreen").style.display = mode === "native" && screenOn ? "block" : "none";
   $("toolStop").style.display = mode === "tool" ? "" : "none";
   setPressed($("toolStop"), false);
@@ -1243,7 +1233,7 @@ function updateNavUi() {
   $("screenState").textContent = "";
   // About follows the running tool, else the menu cursor, else tab.
   if (CATEGORIES.includes(currentTab) &&
-      (mode === "tool" || mode === "native" || mode === "detector"))
+      (mode === "tool" || mode === "native"))
     updateAbout(runningLabel);
 }
 function renderMenu(j) {
@@ -1263,7 +1253,7 @@ function renderMenu(j) {
       btn.disabled = !o.enabled || !connectedNow();
       btn.ariaPressed = o.n === j.index ? "true" : "false";
       btn.setAttribute("data-tip", o.enabled
-        ? "Open “" + o.label + "” on the board (stops the detector unless it's Detector)."
+        ? "Open “" + o.label + "” on the board (stops the detector)."
         : "Disabled on the board right now.");
       btn.onpointerover = () => updateAbout(o.label);
       btn.onfocus = () => updateAbout(o.label);
@@ -1284,10 +1274,6 @@ $("navBack").onclick = () => send("menu back");
 $("navHome").onclick = () => {
   if (CATEGORIES.includes(currentTab)) goCategory(currentTab, true);
   else send("menu home");
-};
-$("navDetectorGo").onclick = () => showTab("Detector");
-$("navDetectorStop").onclick = async () => {
-  await send("detector stop"); send("menu back");
 };
 
 // ---- Tool-screen text (tft_logger binlog) + dedicated tool panels ----

@@ -96,7 +96,7 @@ so it can channel-hop and scan full-time.
    tagging, HIGH alerts, hunt RSSI graph), **WiFi / Bluetooth / RF**
    (each tab is that category's menu tree in ONE unified view:
    breadcrumb + menu, swapping in place to a dedicated panel —
-   WiFi hosts Detector/Channel/Sniffer/Evil Portal, Bluetooth hosts
+   WiFi hosts Channel/Sniffer/Evil Portal (Detector row hidden there — it has its own tab), Bluetooth hosts
    BLE Scan, RF hosts SDR — or crisp native tool-screen text;
    selecting a tab navigates the board menu to that category root,
    Home = category root, Back = one level, Back at root = main menu),
@@ -378,7 +378,7 @@ tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
    to WebUSB (or force either in the Transport selector).
    Detections stream in; tap a row to hunt it.
    Or try every tab first with no board: open `?demo=1` / tap **Demo**.
-   Tabs: Detector / WiFi (Detector, Sniffer, Evil Portal, Channel
+   Tabs: Detector / WiFi (Sniffer, Evil Portal, Channel
    Analyzer, SDR menus; panels swap in place) / Bluetooth (BLE Scan
    panel, BLE Spam native text) / RF (SDR panel, RF tools) / System
    (settings incl. LED/pins/power/BLE API, Files section — edit

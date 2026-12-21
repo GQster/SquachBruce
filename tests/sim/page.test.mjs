@@ -970,23 +970,18 @@ test("tabs: Detector/WiFi/Bluetooth/RF/System/Terminal, no Navigator/Files tabs"
   assert.equal(p.els.panelTerminal.className, "panel active");
 });
 
-test("demo WiFi tab: menu renders, Detector integrated, Sniffer panel, back/home", async t => {
+test("demo WiFi tab: menu renders without Detector, Sniffer panel, back/home", async t => {
   const p = await demoPage(t);
   await p.els.tabWiFi.click(); await tick();
   assert.equal(p.api.menuSnap.title, "WiFi");
   const labels = p.els.menuList.children.map(b => b.textContent);
-  assert.ok(labels.some(l => /Detector/.test(l)), labels.join());
+  assert.ok(!labels.some(l => /Detector/.test(l)), "Detector hidden (own tab): " + labels.join());
   assert.ok(!labels.some(l => /Config|Main Menu/.test(l)), "Config/Main Menu hidden: " + labels.join());
   const tap = async label => {
     const b = p.els.menuList.children.find(x => x.textContent.includes(label));
     assert.ok(b, label); await b.click(); await tick();
   };
-  await tap("Detector");
-  assert.equal(p.els.toolPanelDetector.style.display, "block", "detector panel in WiFi tab");
-  assert.equal(p.api.demoBoard.running, true);
-  assert.match(p.els.aboutSummary.textContent, /About: Detector/);
-  await p.els.navBack.click(); await tick();
-  assert.equal(p.api.menuSnap.title, "WiFi");
+  assert.equal(p.api.demoBoard.running, true, "detector scan auto-started");
   await tap("Sniffer");
   assert.equal(p.api.menuSnap.running, "Sniffer");
   assert.equal(p.els.menuState.textContent, "▶ running");
@@ -1209,7 +1204,7 @@ const screenFrame = (seq, extraPkts = []) => JSON.stringify({
   ]).toString("base64"),
 });
 
-test("menu: Main Menu/Back/Files/Config filtered everywhere, firmware index kept", async t => {
+test("menu: Main Menu/Back/Files/Config/Detector(WiFi) filtered, firmware index kept", async t => {
   const p = await connected(t);
   const menu = { seq: 7, type: 1, title: "WiFi", index: 0, active: true, running: "",
     options: [
@@ -1223,16 +1218,20 @@ test("menu: Main Menu/Back/Files/Config filtered everywhere, firmware index kept
     ] };
   await p.feed(JSON.stringify(menu) + "\n");
   const labels = p.els.menuList.children.map(b => b.textContent);
-  assert.equal(labels.length, 2, labels.join());
+  assert.equal(labels.length, 1, labels.join());
+  assert.ok(!labels.some(l => /detector/i.test(l)), "Detector hidden in WiFi menu: " + labels.join());
   assert.ok(!labels.some(l => /main menu/i.test(l)), labels.join());
   assert.ok(!labels.some(l => /^\s*(▶\s*)?back\s*$/i.test(l)), labels.join());
   p.device.sent.length = 0;
   // Display position != firmware index: Back/Main Menu mid-list shift
   // nothing — select still sends the original firmware n.
-  await p.els.menuList.children[1].click(); await tick();   // Sniffer, n=2
+  await p.els.menuList.children[0].click(); await tick();   // Sniffer, n=2 (Detector n=0 hidden)
   assert.deepEqual(p.device.sentText(), ["menu select 2 7\n"]);
-  await p.els.menuList.children[0].click(); await tick();   // Detector, n=0
-  assert.deepEqual(p.device.sentText(), ["menu select 2 7\n", "menu select 0 7\n"]);
+  // "Detector" outside the WiFi menu is not hidden.
+  const other = { seq: 10, type: 1, title: "Bluetooth", index: 0, active: true, running: "",
+    options: [{ n: 0, label: "Detector", enabled: true, selected: false }] };
+  await p.feed(JSON.stringify(other) + "\n");
+  assert.equal(p.els.menuList.children.length, 1);
   // Main menu: "Files"/"Config" hidden (System tab covers both).
   const main = { seq: 8, type: 0, title: "Main Menu", index: 0, active: true, running: "",
     options: [
@@ -1637,13 +1636,13 @@ test("system: screen settings collapsed by default, expandable, still work", asy
   assert.equal(p.api.demoBoard.cfg.priColor, 0x07E0);
 });
 
-test("category unified: one card, breadcrumb, swaps menu->native/panel/detector, About updates", async t => {
+test("category unified: one card, breadcrumb, swaps menu->native/panel, About updates", async t => {
   assert.match(html, /id="navCard"/);
   assert.doesNotMatch(html, /screenCanvas|screenCard|toolsCard|Screen mirror|Quick panels|toolLaunch/);
   assert.doesNotMatch(html, /No tool running|radio has one owner/);
   for (const id of ["navCrumb", "menuTitle", "menuState", "navBack", "navHome",
       "menuRefresh", "toolStop", "screenToggle", "menuList",
-      "toolPanelSdr", "toolPanelDetector", "navScreen", "aboutBox", "aboutBody"])
+      "toolPanelSdr", "navScreen", "aboutBox", "aboutBody"])
     assert.ok(html.includes('id="' + id + '"'), id);
   assert.ok(!html.includes('id="navRadio"'));
   assert.ok(!html.includes('id="toolState"'));
@@ -1682,13 +1681,14 @@ test("category unified: one card, breadcrumb, swaps menu->native/panel/detector,
   assert.equal(p.els.menuTitle.textContent, "Bluetooth");
   await p.els.navHome.click(); await tick();
   assert.equal(p.els.menuTitle.textContent, "Bluetooth", "Home = category root");
-  // WiFi -> Detector integrated panel + About
+  // WiFi menu has no Detector row (own tab); Detector tab still works
   await p.els.tabWiFi.click(); await tick();
-  await clickLabel("Detector");
-  assert.equal(p.els.toolPanelDetector.style.display, "block");
-  assert.match(p.els.aboutSummary.textContent, /About: Detector/);
-  await p.els.navDetectorGo.click(); await tick();
+  assert.ok(!p.els.menuList.children.some(b => /Detector/.test(b.textContent)),
+    "Detector hidden in WiFi menu");
+  assert.ok(!html.includes('id="toolPanelDetector"'), "dead WiFi detector panel removed");
+  await p.els.tabDetector.click(); await tick();
   assert.equal(p.api.currentTab, "Detector");
+  assert.match(p.els.aboutSummary.textContent, /About: Detector/);
   // System About + files section
   await p.els.tabSystem.click(); await tick();
   assert.match(p.els.aboutSummary.textContent, /About: System/);
