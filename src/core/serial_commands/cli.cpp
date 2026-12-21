@@ -2,6 +2,7 @@
 #include "badusb_commands.h"
 #include "core/sd_functions.h"
 #include "crypto_commands.h"
+#include "detector_commands.h"
 #include "gpio_commands.h"
 #include "interpreter_commands.h"
 #include "ir_commands.h"
@@ -37,6 +38,7 @@ void SerialCli::setup() {
     _cli.setOnError(cliErrorCallback);
 
     createCryptoCommands(&_cli);
+    createDetectorCommands(&_cli);
     createGpioCommands(&_cli);
     createIrCommands(&_cli);
     createPowerCommands(&_cli);

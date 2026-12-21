@@ -1,0 +1,140 @@
+// Serial `detector` commands: the primary phone/desktop interface.
+//
+// Transport is native USB CDC (or UART bridge, whichever Serial is on).
+// All output is JSON lines so the WebUSB page (webui-usb/index.html) and
+// plain terminal users share one protocol:
+//
+//   detector start            start full channel-hop + BLE, events on
+//   detector stop
+//   detector status           {"running":true,"mode":"full",...}
+//   detector list             {"detections":[ ... ]}
+//   detector clear
+//   detector filter high|med|low
+//   detector hunt AA:BB:CC:DD:EE:FF   lock on, stream hunt RSSI events
+//   detector hunt off
+//   detector stream on|off    unsolicited event lines (default on)
+//
+// Unsolicited events while running + streaming:
+//   {"ev":"detect", ...detection fields...}
+//   {"ev":"lost", ...}
+//   {"ev":"hunt","mac":"...","rssi":-63}
+#include "detector_commands.h"
+#include "modules/detector/detector.h"
+#include <globals.h>
+
+static bool streamEvents = true;
+static bool callbackInstalled = false;
+
+static void installCallback() {
+    if (callbackInstalled) return;
+    callbackInstalled = true;
+    DetectorEngine::instance().onEvent([](DetectorEvent ev, const Detection &d) {
+        if (!streamEvents || !serialDevice) return;
+        if (ev == DetectorEvent::HUNT_RSSI) {
+            serialDevice->println(
+                "{\"ev\":\"hunt\",\"mac\":\"" + DetectorEngine::macString(d.mac) +
+                "\",\"rssi\":" + String((int)d.rssi) + "}"
+            );
+            return;
+        }
+        String j = DetectorEngine::detectionJson(d);
+        // Splice the event tag in as the first field.
+        String tag = ev == DetectorEvent::DETECTED ? "{\"ev\":\"detect\"," : "{\"ev\":\"lost\",";
+        serialDevice->println(tag + j.substring(1));
+    });
+}
+
+static void printStatus() {
+    serialDevice->println(DetectorEngine::instance().statusJson());
+}
+
+static uint32_t detectorCallback(cmd *c) {
+    Command cmd(c);
+    String sub = cmd.getArgument("sub").getValue();
+    String arg = cmd.getArgument("arg").getValue();
+    sub.trim();
+    sub.toLowerCase();
+    arg.trim();
+    DetectorEngine &e = DetectorEngine::instance();
+    installCallback();
+
+    if (sub == "start") {
+        bool ok = e.start();
+        serialDevice->println(
+            String("{\"ok\":") + (ok ? "true" : "false") + ",\"cmd\":\"start\"}"
+        );
+        printStatus();
+        return ok;
+    }
+    if (sub == "stop") {
+        e.stop();
+        serialDevice->println("{\"ok\":true,\"cmd\":\"stop\"}");
+        return true;
+    }
+    if (sub == "status" || sub == "") {
+        printStatus();
+        return true;
+    }
+    if (sub == "list") {
+        serialDevice->println(e.listJson());
+        return true;
+    }
+    if (sub == "clear") {
+        e.clear();
+        serialDevice->println("{\"ok\":true,\"cmd\":\"clear\"}");
+        return true;
+    }
+    if (sub == "filter") {
+        arg.toLowerCase();
+        if (arg == "high") e.setMinConfidence(Confidence::HIGH_CONF);
+        else if (arg == "med" || arg == "medium") e.setMinConfidence(Confidence::MED_CONF);
+        else if (arg == "low" || arg == "all") e.setMinConfidence(Confidence::LOW_CONF);
+        else {
+            serialDevice->println("{\"ok\":false,\"error\":\"filter high|med|low\"}");
+            return false;
+        }
+        printStatus();
+        return true;
+    }
+    if (sub == "hunt") {
+        if (arg == "off" || arg == "") {
+            e.hunt(nullptr);
+            serialDevice->println("{\"ok\":true,\"cmd\":\"hunt\",\"hunting\":false}");
+            return true;
+        }
+        uint8_t mac[6];
+        if (!DetectorEngine::parseMac(arg, mac)) {
+            serialDevice->println("{\"ok\":false,\"error\":\"hunt AA:BB:CC:DD:EE:FF|off\"}");
+            return false;
+        }
+        e.hunt(mac);
+        if (!e.running()) e.start();
+        printStatus();
+        return true;
+    }
+    if (sub == "stream") {
+        arg.toLowerCase();
+        if (arg == "on") streamEvents = true;
+        else if (arg == "off") streamEvents = false;
+        else {
+            serialDevice->println("{\"ok\":false,\"error\":\"stream on|off\"}");
+            return false;
+        }
+        serialDevice->println(
+            String("{\"ok\":true,\"cmd\":\"stream\",\"stream\":") +
+            (streamEvents ? "true" : "false") + "}"
+        );
+        return true;
+    }
+    serialDevice->println(
+        "{\"ok\":false,\"error\":\"detector start|stop|status|list|clear|"
+        "filter <high|med|low>|hunt <mac|off>|stream <on|off>\"}"
+    );
+    return false;
+}
+
+void createDetectorCommands(SimpleCLI *cli) {
+    Command cmd = cli->addCommand("detector", detectorCallback);
+    cmd.addPosArg("sub", "status");
+    cmd.addPosArg("arg", "");
+}

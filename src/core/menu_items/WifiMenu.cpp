@@ -8,6 +8,7 @@
 #include "core/wifi/wifi_common.h"
 #include "core/wifi/wifi_mac.h"
 #include "modules/ethernet/ARPScanner.h"
+#include "modules/detector/detector.h"
 #include "modules/wifi/ap_info.h"
 #include "modules/wifi/clients.h"
 #include "modules/wifi/evil_portal.h"
@@ -64,6 +65,7 @@ void WifiMenu::optionsMenu() {
     if (WiFi.getMode() & WIFI_MODE_STA && WiFi.isConnected()) {
         options.push_back({"AP info", displayAPInfo});
     }
+    options.push_back({"Detector", detectorMenu});
     options.push_back({"Wifi Atks", wifi_atk_menu});
     options.push_back({"Evil Portal", [=]() {
                            // WebUI cleanup now handled automatically inside EvilPortal constructor
