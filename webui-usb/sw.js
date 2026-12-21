@@ -1,9 +1,38 @@
 // Offline cache for the SquachBruce phone page (GitHub Pages hosting).
-const CACHE = "bruce-detector-v17";
+// HTML is network-first so a new deploy is never masked by a stale
+// cached page; cache is only the offline fallback. Static assets are
+// cache-first. Old cache versions are deleted on activate.
+const CACHE = "bruce-detector-v18";
+const PRECACHE = ["./", "./index.html", "./commands.html", "./flash.html", "./esptool-js.bundle.js", "./manifest.webmanifest"];
 self.addEventListener("install", e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(["./", "./index.html", "./commands.html", "./flash.html", "./esptool-js.bundle.js", "./manifest.webmanifest"])).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(PRECACHE)).then(() => self.skipWaiting()));
 });
-self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
+self.addEventListener("activate", e => e.waitUntil(
+  caches.keys()
+    .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+    .then(() => self.clients.claim())
+));
+function isHtml(req, url) {
+  return req.mode === "navigate" || req.destination === "document" ||
+    url.pathname.endsWith("/") || url.pathname.endsWith(".html");
+}
 self.addEventListener("fetch", e => {
-  e.respondWith(caches.match(e.request).then(hit => hit || fetch(e.request)));
+  const req = e.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.endsWith(".bin")) return; // firmware: network only, never cached
+  if (isHtml(req, url)) {
+    e.respondWith(fetch(req).then(res => {
+      const copy = res.clone();
+      caches.open(CACHE).then(c => c.put(req, copy));
+      return res;
+    }).catch(() => caches.match(req, { ignoreSearch: true })));
+    return;
+  }
+  e.respondWith(caches.match(req).then(hit => hit || fetch(req).then(res => {
+    const copy = res.clone();
+    caches.open(CACHE).then(c => c.put(req, copy));
+    return res;
+  })));
 });

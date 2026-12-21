@@ -477,6 +477,33 @@ class TestScreenToolContract(unittest.TestCase):
         self.assertIsNotNone(m)
         self.assertGreaterEqual(int(m.group(1)), 7)
 
+    def test_sw_network_first_html_and_update_reload(self):
+        # Regression: cache-first SW served a stale index at the root
+        # URL while ?demo=1 (different cache key) showed current.
+        sw = read("webui-usb/sw.js")
+        self.assertGreaterEqual(
+            int(re.search(r"bruce-detector-v(\d+)", sw).group(1)), 18)
+        self.assertIn('req.mode === "navigate"', sw)
+        self.assertIn("isHtml(req, url)", sw)
+        # network-first: fetch before cache fallback for HTML
+        html_branch = sw.split("if (isHtml(req, url))")[1]
+        self.assertLess(html_branch.index("fetch(req)"),
+                        html_branch.index("caches.match"))
+        # activate deletes old caches, then claims clients
+        self.assertIn("caches.delete(k)", sw)
+        self.assertIn("clients.claim()", sw)
+        self.assertIn("skipWaiting()", sw)
+        for name in ("index.html", "flash.html", "commands.html"):
+            page = read("webui-usb/" + name)
+            self.assertEqual(page, read("docs/" + name), name)
+            self.assertIn("controllerchange", page, name)
+            self.assertIn("sb-sw-reloaded", page, name)
+            self.assertIn("reg.update()", page, name)
+        # back links go to explicit current index, not bare ./
+        self.assertIn('href="index.html"', read("webui-usb/flash.html"))
+        self.assertNotIn('href="./"', read("webui-usb/flash.html"))
+        self.assertIn('href="index.html"', read("webui-usb/commands.html"))
+
 
 class TestCommandReference(unittest.TestCase):
     """Terminal command reference vs firmware registrations.
@@ -620,4 +647,5 @@ class TestBrowserFlasher(unittest.TestCase):
         self.assertIn("ESP32-S3", flash)
         sw = read("webui-usb/sw.js")
         self.assertIn('"./flash.html"', sw)
-        self.assertNotIn(".bin", sw)  # 4 MB bin is runtime-fetched, not precached
+        precache = re.search(r"PRECACHE = \[(.*?)\]", sw).group(1)
+        self.assertNotIn(".bin", precache)  # 4 MB bin runtime-fetched only

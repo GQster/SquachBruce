@@ -27,7 +27,7 @@
 <header>
   <h1>🦈 SquachBruce — Flash firmware</h1>
   <p class="muted">First flash and updates, straight from this page. No installs.</p>
-  <p><a class="btnlink" href="./">← SquachBruce page</a></p>
+  <p><a class="btnlink" href="index.html">← SquachBruce page</a></p>
 </header>
 <main>
   <div class="card">
@@ -350,6 +350,23 @@ async function flashFirmware() {
 $("flashBtn").onclick = flashFirmware;
 loadManifest().catch(e => { setStatus("Manifest failed: " + e.message, "bad"); log("Could not load firmware/manifest.json: " + e.message, "bad"); });
 globalThis.__flash = { flashFirmware, loadManifest, md5hex, sha256Hex, WebUSBTransport, get manifest() { return manifest; } };
+if ("serviceWorker" in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController) return; // first install: no reload needed
+    try {
+      if (sessionStorage.getItem("sb-sw-reloaded")) return;
+      sessionStorage.setItem("sb-sw-reloaded", "1");
+    } catch (e) {}
+    location.reload();
+  });
+  navigator.serviceWorker.register("sw.js").then(reg => {
+    reg.update().catch(() => {});
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) reg.update().catch(() => {});
+    });
+  }).catch(() => {});
+}
 </script>
 </body>
 </html>
