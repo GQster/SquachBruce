@@ -22,6 +22,8 @@ The class API (BoardSimulator.handle_line / advance) is deterministic and
 is what the tests drive; the CLI advances virtual time in real time.
 """
 import argparse
+import base64
+import binascii
 import json
 import os
 import re
@@ -123,6 +125,30 @@ class BoardSimulator:
         self._last_hop = 0
         self._last_hunt_emit = -HUNT_PERIOD_MS
         self._emitted = set()          # script indexes currently "present"
+        # phone-page API state (menu mirror / files / cfg)
+        self.menu_title = "Main Menu"
+        self.menu_index = 0
+        self.menu_active = True
+        self.menu_running = ""
+        self.menu_seq = 1
+        self.menu_stream = False
+        self._menu_events = []         # pending {"ev":"menu"} lines
+        self.files = {
+            "/bruce.conf": {"data": b'{\n  "wifiAp": {"ssid":"BruceNet"}\n}\n'},
+            "/notes.txt": {"data": b"demo notes\n"},
+            "/scripts": {"dir": True},
+            "/scripts/hello.js": {"data": b'display.println("hello");\n'},
+        }
+        self._write_session = None
+        self.cfg = {
+            "bright": 100, "dimmerSet": 60, "tmz": -5.0, "dst": False,
+            "clock24hr": True, "soundEnabled": 1, "soundVolume": 100,
+            "wifiAtStartup": 0, "startupApp": "", "devMode": 0,
+            "mainMenuStyle": 0, "priColor": 0xF800, "secColor": 0x07E0,
+            "bgColor": 0, "themePath": "", "apSsid": "BruceNet",
+            "apPwd": "brucenet", "webuiUser": "admin", "webuiPwd": "bruce",
+            "wifi": {"HomeWiFi": "demo-password"}, "disabledMenus": [],
+        }
 
     # ---- JSON shapes (field order exactly as firmware) ----
     def _detection_obj(self, d):
@@ -268,6 +294,458 @@ class BoardSimulator:
                     lines.append(ev)
         return lines
 
+    # ---- phone-page API (sys/menu/files/cfg), mirrors phone_commands.cpp ----
+    MENUS = {
+        "Main Menu": (0, ["WiFi", "Bluetooth", "RF", "Files", "Config"]),
+        "WiFi": (1, ["Detector", "Sniffer", "Evil Portal", "Config", "Main Menu"]),
+        "Bluetooth": (1, ["BLE Scan", "BLE Spam", "Main Menu"]),
+        "RF": (1, ["SubGHz RX", "SubGHz TX", "Main Menu"]),
+        "Files": (1, ["LittleFS", "SD Card", "Main Menu"]),
+        "Config": (1, ["Display & UI", "WiFi Config", "Power Menu", "Back"]),
+    }
+
+    def _menu_obj(self, ev=False):
+        typ, items = self.MENUS[self.menu_title]
+        obj = {}
+        if ev:
+            obj["ev"] = "menu"
+        obj.update({
+            "seq": self.menu_seq, "type": typ, "title": self.menu_title,
+            "index": self.menu_index if self.menu_active else -1,
+            "active": self.menu_active, "running": self.menu_running,
+            "options": [{"n": n, "label": label, "enabled": True,
+                         "selected": False} for n, label in enumerate(items)],
+        })
+        return obj
+
+    def _menu_changed(self):
+        self.menu_seq += 1
+        if self.menu_stream:
+            self._menu_events.append(_dumps(self._menu_obj(ev=True)))
+
+    def _menu_select(self, n):
+        label = self.MENUS[self.menu_title][1][n]
+        if label in ("Main Menu", "Back"):
+            self.menu_title, self.menu_index = "Main Menu", 0
+            self.menu_active, self.menu_running = True, ""
+        elif label in self.MENUS:
+            if self.running:
+                self.running, self.mode, self.channel = False, "stopped", 0
+            self.menu_title, self.menu_index = label, 0
+            self.menu_active, self.menu_running = True, ""
+        else:
+            if self.running and label != "Detector":
+                self.running, self.mode, self.channel = False, "stopped", 0
+            self.menu_active, self.menu_running = False, label
+            if label == "Detector":
+                self.running, self.mode = True, "full"
+                if self._started_at is None:
+                    self._started_at = self.now_ms
+        self._menu_changed()
+        return label
+
+    def _tool_blocks_detector(self):
+        if (not self.menu_active and self.menu_running
+                and self.menu_running != "Detector"):
+            return [_dumps({"ok": False, "error": "tool running: %s "
+                            "(back/home first)" % self.menu_running})]
+        return None
+
+    @staticmethod
+    def _err(cmd, error):
+        return [_dumps({"ok": False, "cmd": cmd, "error": error})]
+
+    @staticmethod
+    def _b64d(s, max_out=512):
+        try:
+            raw = base64.b64decode(s or "", validate=True)
+        except (binascii.Error, ValueError):
+            return None
+        return raw if len(raw) <= max_out else None
+
+    @classmethod
+    def _b64s(cls, s, max_out=512):
+        raw = cls._b64d(s, max_out)
+        if raw is None or b"\x00" in raw:
+            return None
+        return raw.decode("utf-8", "replace")
+
+    @staticmethod
+    def _normalize(path):
+        if len(path) > 240 or "\\" in path:
+            return None
+        parts = []
+        for part in path.split("/"):
+            if part == "..":
+                if not parts:
+                    return None
+                parts.pop()
+            elif part and part != ".":
+                if len(part) > 64:
+                    return None
+                parts.append(part)
+        return "/" + "/".join(parts)
+
+    def _sys(self, tokens):
+        sub = tokens[1].lower() if len(tokens) > 1 else "info"
+        if sub == "reboot":
+            self.running, self.mode, self.channel = False, "stopped", 0
+            self.menu_title, self.menu_index = "Main Menu", 0
+            self.menu_active, self.menu_running = True, ""
+            self._menu_changed()
+            return ['{"ok":true,"cmd":"sys.reboot"}'] + self._drain_menu_events()
+        if sub not in ("info", ""):
+            return self._err("sys", "sys info|reboot")
+        used = sum(len(f.get("data", b"")) for f in self.files.values())
+        return [_dumps({
+            "ok": True, "cmd": "sys.info", "version": "dev",
+            "commit": "Homebrew", "device": "ESP32-S3 DevkitC (demo)",
+            "chip": "ESP32-S3", "chipRev": 2, "cores": 2, "cpuMHz": 240,
+            "flash": 16777216, "heapTotal": 327680, "heapFree": 180000,
+            "psramTotal": 8388608, "psramFree": 7000000, "dmaLargest": 90000,
+            "uptimeMs": self.now_ms + 5000, "battery": None,
+            "littlefs": {"mounted": True, "total": 10485760,
+                         "used": used + 200000},
+            "sd": {"mounted": False, "total": 0, "used": 0},
+            "wifi": {"mode": "off", "ssid": "", "ip": "", "rssi": 0,
+                     "mac": "AA:BB:CC:DD:EE:FF"},
+            "detector": json.loads(self.status_json()),
+            "webui": False, "ble": False,
+            "menuActive": self.menu_active, "running": self.menu_running,
+        })]
+
+    def _drain_menu_events(self):
+        out, self._menu_events = self._menu_events, []
+        return out
+
+    def _menu(self, tokens):
+        sub = tokens[1].lower() if len(tokens) > 1 else "get"
+        if sub in ("get", ""):
+            return [_dumps(self._menu_obj())]
+        if sub == "stream":
+            a = tokens[2].lower() if len(tokens) > 2 else ""
+            if a not in ("on", "off"):
+                return self._err("menu.stream", "menu stream on|off")
+            self.menu_stream = a == "on"
+            return [_dumps({"ok": True, "cmd": "menu.stream",
+                            "stream": self.menu_stream})]
+        if sub in ("up", "down"):
+            if self.menu_active:
+                n = len(self.MENUS[self.menu_title][1])
+                self.menu_index = (self.menu_index +
+                                   (-1 if sub == "up" else 1)) % n
+                self._menu_changed()
+            return [_dumps({"ok": True, "cmd": "menu." + sub})] + \
+                self._drain_menu_events()
+        if sub in ("back", "home"):
+            if self.menu_running == "Detector":
+                self.running, self.mode, self.channel = False, "stopped", 0
+            self.menu_title, self.menu_index = "Main Menu", 0
+            self.menu_active, self.menu_running = True, ""
+            self._menu_changed()
+            return [_dumps({"ok": True, "cmd": "menu." + sub})] + \
+                self._drain_menu_events()
+        if sub in ("goto", "select"):
+            if len(tokens) < 3:
+                if sub == "goto":
+                    return self._err("menu.goto", "menu goto <n> [seq]")
+                if self.menu_active:
+                    self._menu_select(self.menu_index)
+                return ['{"ok":true,"cmd":"menu.select"}'] + \
+                    self._drain_menu_events()
+            try:
+                n = int(tokens[2])
+            except ValueError:
+                n = -1
+            if not self.menu_active:
+                return self._err("menu." + sub, "no active menu (tool "
+                                 "running: %s)" % self.menu_running)
+            if len(tokens) > 3 and tokens[3] != str(self.menu_seq):
+                return self._err("menu." + sub, "stale seq, menu changed")
+            items = self.MENUS[self.menu_title][1]
+            if not (0 <= n < len(items)):
+                return self._err("menu." + sub,
+                                 "index out of range or disabled")
+            if sub == "goto":
+                self.menu_index = n
+                self._menu_changed()
+                return [_dumps({"ok": True, "cmd": "menu.goto", "n": n})] + \
+                    self._drain_menu_events()
+            label = self._menu_select(n)
+            return [_dumps({"ok": True, "cmd": "menu.select", "n": n,
+                            "label": label})] + self._drain_menu_events()
+        return self._err("menu", "menu get|up|down|select [n [seq]]|back|"
+                         "home|goto <n> [seq]|stream on|off")
+
+    def _is_dir(self, path):
+        return path == "/" or self.files.get(path, {}).get("dir") or \
+            any(k.startswith(path + "/") for k in self.files)
+
+    def _files(self, tokens):
+        sub = tokens[1].lower() if len(tokens) > 1 else "list"
+        cmd = "files." + sub
+        arg = lambda i: tokens[i] if len(tokens) > i else ""  # noqa: E731
+        if sub == "write_chunk":
+            if not self._write_session:
+                return self._err(cmd, "no write session")
+            data = self._b64d(arg(2), 384)
+            if data is None:
+                return self._err(cmd, "bad base64 or chunk >384B")
+            s = self._write_session
+            if s["written"] + len(data) > s["total"]:
+                return self._err(cmd, "chunk exceeds declared total")
+            s["chunks"].append(data)
+            s["written"] += len(data)
+            return [_dumps({"ok": True, "cmd": cmd, "written": s["written"]})]
+        if sub in ("write_end", "write_abort"):
+            if not self._write_session:
+                return self._err(cmd, "no write session")
+            s, self._write_session = self._write_session, None
+            if sub == "write_abort":
+                self.files.pop(s["path"], None)
+                return [_dumps({"ok": True, "cmd": cmd, "path": s["path"]})]
+            if s["written"] != s["total"]:
+                return self._err(cmd, "incomplete: %d bytes, file kept"
+                                 % s["written"])
+            self.files[s["path"]] = {"data": b"".join(s["chunks"])}
+            return [_dumps({"ok": True, "cmd": cmd, "path": s["path"],
+                            "size": s["written"]})]
+        fs = arg(2).lower()
+        if fs == "sd":
+            return self._err(cmd, "sd not mounted")
+        if fs != "littlefs":
+            return self._err(cmd, "fs must be littlefs|sd")
+        raw = self._b64s(arg(3), 240)
+        if raw is None:
+            return self._err(cmd, "bad base64 path")
+        path = self._normalize(raw)
+        if path is None:
+            return self._err(cmd, "path escapes root or invalid")
+        if sub in ("mkdir", "delete", "rename", "write", "write_begin") \
+                and not self.menu_active and self.menu_running:
+            return self._err(cmd, "tool running (%s), writes refused"
+                             % self.menu_running)
+        if path == "/" and sub not in ("list", "stat"):
+            return self._err(cmd, "refusing operation on /")
+        if sub == "list":
+            if not self._is_dir(path):
+                return self._err(cmd, "not a directory: " + path)
+            prefix = "/" if path == "/" else path + "/"
+            seen = {}
+            for p, f in self.files.items():
+                if not p.startswith(prefix) or p == path:
+                    continue
+                rest = p[len(prefix):]
+                name = rest.split("/")[0]
+                if name not in seen:
+                    seen[name] = {"name": name,
+                                  "dir": "/" in rest or bool(f.get("dir")),
+                                  "size": len(f.get("data", b""))}
+            return [_dumps({"ok": True, "cmd": cmd, "fs": fs, "path": path,
+                            "entries": list(seen.values()),
+                            "truncated": False})]
+        if sub == "stat":
+            if path != "/" and path not in self.files \
+                    and not self._is_dir(path):
+                return self._err(cmd, "not found: " + path)
+            f = self.files.get(path, {})
+            return [_dumps({"ok": True, "cmd": cmd, "fs": fs, "path": path,
+                            "dir": bool(self._is_dir(path)),
+                            "size": len(f.get("data", b""))})]
+        if sub == "mkdir":
+            if path in self.files:
+                return self._err(cmd, "already exists: " + path)
+            self.files[path] = {"dir": True}
+            return [_dumps({"ok": True, "cmd": cmd, "path": path})]
+        if sub == "delete":
+            if path not in self.files and not self._is_dir(path):
+                return self._err(cmd, "not found: " + path)
+            for p in [p for p in self.files
+                      if p == path or p.startswith(path + "/")]:
+                del self.files[p]
+            return [_dumps({"ok": True, "cmd": cmd, "path": path})]
+        if sub == "rename":
+            raw2 = self._b64s(arg(4), 240)
+            if raw2 is None:
+                return self._err(cmd, "bad base64 path")
+            np = self._normalize(raw2)
+            if not np or np == "/":
+                return self._err(cmd, "path escapes root or invalid")
+            if path not in self.files:
+                return self._err(cmd, "not found: " + path)
+            if np in self.files:
+                return self._err(cmd, "target exists: " + np)
+            for p in [p for p in self.files
+                      if p == path or p.startswith(path + "/")]:
+                self.files[np + p[len(path):]] = self.files.pop(p)
+            return [_dumps({"ok": True, "cmd": cmd, "path": np})]
+        if sub == "read":
+            f = self.files.get(path)
+            if not f or "data" not in f:
+                return self._err(cmd, "not a file: " + path)
+            try:
+                offset, length = int(arg(4) or 0), int(arg(5) or 384)
+            except ValueError:
+                offset, length = -1, 0
+            if offset < 0 or not (0 < length <= 384):
+                return self._err(cmd, "offset>=0, 1<=len<=384")
+            data = f["data"][offset:offset + length]
+            return [_dumps({"ok": True, "cmd": cmd, "path": path,
+                            "offset": offset, "size": len(f["data"]),
+                            "eof": offset + len(data) >= len(f["data"]),
+                            "data": base64.b64encode(data).decode()})]
+        if sub == "write":
+            data = self._b64d(arg(4), 384)
+            if data is None:
+                return self._err(cmd, "bad base64 or data >384B")
+            self.files[path] = {"data": data}
+            return [_dumps({"ok": True, "cmd": cmd, "path": path,
+                            "size": len(data)})]
+        if sub == "write_begin":
+            if self._write_session:
+                return self._err(cmd, "write session already open")
+            try:
+                total = int(arg(4))
+            except ValueError:
+                total = -1
+            if not (0 <= total <= 4194304):
+                return self._err(cmd, "total 0..4194304")
+            self._write_session = {"path": path, "total": total,
+                                   "written": 0, "chunks": []}
+            return [_dumps({"ok": True, "cmd": cmd, "path": path,
+                            "total": total})]
+        return self._err("files", "files list|stat|mkdir|delete|rename|"
+                         "read|write|write_begin|write_chunk|write_end|"
+                         "write_abort")
+
+    def _cfg_obj(self, full):
+        c = self.cfg
+        red = lambda p: p if full else ("***" if p else "")  # noqa: E731
+        return {"ok": True, "cmd": "cfg.get", "full": bool(full),
+                "bright": c["bright"], "dimmerSet": c["dimmerSet"],
+                "tmz": c["tmz"], "dst": c["dst"], "clock24hr": c["clock24hr"],
+                "soundEnabled": c["soundEnabled"],
+                "soundVolume": c["soundVolume"],
+                "wifiAtStartup": c["wifiAtStartup"],
+                "startupApp": c["startupApp"], "devMode": c["devMode"],
+                "mainMenuStyle": c["mainMenuStyle"],
+                "priColor": c["priColor"], "secColor": c["secColor"],
+                "bgColor": c["bgColor"], "themePath": c["themePath"],
+                "wifiAp": {"ssid": c["apSsid"], "pwd": red(c["apPwd"])},
+                "webUI": {"user": c["webuiUser"], "pwd": red(c["webuiPwd"])},
+                "wifi": [{"ssid": s, "pwd": red(p)}
+                         for s, p in c["wifi"].items()],
+                "disabledMenus": c["disabledMenus"]}
+
+    def _cfg(self, tokens):
+        sub = tokens[1].lower() if len(tokens) > 1 else "get"
+        cmd = "cfg." + sub
+        arg = lambda i: tokens[i] if len(tokens) > i else ""  # noqa: E731
+        c = self.cfg
+        if sub in ("get", ""):
+            if arg(2).lower() not in ("", "full"):
+                return self._err("cfg.get", "cfg get [full]")
+            return [_dumps(self._cfg_obj(arg(2).lower() == "full"))]
+        if sub == "set":
+            key, v = arg(2), self._b64s(arg(3), 256)
+            if v is None:
+                return self._err("cfg.set", "bad base64 value")
+            num = {"bright": (0, 100), "dimmerSet": (0, 60),
+                   "soundVolume": (0, 100), "mainMenuStyle": (0, 1)}
+            boolean = ["dst", "clock24hr", "soundEnabled", "wifiAtStartup",
+                       "devMode"]
+            if key in num:
+                try:
+                    n = int(v, 0)
+                except ValueError:
+                    n = -1
+                if not (num[key][0] <= n <= num[key][1]):
+                    return self._err("cfg.set",
+                                     "unknown key or bad value: " + key)
+                c[key] = n
+            elif key in boolean:
+                if v.lower() not in ("true", "false", "1", "0", "on", "off"):
+                    return self._err("cfg.set",
+                                     "unknown key or bad value: " + key)
+                bv = v.lower() in ("true", "1", "on")
+                c[key] = (1 if bv else 0) if key in (
+                    "soundEnabled", "wifiAtStartup", "devMode") else bv
+            elif key == "tmz":
+                try:
+                    f = float(v)
+                except ValueError:
+                    f = 99
+                if not (-12 <= f <= 14):
+                    return self._err("cfg.set", "tmz -12..14")
+                c["tmz"] = f
+            elif key == "startupApp":
+                if v and v not in ("WebUI", "Clock", "Sniffer", "Wardriving"):
+                    return self._err("cfg.set", "unknown startupApp "
+                                     "(empty = main menu)")
+                c["startupApp"] = v
+            elif key == "themePath":
+                c["themePath"] = v
+            elif key in ("priColor", "secColor", "bgColor"):
+                try:
+                    n = int(v, 0)
+                except ValueError:
+                    n = -1
+                if not (0 <= n <= 65535):
+                    return self._err("cfg.set", key + " 0..65535 (RGB565)")
+                c[key] = n
+            elif key == "disabledMenus":
+                c["disabledMenus"] = [s.strip() for s in v.split(",")
+                                      if s.strip()] if v else []
+            else:
+                return self._err("cfg.set", "unknown key or bad value: " + key)
+            return [_dumps({"ok": True, "cmd": "cfg.set", "key": key})]
+        if sub == "wifi_list":
+            full = arg(2).lower() == "full"
+            return [_dumps({"ok": True, "cmd": cmd, "wifi": [
+                {"ssid": s, "pwd": p if full else ("***" if p else "")}
+                for s, p in c["wifi"].items()]})]
+        if sub in ("wifi_add", "wifi_remove", "ap", "webui"):
+            x = self._b64s(arg(2), 128)
+            y = "" if sub == "wifi_remove" else self._b64s(arg(3), 128)
+            if x is None:
+                return self._err(cmd, "bad base64 arg1")
+            if y is None:
+                return self._err(cmd, "bad base64 arg2")
+            if sub == "wifi_add":
+                if not x or len(x) > 32:
+                    return self._err(cmd, "SSID 1..32 chars")
+                if len(y) > 63:
+                    return self._err(cmd, "password <=63 chars")
+                c["wifi"][x] = y
+            elif sub == "wifi_remove":
+                if x not in c["wifi"]:
+                    return self._err(cmd, "unknown SSID")
+                del c["wifi"][x]
+            elif sub == "ap":
+                if not x or len(x) > 32:
+                    return self._err(cmd, "SSID 1..32 chars")
+                if not (8 <= len(y) <= 63):
+                    return self._err(cmd, "AP password 8..63 chars")
+                c["apSsid"], c["apPwd"] = x, y
+            else:
+                if not x or len(x) > 32:
+                    return self._err(cmd, "user 1..32 chars")
+                if not y or len(y) > 63:
+                    return self._err(cmd, "password 1..63 chars")
+                c["webuiUser"], c["webuiPwd"] = x, y
+            return [_dumps({"ok": True, "cmd": cmd})]
+        if sub == "colors":
+            try:
+                pri, sec, bg = (int(arg(i)) for i in (2, 3, 4))
+            except ValueError:
+                pri = sec = bg = -1
+            if not all(0 <= n <= 65535 for n in (pri, sec, bg)):
+                return self._err(cmd, "cfg colors <pri565> <sec565> <bg565>")
+            c["priColor"], c["secColor"], c["bgColor"] = pri, sec, bg
+            return [_dumps({"ok": True, "cmd": cmd})]
+        return self._err("cfg", "cfg get [full]|set <key> <b64>|wifi_list "
+                         "[full]|wifi_add|wifi_remove|ap|webui|colors")
+
     # ---- command handling (detector_commands.cpp detectorCallback) ----
     def handle_line(self, line):
         """One command line in -> list of reply lines (no terminators)."""
@@ -275,6 +753,18 @@ class BoardSimulator:
         if not line.strip():
             return []   # assumption: blank line, no reply (see README)
         tokens = line.split()
+        head = tokens[0].lower()
+        if head == "sys":
+            return self._sys(tokens)
+        if head == "menu":
+            return self._menu(tokens)
+        if head == "files":
+            return self._files(tokens)
+        if head == "cfg" or (head == "settings" and len(tokens) > 1 and
+                             tokens[1].lower() in (
+                                 "get", "set", "wifi_list", "wifi_add",
+                                 "wifi_remove", "ap", "webui", "colors")):
+            return self._cfg(tokens)
         if tokens[0] != "detector":
             # SimpleCLI error path (cli.cpp) is non-JSON "ERROR: ..." --
             # exact wording comes from the external SimpleCLI lib, so
@@ -288,6 +778,9 @@ class BoardSimulator:
         arg = tokens[2] if len(tokens) > 2 else ""
 
         if sub == "start":
+            blocked = self._tool_blocks_detector()
+            if blocked:
+                return blocked
             self.running = True
             self.mode = "full"
             if self._started_at is None:
@@ -328,6 +821,10 @@ class BoardSimulator:
             mac = parse_mac_sscanf(arg)
             if mac is None:
                 return ['{"ok":false,"error":"hunt AA:BB:CC:DD:EE:FF|off"}']
+            if not self.running:
+                blocked = self._tool_blocks_detector()
+                if blocked:
+                    return blocked
             self.hunting = True
             self.hunt_mac = mac
             self._hunt_seen = False  # set by the next observation (noteHunt)

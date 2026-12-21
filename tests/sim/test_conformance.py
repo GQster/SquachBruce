@@ -64,7 +64,7 @@ def function_body(src, signature):
 def json_keys_in_order(body):
     """Keys from escaped JSON fragments like \\"mac\\": in C++ strings."""
     keys = []
-    for m in re.finditer(r'\\"([A-Za-z]+)\\":', body):
+    for m in re.finditer(r'\\"([A-Za-z][A-Za-z0-9]*)\\":', body):
         if m.group(1) not in keys:
             keys.append(m.group(1))
     return keys
@@ -74,6 +74,8 @@ DET_CPP = read("src/modules/detector/detector.cpp")
 DET_H = read("src/modules/detector/detector.h")
 TYPES_H = read("src/modules/detector/detector_types.h")
 CMD_CPP = read("src/core/serial_commands/detector_commands.cpp")
+PHONE_CPP = read("src/core/serial_commands/phone_commands.cpp")
+SNAP_CPP = read("src/core/menu_snapshot.cpp")
 DOCS = read("docs/DETECTOR.md")
 PAGE = read("webui-usb/index.html")
 
@@ -150,7 +152,8 @@ class TestFirmwareSchemas(unittest.TestCase):
         for mode in ("full", "fixed", "stopped"):
             self.assertIn('"%s"' % mode, status_body)
         # Page filter <option> values are exactly the conf vocab.
-        page_opts = re.findall(r'<option value="(\w+)"', PAGE)
+        filt = re.search(r'id="filter"[^>]*>(.*?)</select>', PAGE, re.S).group(1)
+        page_opts = re.findall(r'<option value="(\w+)"', filt)
         self.assertEqual(sorted(page_opts), sorted(fw_confs))
 
     def test_type_vocab(self):
@@ -240,12 +243,97 @@ class TestCommandSurface(unittest.TestCase):
                     "DetectorEngine::listJson"):
             produced |= set(json_keys_in_order(function_body(DET_CPP, sig)))
         produced |= {"ev"}                     # spliced by serial callback
+        # Phone API fields, extracted from the firmware sources.
+        for src in (PHONE_CPP, SNAP_CPP):
+            produced |= set(json_keys_in_order(src))
         consumed = set(re.findall(r'\bj\.(\w+)', PAGE))
         consumed |= set(re.findall(r'\bd\.(\w+)', PAGE))
         consumed.discard("_t")                 # page-local sort stamp
+        consumed.discard("length")             # JS array length, not a field
         self.assertLessEqual(consumed, produced,
                              consumed - produced)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPhoneApiConformance(unittest.TestCase):
+    """sys/menu/files/cfg: firmware source vs simulator vs page vs docs."""
+
+    def fw_subs(self, fn):
+        body = function_body(PHONE_CPP, fn)
+        return set(re.findall(r'sub == "(\w+)"', body))
+
+    def test_command_registration_and_exemptions(self):
+        for name in ("sys", "menu", "files", "cfg"):
+            self.assertIn('addCommand("%s"' % name, PHONE_CPP, name)
+        cli = read("src/core/serial_commands/cli.cpp")
+        self.assertIn("createPhoneCommands", cli)
+        serialcmds = read("src/core/serialcmds.cpp")
+        for prefix in ('"detector"', '"sys"', '"menu"', '"files"', '"cfg"'):
+            self.assertIn(prefix, serialcmds, prefix)
+        # boot trap fixed + saveFile no longer dumps config to Serial
+        self.assertIn('bruceConfig.startupApp = "";',
+                      read("boards/ESP-General/interface.cpp"))
+        self.assertNotIn("serializeJsonPretty(jsonDoc, Serial)",
+                         read("src/core/config.cpp"))
+
+    def test_simulator_speaks_every_phone_subcommand(self):
+        import base64
+        b64 = lambda s: base64.b64encode(s.encode()).decode()  # noqa: E731
+        s = BoardSimulator({"detections": []})
+        cases = [
+            "sys info", "menu get", "menu stream on", "menu up", "menu down",
+            "menu goto 0", "menu select 0", "menu back", "menu home",
+            "files list littlefs " + b64("/"),
+            "files stat littlefs " + b64("/notes.txt"),
+            "cfg get", "cfg get full", "cfg wifi_list",
+            "cfg set bright " + b64("50"),
+            "cfg wifi_add %s %s" % (b64("X"), b64("password123")),
+            "cfg wifi_remove " + b64("X"),
+            "cfg ap %s %s" % (b64("AP"), b64("password123")),
+            "cfg webui %s %s" % (b64("u"), b64("p")),
+            "cfg colors 1 2 3",
+            "settings get",
+        ]
+        for cmd in cases:
+            out = s.handle_line(cmd)
+            self.assertTrue(out, cmd)
+            for line in out:
+                j = json.loads(line)
+                self.assertNotIn("error", j, cmd + " -> " + line)
+        # firmware subcommand vocab is a subset of what docs advertise
+        for fn in ("sysCallback", "menuCallback", "filesCallback"):
+            for sub in self.fw_subs(fn):
+                self.assertIn(sub, DOCS, fn + " " + sub)
+        for sub in ("get", "set", "wifi_list", "wifi_add", "wifi_remove",
+                    "ap", "webui", "colors"):
+            self.assertIn(sub, DOCS, sub)
+            self.assertIn('"%s"' % sub, PHONE_CPP, sub)
+
+    def test_page_sends_only_firmware_prefixes_and_tabs_exist(self):
+        sent = set(re.findall(r'send\("(\w+) ', PAGE))
+        sent |= set(re.findall(r'request\("(\w+) ', PAGE))
+        self.assertLessEqual(sent, {"detector", "sys", "menu", "files", "cfg"})
+        for tab in ("Detector", "Navigator", "Files", "System", "Terminal"):
+            self.assertIn('id="tab%s"' % tab, PAGE)
+            self.assertIn('id="panel%s"' % tab, PAGE)
+        # demo board answers the same prefixes
+        for head in ('head === "sys"', 'head === "menu"', 'head === "files"',
+                     'head === "cfg"'):
+            self.assertIn(head, PAGE, head)
+
+    def test_menu_snapshot_not_global_options(self):
+        self.assertIn("menuSnapshotPublish", read("src/core/display.cpp"))
+        self.assertIn("menuSnapshotGet", read("src/core/utils.cpp"))
+        self.assertIn("DetectorEngine::instance().stop()",
+                      read("src/core/display.cpp"))  # arbitration
+        snap_keys = json_keys_in_order(function_body(SNAP_CPP, "String menuSnapshotJson"))
+        m = json.loads(BoardSimulator(
+            {"detections": []}).handle_line("menu get")[0])
+        self.assertEqual(list(m.keys()),
+                         [k for k in snap_keys if k != "ev"][:7])
+        self.assertEqual(snap_keys[-4:], ["n", "label", "enabled", "selected"])
+        self.assertEqual(list(m["options"][0].keys()),
+                         ["n", "label", "enabled", "selected"])

@@ -355,3 +355,190 @@ class TestCliTransports(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPhoneApi(unittest.TestCase):
+    """sys/menu/files/cfg mirror (phone_commands.cpp)."""
+
+    def b64(self, s):
+        import base64
+        return base64.b64encode(
+            s if isinstance(s, bytes) else s.encode()).decode()
+
+    def test_sys_info_shape_and_reboot(self):
+        s = sim()
+        j = json.loads(s.handle_line("sys info")[0])
+        self.assertTrue(j["ok"])
+        self.assertEqual(j["cmd"], "sys.info")
+        self.assertIsNone(j["battery"])          # no gauge on this board
+        self.assertFalse(j["sd"]["mounted"])
+        self.assertTrue(j["littlefs"]["mounted"])
+        self.assertIn("detector", j)
+        self.assertEqual(s.handle_line("sys reboot")[0],
+                         '{"ok":true,"cmd":"sys.reboot"}')
+        self.assertIn("error", json.loads(s.handle_line("sys bogus")[0]))
+
+    def test_menu_mirror_select_goto_stream_stale_seq(self):
+        s = sim()
+        m = json.loads(s.handle_line("menu get")[0])
+        self.assertEqual((m["title"], m["active"], m["index"]),
+                         ("Main Menu", True, 0))
+        self.assertEqual([o["label"] for o in m["options"]][:2],
+                         ["WiFi", "Bluetooth"])
+        s.handle_line("menu stream on")
+        out = jlines(s.handle_line("menu goto 1 %d" % m["seq"]))
+        self.assertEqual(out[0]["cmd"], "menu.goto")
+        self.assertEqual(out[1]["ev"], "menu")
+        self.assertEqual(out[1]["index"], 1)
+        # stale seq rejected
+        bad = json.loads(s.handle_line("menu select 0 %d" % m["seq"])[0])
+        self.assertFalse(bad["ok"])
+        self.assertIn("stale", bad["error"])
+        # select WiFi -> submenu; select Sniffer -> running, detector stopped
+        s.handle_line("detector start")
+        m = json.loads(s.handle_line("menu get")[0])
+        s.handle_line("menu select 0 %d" % m["seq"])
+        m = json.loads(s.handle_line("menu get")[0])
+        self.assertEqual(m["title"], "WiFi")
+        out = jlines(s.handle_line("menu select 1 %d" % m["seq"]))
+        self.assertEqual(out[0]["label"], "Sniffer")
+        m = json.loads(s.handle_line("menu get")[0])
+        self.assertEqual((m["active"], m["running"]), (False, "Sniffer"))
+        st = json.loads(s.handle_line("detector status")[0])
+        self.assertFalse(st["running"])          # arbitration
+        # detector start refused while tool running; back clears it
+        bad = json.loads(s.handle_line("detector start")[0])
+        self.assertIn("tool running: Sniffer", bad["error"])
+        s.handle_line("menu back")
+        m = json.loads(s.handle_line("menu get")[0])
+        self.assertEqual((m["title"], m["active"]), ("Main Menu", True))
+        self.assertTrue(json.loads(
+            s.handle_line("detector start")[1])["running"])
+
+    def test_menu_up_down_wrap_and_home(self):
+        s = sim()
+        s.handle_line("menu up")
+        m = json.loads(s.handle_line("menu get")[0])
+        self.assertEqual(m["index"], len(m["options"]) - 1)
+        s.handle_line("menu down")
+        m = json.loads(s.handle_line("menu get")[0])
+        self.assertEqual(m["index"], 0)
+        s.handle_line("menu home")
+        m = json.loads(s.handle_line("menu get")[0])
+        self.assertEqual(m["title"], "Main Menu")
+
+    def test_files_crud_and_chunked_write(self):
+        s = sim()
+        lst = json.loads(s.handle_line(
+            "files list littlefs " + self.b64("/"))[0])
+        names = {e["name"] for e in lst["entries"]}
+        self.assertTrue({"bruce.conf", "notes.txt", "scripts"} <= names)
+        # chunked write 1000 bytes in 384B chunks, read back in chunks
+        data = bytes(range(256)) * 4
+        j = json.loads(s.handle_line("files write_begin littlefs %s %d"
+                                     % (self.b64("/big.bin"), len(data)))[0])
+        self.assertTrue(j["ok"], j)
+        for off in range(0, len(data), 384):
+            j = json.loads(s.handle_line(
+                "files write_chunk " + self.b64(data[off:off + 384]))[0])
+            self.assertTrue(j["ok"], j)
+        j = json.loads(s.handle_line("files write_end")[0])
+        self.assertEqual(j["size"], len(data))
+        got, offset = b"", 0
+        while True:
+            j = json.loads(s.handle_line("files read littlefs %s %d 384"
+                                         % (self.b64("/big.bin"), offset))[0])
+            import base64
+            got += base64.b64decode(j["data"])
+            offset += len(base64.b64decode(j["data"]))
+            if j["eof"]:
+                break
+        self.assertEqual(got, data)
+        # mkdir/rename/delete/stat
+        self.assertTrue(json.loads(s.handle_line(
+            "files mkdir littlefs " + self.b64("/loot"))[0])["ok"])
+        self.assertTrue(json.loads(s.handle_line(
+            "files rename littlefs %s %s"
+            % (self.b64("/loot"), self.b64("/loot2")))[0])["ok"])
+        st = json.loads(s.handle_line(
+            "files stat littlefs " + self.b64("/loot2"))[0])
+        self.assertTrue(st["dir"])
+        self.assertTrue(json.loads(s.handle_line(
+            "files delete littlefs " + self.b64("/loot2"))[0])["ok"])
+        # single-shot write
+        j = json.loads(s.handle_line("files write littlefs %s %s"
+                                     % (self.b64("/a.txt"),
+                                        self.b64("hi")))[0])
+        self.assertEqual(j["size"], 2)
+
+    def test_files_traversal_sd_and_write_guards(self):
+        s = sim()
+        for path in ("../etc", "/a/../../etc", "..", "/.."):
+            j = json.loads(s.handle_line(
+                "files list littlefs " + self.b64(path))[0])
+            self.assertFalse(j["ok"], path)
+        j = json.loads(s.handle_line("files list sd " + self.b64("/"))[0])
+        self.assertIn("sd not mounted", j["error"])
+        j = json.loads(s.handle_line(
+            "files delete littlefs " + self.b64("/"))[0])
+        self.assertFalse(j["ok"])
+        j = json.loads(s.handle_line(
+            "files read littlefs %s 0 9999" % self.b64("/notes.txt"))[0])
+        self.assertFalse(j["ok"])                # len cap
+        j = json.loads(s.handle_line("files write_chunk " + self.b64("x"))[0])
+        self.assertIn("no write session", j["error"])
+        # writes refused while a tool runs
+        m = json.loads(s.handle_line("menu get")[0])
+        s.handle_line("menu select 0 %d" % m["seq"])       # WiFi
+        m = json.loads(s.handle_line("menu get")[0])
+        s.handle_line("menu select 1 %d" % m["seq"])       # Sniffer
+        j = json.loads(s.handle_line(
+            "files mkdir littlefs " + self.b64("/x"))[0])
+        self.assertIn("writes refused", j["error"])
+
+    def test_cfg_get_redacted_full_set_wifi_ap_webui_colors(self):
+        s = sim()
+        j = json.loads(s.handle_line("cfg get")[0])
+        self.assertEqual(j["wifiAp"]["pwd"], "***")
+        self.assertEqual(j["wifi"][0]["pwd"], "***")
+        j = json.loads(s.handle_line("cfg get full")[0])
+        self.assertEqual(j["wifiAp"]["pwd"], "brucenet")
+        self.assertEqual(j["wifi"][0]["pwd"], "demo-password")
+        # settings alias speaks the same API
+        self.assertEqual(json.loads(s.handle_line("settings get")[0])["cmd"],
+                         "cfg.get")
+        j = json.loads(s.handle_line(
+            "cfg set bright " + self.b64("42"))[0])
+        self.assertTrue(j["ok"])
+        self.assertEqual(json.loads(s.handle_line("cfg get")[0])["bright"], 42)
+        j = json.loads(s.handle_line(
+            "cfg set bright " + self.b64("999"))[0])
+        self.assertFalse(j["ok"])
+        j = json.loads(s.handle_line(
+            "cfg set startupApp " + self.b64("WebUI"))[0])
+        self.assertTrue(j["ok"])
+        j = json.loads(s.handle_line(
+            "cfg set startupApp " + self.b64("Nope"))[0])
+        self.assertFalse(j["ok"])
+        # wifi add/list/remove
+        s.handle_line("cfg wifi_add %s %s" % (self.b64("Cafe"),
+                                              self.b64("hunter2hunter2")))
+        wl = json.loads(s.handle_line("cfg wifi_list full")[0])["wifi"]
+        self.assertIn({"ssid": "Cafe", "pwd": "hunter2hunter2"}, wl)
+        s.handle_line("cfg wifi_remove " + self.b64("Cafe"))
+        wl = json.loads(s.handle_line("cfg wifi_list")[0])["wifi"]
+        self.assertNotIn("Cafe", [w["ssid"] for w in wl])
+        # AP password validation
+        j = json.loads(s.handle_line("cfg ap %s %s"
+                                     % (self.b64("X"), self.b64("short")))[0])
+        self.assertFalse(j["ok"])
+        j = json.loads(s.handle_line(
+            "cfg ap %s %s" % (self.b64("MyAP"), self.b64("longenough")))[0])
+        self.assertTrue(j["ok"])
+        j = json.loads(s.handle_line(
+            "cfg webui %s %s" % (self.b64("grant"), self.b64("pw")))[0])
+        self.assertTrue(j["ok"])
+        j = json.loads(s.handle_line("cfg colors 63488 2016 0")[0])
+        self.assertTrue(j["ok"])
+        j = json.loads(s.handle_line("cfg colors 99999 0 0")[0])
+        self.assertFalse(j["ok"])

@@ -1,4 +1,4 @@
-# Detector fork — ESP32-S3 + phone tool
+# Detector fork — ESP32-S3 + phone tool (full phone page)
 
 Branch `squach-detector`, based on Bruce v1.17 (`2b6ba4d`). Goal: a bare
 ESP32-S3 devkit (assumed N16R8: 16 MB flash / 8 MB octal PSRAM, native
@@ -17,7 +17,7 @@ so it can channel-hop and scan full-time.
 1. **Board env fix** — `esp32-s3-devkitc-1-psram` now uses
    `custom_16Mb.csv`, 16 MB flash, QIO (it previously inherited the 8 MB
    partition layout). Headless (dummy TFT), native USB CDC on boot. Build verified:
-   SUCCESS, RAM 39.3% (128,616 B), Flash 24.5% (4,107,450 B of 16 MB).
+   SUCCESS. Phase 2 rebuild: RAM 39.3% (128,880 B), Flash 24.7% (4,139,942 B of 16 MB); landing URL string verified in firmware.bin.
 2. **Detector module** (`src/modules/detector/`) — passive surveillance-
    device detector ported from SquachWatch:
    - `signatures.{cpp,h}`: SquachWatch's signature tables, copied with
@@ -70,6 +70,60 @@ so it can channel-hop and scan full-time.
      published copies (index.html, manifest, sw.js) and a sim test
      fails if they drift apart.
    - PWA manifest + service worker included; works offline after first load.
+4b. **Full phone page (Phase 2).** The phone is the only screen and
+   controls everything over USB; compute-heavy work is offloaded to the
+   phone. Tabs: **Detector** (scan/hunt + history/stats/export, GPS
+   tagging, HIGH alerts, hunt RSSI graph), **Navigator** (live menu
+   mirror, tap to launch), **Files** (LittleFS/SD browse, edit,
+   upload/download, rename/delete/mkdir), **System** (sys info,
+   settings, saved WiFi, AP + AP-login creds, theme colors, reboot),
+   **Terminal** (raw CLI + history). Demo mode simulates the whole
+   board (menus/files/settings/sys), so every tab is testable with no
+   hardware: `?demo=1`.
+   - **Boot:** this board now boots to the **main menu**
+     (`startupApp=""` board default) instead of sitting in the AP
+     config page Esc-wait, so the Navigator mirror is live at plug-in.
+     A `startupApp` saved in `/bruce.conf` still overrides.
+   - **Navigator:** `loopOptions()` publishes a thread-safe snapshot
+     (seq/type/title/index/labels/enabled/selected/active/running) on
+     entry/redraw — including menus built from local option vectors
+     (Config etc.), which the old global-`options` JSON got wrong.
+     `optionsJSON`/`options` are aliases over the same snapshot.
+     Launching injects presses / `forceMenuOption` so tools run on
+     loopTask, never on the serial task. **Radio arbitration is
+     explicit:** selecting anything except Detector/Back/Main Menu
+     stops the detector first; `detector start`/hunt is refused while
+     a menu tool is running (`tool running: X`). The UI shows the
+     running tool. **Headless limits:** tools with their own screens,
+     on-screen keyboard, or file picker show as *running* with
+     Back/Home; only the detector has a dedicated phone panel so far.
+     Text entry inside tools is not mirrored yet.
+   - **Phone-compute offload (done):** detection history log with
+     JSON/CSV export, opt-in GPS tagging (lat/lon/acc attached to
+     detections), stats (counts by type/confidence, unique devices,
+     first/last), vibrate + Notification on HIGH (toggle), hunt RSSI
+     graph over the last 60 s. **Future candidates:** raw scan
+     streaming with phone-side signature matching, SDR FFT waterfall
+     rendering, pcap analysis on the phone.
+   - **Security:** USB physical access = full control — files,
+     settings including passwords (`cfg get full`), reboot, raw CLI.
+     No login on the phone page because the cable is the trust
+     boundary; only plug into phones you trust. Passwords are
+     redacted by default in `cfg get`.
+
+   Feature map — phone page (USB) vs Bruce AP config page (radio):
+
+   | Capability | Phone page (USB) | AP config page (radio) |
+   |---|---|---|
+   | Detector live data/hunt | yes, while scanning full-time | no (starting detector stops it) |
+   | Menu navigation / launch tools | yes (mirror + inject) | partial remote |
+   | Files browse/edit/upload | yes | yes |
+   | Settings / WiFi / AP creds | yes | yes |
+   | System info / reboot | yes | partial |
+   | Raw CLI terminal | yes | yes |
+   | Works while radio scans | **yes — cable, not radio** | no, it *is* the radio |
+   | Needs WiFi association | no | yes (join BruceNet) |
+
 6. **WebUSB landing page (option 2, implemented).** The psram env builds
    with `ARDUINO_USB_MODE=0` (USB-OTG TinyUSB CDC-ACM — note the base
    env's `=1` is actually Hardware CDC/JTAG per arduino-esp32 boards.txt,
@@ -111,6 +165,51 @@ First build downloads the pioarduino platform + Arduino core + libs
 downloads fail cert verification until the proxy CA is appended to the
 venv's (and `~/.platformio/penv`'s) `certifi/cacert.pem`.
 
+## Phone JSON API (serial, one JSON object per line)
+
+Free-form args (paths, SSIDs, passwords, values, file data) are
+**base64-encoded** — SimpleCLI quoting is fragile and they may contain
+spaces. Chunks are ≤384 bytes (512 base64 chars) so lines stay well
+under the 1024-byte RX buffer. Errors: `{"ok":false,"cmd":"...","error":"..."}`.
+These prefixes are exempt from the legacy return-to-menu-after-command
+behavior, and `saveFile()` no longer dumps the whole config (with
+passwords) to Serial.
+
+```
+detector start|stop|status|list|clear|filter high|med|low|hunt <mac|off>|stream on|off
+sys info                       version/commit/device/chip/flash/heap+PSRAM
+                               free+total/largest DMA/uptime/battery (null =
+                               no gauge)/LittleFS+SD usage/wifi/detector/
+                               webui/ble/menu state
+sys reboot                     replies, then restarts
+menu get                       snapshot {seq,type,title,index,active,running,options[]}
+menu up|down|back|home         injected presses (held ~180 ms)
+menu goto <n> [seq]            move highlight only (seq = stale guard)
+menu select [n [seq]]          launch item n (or highlighted; Sel press if tool running)
+menu stream on|off             unsolicited {"ev":"menu",...} on seq change
+files list|stat <fs> <b64path> fs = littlefs|sd (sd reports not mounted here)
+files mkdir|delete <fs> <b64path>     delete is recursive; / is refused
+files rename <fs> <b64old> <b64new>
+files read <fs> <b64path> <offset> <len<=384>   -> {size,eof,data:b64}
+files write <fs> <b64path> <b64data<=384B>      single-shot
+files write_begin <fs> <b64path> <total<=4MiB> / write_chunk <b64<=384B> /
+      write_end / write_abort   (writes refused while a menu tool runs;
+                                 paths normalized, .. escapes rejected)
+cfg get [full]                 compact settings JSON, passwords "***"
+                               unless full (settings get = same)
+cfg set <key> <b64value>       bright dimmerSet tmz dst clock24hr
+                               soundEnabled soundVolume wifiAtStartup
+                               startupApp devMode mainMenuStyle themePath
+                               priColor secColor bgColor disabledMenus
+cfg wifi_list [full]           saved networks
+cfg wifi_add <b64ssid> <b64pwd> | wifi_remove <b64ssid>
+cfg ap <b64ssid> <b64pwd>      AP creds (SSID <=32, pwd 8-63)
+cfg webui <b64user> <b64pwd>   AP config page login
+cfg colors <pri565> <sec565> <bg565>
+settings get|set|wifi_list|wifi_add|wifi_remove|ap|webui|colors ...
+                               same JSON API via the legacy command name
+```
+
 ## Tests (host-side, all passing at last run)
 
 - `tests/host/run.sh` — 610 checks, ASan+UBSan. Compiles the real
@@ -118,10 +217,12 @@ venv's (and `~/.platformio/penv`'s) `certifi/cacert.pem`.
   nothing replicated. Covers signature tables (all 338 OUI rows
   reachable), dedupe/expiry/filter/eviction, deauth, evil-twin, BLE/WiFi
   callback matching, JSON/parseMac.
-- `tests/sim/run.sh` — 79 tests: python board simulator speaking the
-  exact JSON protocol (stdio/pty), page logic extracted unmodified into
-  Node with mock `navigator.usb` (connect flow, fragmented packets,
-  filter, hunt, byte-exact commands), and protocol conformance extracted
+- `tests/sim/run.sh` — 105 tests (60 python + 45 node): python board
+  simulator speaking the exact JSON protocol incl. sys/menu/files/cfg
+  (stdio/pty), page logic extracted unmodified into Node with mock
+  `navigator.usb` (connect flow, fragmented packets, filter, hunt,
+  tabs/navigator/files/system/terminal against the demo board, history
+  export, byte-exact commands), and protocol conformance extracted
   from the C++ source at test time.
 - QEMU: not pursued. Espressif QEMU isn't installed here and its S3 model
   doesn't usefully emulate WiFi/BLE/USB-OTG for this firmware; host tests
@@ -140,6 +241,10 @@ venv's (and `~/.platformio/penv`'s) `certifi/cacert.pem`.
 2. Chrome should offer to open https://gqster.github.io/SquachBruce/
    (landing page); or open it manually. Tap **Connect USB**, pick the
    board, **Start scan**. Detections stream in; tap a row to hunt it.
+   Or try every tab first with no board: open `?demo=1` / tap **Demo**.
+   Tabs: Detector / Navigator (tap WiFi, then Sniffer, watch arbitration,
+   Back) / Files (edit notes.txt, save) / System (load settings, save)
+   / Terminal (`sys info`, `menu get`).
 3. Or from any computer terminal: open the CDC port at 115200 and type
    `detector start`, then watch JSON events; `detector list` any time.
 
@@ -158,8 +263,13 @@ venv's (and `~/.platformio/penv`'s) `certifi/cacert.pem`.
   dev boards; that's why the default filter is MED+.
 - Power: scanning draw estimated ~1–1.5 W (roughly 5%/hr of phone battery
   plus screen) — **unverified estimate**, measure on the bench.
-- Detector owns WiFi+BLE while running; other Bruce radio features need
-  it stopped first (`detector stop` / ESC in menu).
+- Detector owns WiFi+BLE while running; selecting another menu item
+  stops it automatically (arbitration above), and `detector start` is
+  refused while a menu tool runs. Back/Home from the Navigator, or
+  `detector stop`, hands the radio back.
+- Navigator mirrors menus, not tool screens: a tool's own display,
+  keyboard text entry, and file picker are not on the phone yet —
+  it shows as running with Back/Home.
 
 ## Transport options considered
 

@@ -10,8 +10,8 @@ tests/sim/run.sh        # python3 stdlib + node built-in test runner
 
 | File | What |
 |---|---|
-| `simulator.py` | Board simulator (python3 stdlib only). Speaks the exact serial JSON protocol over stdio or a pty; scripted detect/lost/hunt events. |
-| `test_simulator.py` | Simulator behaviour: every command/reply, filter, stream, hunt, expiry, channel hop, stdio + pty transports. |
+| `simulator.py` | Board simulator (python3 stdlib only). Speaks the exact serial JSON protocol (detector + sys/menu/files/cfg phone API) over stdio or a pty; scripted detect/lost/hunt events, fake menu tree/files/settings. |
+| `test_simulator.py` | Simulator behaviour: every command/reply (incl. sys/menu/files/cfg, arbitration, traversal guards, redaction), filter, stream, hunt, expiry, channel hop, stdio + pty transports. |
 | `test_conformance.py` | Protocol conformance: field names/order/types, reply templates, subcommands and vocab are **extracted from the firmware C++ at test time** and asserted against simulator output, the page, and `docs/DETECTOR.md`. Firmware drift breaks these. |
 | `page.test.mjs` | Page logic vs mock `navigator.usb`. **Direct extraction**: the `<script>` block is pulled from `webui-usb/index.html` unmodified and run in a Node `vm` with a fake DOM + mock WebUSB device; only a test hook is appended (same scope) to expose internals. Not a replication — page changes are tested as-is. Fake-DOM limit: `innerHTML` is kept as a string with a `<td>` skeleton, so some render assertions check the generated HTML rather than a parsed tree. |
 | `run.sh` | Runs all of the above. |
@@ -39,6 +39,11 @@ drive it directly.
 Commands (one per line; page sends LF, firmware reads to `\n` and trims):
 
 ```
+sys info|reboot
+menu get|up|down|select [n [seq]]|back|home|goto <n> [seq]|stream on|off
+files list|stat|mkdir|delete|rename|read|write|write_begin|write_chunk|write_end|write_abort
+cfg get [full]|set <key> <b64>|wifi_list [full]|wifi_add|wifi_remove|ap|webui|colors
+settings get|set|...                        (same JSON API as cfg)
 detector start|stop|status|list|clear      (bare `detector` = status)
 detector filter high|med|low               (aliases medium, all; case-insens.)
 detector hunt AA:BB:CC:DD:EE:FF | hunt off (hunt auto-starts; bare hunt = off)
@@ -64,7 +69,10 @@ Replies/events are compact JSON lines, firmware-terminated CRLF
   detections only; `{"ev":"hunt","mac":"..","rssi":int}` ~4 Hz while the
   hunted MAC has been heard. Events are suppressed below the confidence
   filter and entirely when `stream off`; command replies never are.
-- Unknown commands (not `detector ...`) get a non-JSON `ERROR: ...` line
+- Phone API replies: `{"ok":true,"cmd":"sys.info"|"menu.*"|"files.*"|"cfg.*",...}`,
+  errors `{"ok":false,"cmd":...,"error":...}`; menu stream events
+  `{"ev":"menu",...}`. Free-form args base64; see docs/DETECTOR.md.
+- Unknown commands get a non-JSON `ERROR: ...` line
   from the SimpleCLI error callback (`src/core/serial_commands/cli.cpp:25`).
 
 Simulator assumptions where the repo doesn't pin behaviour down: blank

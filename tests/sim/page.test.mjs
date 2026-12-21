@@ -19,11 +19,13 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(path.join(here, "../../webui-usb/index.html"), "utf8");
 const scriptSrc = html.match(/<script>([\s\S]*)<\/script>/)[1];
 const HOOK = `
-;globalThis.__test = { handleLine, connect, send, render, detections,
+;globalThis.__test = { handleLine, connect, send, render, detections, history,
+  huntPoints, showTab, fsList, request, b64enc, b64dec,
   startDemo, stopDemo, demoTick,
   stopReading: () => { reading = false; },
   get device() { return device; }, get epIn() { return epIn; },
-  get epOut() { return epOut; }, get demoBoard() { return demoBoard; } };`;
+  get epOut() { return epOut; }, get demoBoard() { return demoBoard; },
+  get menuSnap() { return menuSnap; }, get fsCwd() { return fsCwd; } };`;
 
 class El {
   constructor(tag, id = "") {
@@ -32,6 +34,8 @@ class El {
     this.textContent = ""; this.className = ""; this.title = "";
     this.onclick = null; this.onchange = null;
     this.scrollTop = 0; this.scrollHeight = 999; this._html = ""; this._b = null;
+    this.checked = false; this.files = []; this.width = 800; this.height = 180;
+    this.href = ""; this.download = "";
   }
   get childNodes() { return this.children; }
   get firstChild() { return this.children[0] ?? null; }
@@ -48,6 +52,11 @@ class El {
     throw new Error("fake DOM: querySelector " + sel);
   }
   click() { if (!this.disabled && this.onclick) return this.onclick({ target: this }); }
+  getContext() {
+    return { fillStyle: "", strokeStyle: "", lineWidth: 1,
+      fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
+      fillText() {} };
+  }
 }
 
 const cdcInterfaces = (withCtrl = true) => [
@@ -100,6 +109,7 @@ function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = nul
   const els = {};
   for (const m of html.matchAll(/ id="(\w+)"/g)) els[m[1]] = new El("div", m[1]);
   els.filter.value = "med";           // <option selected> in the page
+  els.fsSelect.value = "littlefs";
   const document = { getElementById: id => els[id], createElement: tag => new El(tag) };
   const listeners = {};
   const pickerCalls = [];
@@ -111,13 +121,18 @@ function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = nul
     },
     addEventListener: (type, fn) => { listeners[type] = fn; },
   } } : {};
+  const downloads = [];
+  class Blob { constructor(parts) { this.parts = parts; } }
+  const URL = { createObjectURL: b => { downloads.push(b); return "blob:x"; },
+                revokeObjectURL: () => {} };
   const ctx = vm.createContext({ document, navigator, console, TextEncoder, TextDecoder,
-    URLSearchParams, location: { search }, queueMicrotask,
-    setInterval: () => 0, clearInterval: () => {} });
+    URLSearchParams, location: { search }, queueMicrotask, Blob, URL,
+    prompt: () => "renamed.txt", confirm: () => true,
+    setInterval: () => 0, clearInterval: () => {}, setTimeout, clearTimeout });
   vm.runInContext(scriptSrc + HOOK, ctx);
   const api = ctx.__test;
   t.after(async () => { api.stopReading(); device.push(Buffer.alloc(0)); await tick(); });
-  return { els, device, api, pickerCalls, listeners,
+  return { els, device, api, pickerCalls, listeners, downloads,
            feed: async chunk => { device.push(chunk); await tick(); },
            logText: () => els.log.children.map(c => c.textContent).join("\n") };
 }
@@ -149,7 +164,8 @@ test("connect: VID filter, CDC claim, line coding, DTR/RTS, status probe", async
   assert.deepEqual(JSON.parse(JSON.stringify(coding.setup)), { requestType: "class", recipient: "interface", request: 0x20, value: 0, index: 0 });
   assert.deepEqual([...coding.bytes], [0x00, 0xC2, 0x01, 0x00, 0, 0, 8]); // 115200 LE, 8N1
   assert.deepEqual(JSON.parse(JSON.stringify(lineState.setup)), { requestType: "class", recipient: "interface", request: 0x22, value: 0x03, index: 0 });
-  assert.deepEqual(p.device.sentText(), ["detector stream on\n", "detector status\n"]);
+  assert.deepEqual(p.device.sentText(), ["detector stream on\n", "detector status\n",
+    "menu stream on\n", "menu get\n", "sys info\n"]);
   assert.equal(p.device.sent[0].ep, 2);
   for (const id of ["start", "stop", "refresh", "clear", "filter", "huntmac", "hunt", "huntoff"])
     assert.equal(p.els[id].disabled, false, id);
@@ -177,7 +193,8 @@ test("connect: no CDC control interface still connects, no control transfers", a
   await p.els.connect.click(); await tick();
   assert.equal(p.els.conn.textContent, "connected");
   assert.equal(p.device.control.length, 0);
-  assert.deepEqual(p.device.sentText(), ["detector stream on\n", "detector status\n"]);
+  assert.deepEqual(p.device.sentText(), ["detector stream on\n", "detector status\n",
+    "menu stream on\n", "menu get\n", "sys info\n"]);
 });
 
 test("connect: no CDC data interface -> error, UI stays disabled", async t => {
@@ -542,4 +559,160 @@ test("demo: exit resets UI; demo unavailable while USB connected", async t => {
   assert.equal(q.els.demo.disabled, true);
   await q.els.demo.click(); await tick();
   assert.equal(q.api.demoBoard, null);
+});
+
+// ---------- Phase 2: tabs / navigator / files / system / terminal / offload ----------
+test("tabs switch panels; navigator/files/system request fresh data", async t => {
+  const p = await demoPage(t);
+  await p.els.tabNavigator.click(); await tick();
+  assert.equal(p.els.panelNavigator.className, "panel active");
+  assert.equal(p.els.panelDetector.className, "panel");
+  assert.equal(p.els.tabNavigator.className, "active");
+  assert.match(p.logText(), /> menu get/);
+  await p.els.tabFiles.click(); await tick();
+  assert.match(p.logText(), /> files list littlefs/);
+  await p.els.tabSystem.click(); await tick();
+  assert.match(p.logText(), /> sys info/);
+  await p.els.tabTerminal.click(); await tick();
+  assert.equal(p.els.panelTerminal.className, "panel active");
+});
+
+test("demo navigator: mirror renders, tap launches submenu then tool, back/home", async t => {
+  const p = await demoPage(t);
+  assert.equal(p.api.menuSnap.title, "Main Menu");
+  assert.equal(p.els.menuList.children.length, 5);
+  assert.match(p.els.menuList.children[0].textContent, /WiFi/);
+  await p.els.menuList.children[0].click(); await tick();   // WiFi submenu
+  assert.equal(p.api.menuSnap.title, "WiFi");
+  assert.equal(p.els.menuList.children.length, 5);
+  await p.els.navDown.click(); await tick();                // highlight Sniffer
+  assert.equal(p.api.menuSnap.index, 1);
+  await p.els.navSelect.click(); await tick();              // launch Sniffer
+  assert.equal(p.api.menuSnap.active, false);
+  assert.equal(p.api.menuSnap.running, "Sniffer");
+  assert.match(p.els.menuState.textContent, /running: Sniffer/);
+  assert.equal(p.api.demoBoard.running, false, "arbitration stopped detector");
+  // detector start refused while tool running
+  await p.els.start.click(); await tick();
+  assert.match(p.logText(), /tool running: Sniffer/);
+  await p.els.navBack.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "Main Menu");
+  assert.equal(p.api.menuSnap.active, true);
+});
+
+test("demo files: list/edit/save/upload-path/delete/rename/mkdir, sd unmounted", async t => {
+  const p = await demoPage(t);
+  await p.els.tabFiles.click(); await tick();
+  const names = p.els.fsRows.children.map(r => r.children[0].children[0].textContent);
+  assert.ok(names.some(n => n.includes("bruce.conf")), names.join());
+  assert.ok(names.some(n => n.includes("scripts")), names.join());
+  // open notes.txt in editor via its Edit button
+  const notesRow = p.els.fsRows.children.find(r =>
+    r.children[0].children[0].textContent.includes("notes.txt"));
+  const editBtn = notesRow.children[2].children.find(b => b.textContent === "Edit");
+  await editBtn.click(); await tick();
+  assert.match(p.els.editor.value, /demo notes/);
+  p.els.editor.value = "edited on phone\n";
+  await p.els.editorSave.click(); await tick();
+  assert.equal(p.els.editorStatus.textContent, "saved");
+  assert.equal(new TextDecoder().decode(p.api.demoBoard.files["/notes.txt"].data),
+    "edited on phone\n");
+  // mkdir + rename + delete through the UI
+  p.els.fsNewName.value = "loot";
+  await p.els.fsMkdir.click(); await tick();
+  assert.ok(p.api.demoBoard.files["/loot"]);
+  const lootRow = p.els.fsRows.children.find(r =>
+    r.children[0].children[0].textContent.includes("loot"));
+  await lootRow.children[2].children.find(b => b.textContent === "Rename").click();
+  await tick();
+  assert.ok(p.api.demoBoard.files["/renamed.txt"]);
+  const renRow = p.els.fsRows.children.find(r =>
+    r.children[0].children[0].textContent.includes("renamed.txt"));
+  await renRow.children[2].children.find(b => b.textContent === "Delete").click();
+  await tick();
+  assert.equal(p.api.demoBoard.files["/renamed.txt"], undefined);
+  // SD tab reports unmounted
+  p.els.fsSelect.value = "sd";
+  await p.els.fsSelect.onchange(); await tick();
+  assert.match(p.els.fsStatus.textContent, /sd not mounted/);
+});
+
+test("demo system: sys info renders, settings load/save, wifi add/remove, ap/webui", async t => {
+  const p = await demoPage(t);
+  await p.els.tabSystem.click(); await tick();
+  const sysText = p.els.sysInfo.children[0].children
+    .map(r => r.children.map(c => c.textContent).join(" ")).join("\n");
+  assert.match(sysText, /ESP32-S3/);
+  assert.match(sysText, /no gauge/);
+  assert.match(sysText, /not mounted/);
+  await p.els.cfgLoad.click(); await tick();
+  assert.equal(String(p.els.cfgBright.value), "100");
+  assert.equal(p.els.apSsid.value, "BruceNet");
+  assert.equal(p.els.apPwd.value, "", "redacted pwd not filled");
+  p.els.cfgBright.value = "42";
+  p.els.cfgPri.value = "#ff0000"; p.els.cfgSec.value = "#00ff00"; p.els.cfgBg.value = "#000000";
+  await p.els.cfgSave.click(); await tick();
+  assert.equal(p.api.demoBoard.cfg.bright, 42);
+  assert.equal(p.api.demoBoard.cfg.priColor, 0xF800);
+  // full load shows passwords
+  p.els.cfgFull.checked = true;
+  await p.els.cfgLoad.click(); await tick();
+  assert.equal(p.els.apPwd.value, "brucenet");
+  // wifi add/remove
+  p.els.wifiSsid.value = "Cafe"; p.els.wifiPwd.value = "hunter2hunter2";
+  await p.els.wifiAdd.click(); await tick();
+  assert.equal(p.api.demoBoard.cfg.wifi.Cafe, "hunter2hunter2");
+  // ap validation: short password rejected
+  p.els.apSsid.value = "X"; p.els.apPwd.value = "short";
+  await p.els.apSave.click(); await tick();
+  assert.match(p.els.cfgStatus.textContent, /AP password 8/);
+  p.els.apPwd.value = "longenough";
+  await p.els.apSave.click(); await tick();
+  assert.equal(p.api.demoBoard.cfg.apPwd, "longenough");
+});
+
+test("terminal: raw send + history arrows", async t => {
+  const p = await demoPage(t);
+  p.els.termInput.value = "sys info";
+  await p.els.termSend.click(); await tick();
+  assert.match(p.logText(), /> sys info/);
+  assert.equal(p.els.termInput.value, "");
+  p.els.termInput.onkeydown({ key: "ArrowUp", preventDefault() {} });
+  assert.equal(p.els.termInput.value, "sys info");
+  p.els.termInput.onkeydown({ key: "ArrowDown", preventDefault() {} });
+  assert.equal(p.els.termInput.value, "");
+  p.els.termInput.value = "menu get";
+  p.els.termInput.onkeydown({ key: "Enter", preventDefault() {} });
+  await tick();
+  assert.match(p.logText(), /> menu get/);
+});
+
+test("offload: history + stats + export JSON/CSV + hunt graph points", async t => {
+  const p = await demoPage(t);
+  p.api.demoTick(5000); await tick();
+  assert.ok(p.api.history.length >= 3);
+  assert.match(p.els.stats.textContent, /unique devices/);
+  assert.match(p.els.stats.textContent, /FLOCK/);
+  await p.els.exportJson.click(); await tick();
+  const json = JSON.parse(p.downloads[p.downloads.length - 1].parts[0]);
+  assert.equal(json.length, p.api.history.length);
+  assert.equal(json[0].type, "FLOCK");
+  await p.els.exportCsv.click(); await tick();
+  const csv = p.downloads[p.downloads.length - 1].parts[0];
+  assert.match(csv, /^ts,ev,mac,type,conf/);
+  assert.match(csv, /FLOCK/);
+  // hunt graph collects points
+  p.els.huntmac.value = "B8:27:EB:11:22:33";
+  p.els.hunt.click(); await tick();
+  p.api.demoTick(1000); await tick();
+  assert.ok(p.api.huntPoints.length >= 4);
+  await p.els.clearHistory.click(); await tick();
+  assert.equal(p.api.history.length, 0);
+});
+
+test("b64 helpers round-trip unicode and binary", async t => {
+  const p = loadPage(t);
+  assert.equal(p.api.b64dec(p.api.b64enc("/a b/é.txt")), "/a b/é.txt");
+  assert.equal(p.api.b64enc(""), "");
+  assert.equal(p.api.b64dec(""), "");
 });
