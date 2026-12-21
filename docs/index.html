@@ -4,44 +4,41 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b0f14">
-<title>Bruce Detector — USB</title>
+<title>Bruce — Phone Page (USB)</title>
 <link rel="manifest" href="manifest.webmanifest">
 <!--
-  Single-file WebUSB UI for the Bruce detector module. No external deps.
+  Single-file WebUSB phone page for the Bruce detector fork. The phone is
+  the only screen: Detector / Navigator (menu mirror) / Files / System
+  (incl. settings) / Terminal, all over the USB cable. The radio never
+  serves the phone, so scanning runs full-time while connected. (Bruce's
+  built-in AP config page is a different thing: WiFi AP + WebUI served
+  over the radio; starting the detector stops that, not this page.)
 
   Why WebUSB and not Web Serial: Chrome on Android supports WebUSB but its
   Web Serial only lists Bluetooth serial devices, so a USB CDC board never
   appears there. This page therefore speaks CDC-ACM itself over WebUSB bulk
-  endpoints.
+  endpoints. Must be HTTPS-hosted (secure context), e.g. GitHub Pages:
+  https://gqster.github.io/SquachBruce/  -- or tap Demo for a simulated
+  board (all tabs work with fake data, no hardware).
 
-  Hosting: WebUSB needs a secure context. Host this file over HTTPS
-  (e.g. GitHub Pages) — opening it from the board's HTTP AP page or file://
-  will not expose navigator.usb. Once loaded over HTTPS it can be cached /
-  added to the home screen; the board link itself is the USB cable, the
-  radio never serves the phone.
-
-  Device assumptions (UNTESTED on Grant's phone/board at time of writing):
-  - Native USB port of an ESP32-S3 running this Bruce fork, enumerating as
-    USB CDC-ACM (ARDUINO_USB_CDC_ON_BOOT in the devkit env).
-  - Espressif VID 0x303A. PID varies by USB mode, so the picker filters on
-    VID only; "Show all devices" is the fallback if yours differs.
-  - DTR/RTS: we assert DTR+RTS via SET_CONTROL_LINE_STATE after setting
-    line coding. On the S3's native USB this does not pulse EN/BOOT the
-    way a UART bridge (CP2102/CH340) board does; if a board resets on
-    connect, that is the first thing to check.
+  Security: USB physical access = full control (files, settings incl.
+  passwords with cfg get full, reboot, raw CLI). Only plug into phones
+  you trust.
 -->
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
   body { margin:0; font:15px/1.45 system-ui, sans-serif; background:#0b0f14; color:#e6edf3; }
-  header { padding:14px 16px; border-bottom:1px solid #1f2937; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  header { padding:12px 16px; border-bottom:1px solid #1f2937; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   h1 { font-size:18px; margin:0; flex:1; }
-  main { padding:14px 16px; max-width:900px; margin:0 auto; }
-  button, select, input { font:inherit; background:#16202b; color:#e6edf3; border:1px solid #2b3a4a; border-radius:8px; padding:8px 12px; }
+  h3 { margin:16px 0 6px; }
+  main { padding:10px 14px 30px; max-width:900px; margin:0 auto; }
+  button, select, input, textarea { font:inherit; background:#16202b; color:#e6edf3; border:1px solid #2b3a4a; border-radius:8px; padding:8px 12px; }
   button:active { background:#1e2c3d; }
-  button:disabled { opacity:.45; }
+  button:disabled, input:disabled, select:disabled, textarea:disabled { opacity:.45; }
   .row { display:flex; gap:8px; flex-wrap:wrap; margin:10px 0; align-items:center; }
   .status { color:#8b98a5; font-size:13px; }
+  .err { color:#ff9d8a; }
   table { width:100%; border-collapse:collapse; margin-top:8px; }
   th, td { text-align:left; padding:7px 6px; border-bottom:1px solid #1a2431; font-size:14px; vertical-align:top; }
   th { color:#8b98a5; font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
@@ -52,22 +49,43 @@
   .mac { font-family:ui-monospace, monospace; font-size:12px; color:#8b98a5; }
   #huntbar { height:18px; background:#16202b; border:1px solid #2b3a4a; border-radius:6px; overflow:hidden; flex:1; min-width:140px; }
   #huntfill { height:100%; width:0%; background:linear-gradient(90deg,#2563eb,#22c55e,#eab308,#ef4444); transition:width .2s; }
-  #log { background:#070b10; border:1px solid #1a2431; border-radius:8px; padding:10px; height:180px; overflow:auto; font:12px ui-monospace, monospace; white-space:pre-wrap; word-break:break-all; }
-  .err { color:#ff9d8a; }
+  #log { background:#070b10; border:1px solid #1a2431; border-radius:8px; padding:10px; height:300px; overflow:auto; font:12px ui-monospace, monospace; white-space:pre-wrap; word-break:break-all; }
   #demobanner { display:none; background:#5b431a; color:#ffd9a2; border-bottom:1px solid #8a6a2a;
     padding:8px 16px; font-weight:700; text-align:center; }
+  nav.tabs { display:flex; gap:4px; padding:8px 10px 0; max-width:900px; margin:0 auto; flex-wrap:wrap; }
+  nav.tabs button { border-bottom-left-radius:0; border-bottom-right-radius:0; }
+  nav.tabs button.active { background:#1e3a5f; border-color:#2563eb; }
+  .panel { display:none; }
+  .panel.active { display:block; }
+  .menuitem { display:block; width:100%; text-align:left; margin:4px 0; padding:12px; font-size:16px; }
+  .menuitem.cursor { border-color:#2563eb; background:#1e3a5f; }
+  .card { border:1px solid #1f2937; border-radius:10px; padding:10px 12px; margin:10px 0; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; }
+  label.field { display:flex; flex-direction:column; gap:4px; font-size:13px; color:#8b98a5; }
+  textarea { width:100%; min-height:160px; font-family:ui-monospace, monospace; font-size:13px; }
+  canvas#huntgraph { width:100%; height:90px; background:#070b10; border:1px solid #1a2431; border-radius:8px; }
+  .big { font-size:17px; font-weight:700; }
 </style>
 </head>
 <body>
 <header>
-  <h1>🦈 Bruce Detector</h1>
+  <h1>🦈 Bruce</h1>
   <span class="status" id="conn">not connected</span>
   <button id="connect">Connect USB</button>
   <button id="connectAll" title="Picker without VID filter">Show all devices</button>
   <button id="demo" title="Simulated board, no hardware needed">Demo (simulated board)</button>
 </header>
-<div id="demobanner">⚠ DEMO MODE — simulated board, detections are fake</div>
+<div id="demobanner">⚠ DEMO MODE — simulated board, all data is fake</div>
+<nav class="tabs">
+  <button id="tabDetector" class="active">Detector</button>
+  <button id="tabNavigator">Navigator</button>
+  <button id="tabFiles">Files</button>
+  <button id="tabSystem">System</button>
+  <button id="tabTerminal">Terminal</button>
+</nav>
 <main>
+<!-- ================= Detector ================= -->
+<section class="panel active" id="panelDetector">
   <div class="row">
     <button id="start" disabled>▶ Start scan</button>
     <button id="stop" disabled>■ Stop</button>
@@ -82,7 +100,6 @@
     </label>
     <span class="status" id="devstatus"></span>
   </div>
-
   <div class="row">
     <input id="huntmac" placeholder="Hunt MAC AA:BB:CC:DD:EE:FF" size="24" disabled>
     <button id="hunt" disabled>Hunt</button>
@@ -90,18 +107,155 @@
     <div id="huntbar"><div id="huntfill"></div></div>
     <span class="status" id="huntval">—</span>
   </div>
-
+  <canvas id="huntgraph" width="800" height="180"></canvas>
   <table>
     <thead><tr><th>Type</th><th>Conf</th><th>RSSI</th><th>Name / Vendor</th><th>MAC</th><th>Seen</th></tr></thead>
     <tbody id="rows"><tr><td colspan="6" class="status">No detections yet. Connect, then Start scan.</td></tr></tbody>
   </table>
-
-  <h3>Raw log</h3>
-  <div id="log"></div>
+  <div class="card">
+    <div class="big">Phone offload</div>
+    <div class="row">
+      <label><input type="checkbox" id="gpsToggle"> GPS-tag detections</label>
+      <span class="status" id="gpsStatus">off</span>
+      <label><input type="checkbox" id="alertToggle"> Vibrate/notify on HIGH</label>
+    </div>
+    <div class="status" id="stats">No history yet this session.</div>
+    <div class="row">
+      <button id="exportJson">Export history JSON</button>
+      <button id="exportCsv">Export history CSV</button>
+      <button id="clearHistory">Clear history</button>
+    </div>
+  </div>
   <p class="status">Chrome on Android + USB-C cable to the board's <b>native USB</b> port.
   The radio only scans; all data here arrived over the cable.</p>
-</main>
+</section>
 
+<!-- ================= Navigator ================= -->
+<section class="panel" id="panelNavigator">
+  <div class="row">
+    <span class="big" id="menuTitle">Menu</span>
+    <span class="status" id="menuState">not connected</span>
+    <button id="menuRefresh" disabled>↻ Refresh</button>
+  </div>
+  <div id="menuList"></div>
+  <div class="row">
+    <button id="navUp" disabled>▲ Up</button>
+    <button id="navDown" disabled>▼ Down</button>
+    <button id="navSelect" disabled>⏎ Select</button>
+    <button id="navBack" disabled>← Back</button>
+    <button id="navHome" disabled>⌂ Home</button>
+  </div>
+  <p class="status">Live mirror of the board menu (tap an item to launch it).
+  Selecting anything except Detector/Back/Main Menu stops the detector first —
+  the radio has one owner at a time. Tools with their own screens, keyboard or
+  file picker show as “running” here; use Back/Home to leave them. Dedicated
+  phone panels exist for the detector; other tools are headless-limited.</p>
+</section>
+
+<!-- ================= Files ================= -->
+<section class="panel" id="panelFiles">
+  <div class="row">
+    <label>FS
+      <select id="fsSelect" disabled>
+        <option value="littlefs" selected>LittleFS</option>
+        <option value="sd">SD</option>
+      </select>
+    </label>
+    <span class="big" id="fsPath">/</span>
+    <button id="fsUp" disabled>↑ Up</button>
+    <button id="fsRefresh" disabled>↻ Refresh</button>
+    <span class="status" id="fsStatus"></span>
+  </div>
+  <table>
+    <thead><tr><th>Name</th><th>Size</th><th>Actions</th></tr></thead>
+    <tbody id="fsRows"><tr><td colspan="3" class="status">Connect to browse files.</td></tr></tbody>
+  </table>
+  <div class="row">
+    <input id="fsNewName" placeholder="new folder / file name" disabled>
+    <button id="fsMkdir" disabled>New folder</button>
+    <label class="status">Upload <input type="file" id="fsUpload" disabled></label>
+  </div>
+  <h3>Editor</h3>
+  <div class="status" id="editorPath">No file open. Tap “Edit” on a text file.</div>
+  <textarea id="editor" disabled></textarea>
+  <div class="row">
+    <button id="editorSave" disabled>Save to board</button>
+    <span class="status" id="editorStatus"></span>
+  </div>
+  <p class="status">Writes are refused while a menu tool is running. SD shows
+  “not mounted” on boards without a card slot wired (this devkit).</p>
+</section>
+
+<!-- ================= System ================= -->
+<section class="panel" id="panelSystem">
+  <div class="row">
+    <button id="sysRefresh" disabled>↻ System info</button>
+    <button id="sysReboot" disabled>Reboot board</button>
+    <span class="status" id="sysStatus"></span>
+  </div>
+  <div id="sysInfo" class="status">No data yet.</div>
+
+  <h3>Settings</h3>
+  <div class="row">
+    <button id="cfgLoad" disabled>Load settings</button>
+    <label><input type="checkbox" id="cfgFull"> Show passwords (cfg get full)</label>
+    <button id="cfgSave" disabled>Save settings</button>
+    <span class="status" id="cfgStatus"></span>
+  </div>
+  <div class="grid">
+    <label class="field">Brightness 0–100<input id="cfgBright" type="number" min="0" max="100" disabled></label>
+    <label class="field">Dimmer (s, 0=never)<input id="cfgDimmer" type="number" min="0" max="60" disabled></label>
+    <label class="field">Timezone offset<input id="cfgTmz" type="number" step="0.5" min="-12" max="14" disabled></label>
+    <label class="field">DST<select id="cfgDst" disabled><option value="false">off</option><option value="true">on</option></select></label>
+    <label class="field">Clock<select id="cfgClock24" disabled><option value="true">24h</option><option value="false">12h</option></select></label>
+    <label class="field">Sound<select id="cfgSound" disabled><option value="true">on</option><option value="false">off</option></select></label>
+    <label class="field">Sound volume 0–100<input id="cfgSoundVol" type="number" min="0" max="100" disabled></label>
+    <label class="field">WiFi at startup<select id="cfgWifiStart" disabled><option value="false">off</option><option value="true">on</option></select></label>
+    <label class="field">Startup app (empty = main menu)<input id="cfgStartup" disabled></label>
+    <label class="field">Dev mode<select id="cfgDev" disabled><option value="false">off</option><option value="true">on</option></select></label>
+    <label class="field">Main menu style<select id="cfgMenuStyle" disabled><option value="0">carousel</option><option value="1">grid</option></select></label>
+    <label class="field">Theme path<input id="cfgTheme" disabled></label>
+    <label class="field">Primary color<input id="cfgPri" type="color" disabled></label>
+    <label class="field">Secondary color<input id="cfgSec" type="color" disabled></label>
+    <label class="field">Background color<input id="cfgBg" type="color" disabled></label>
+  </div>
+
+  <h3>Saved WiFi networks</h3>
+  <div id="wifiList" class="status">Load settings to see saved networks.</div>
+  <div class="row">
+    <input id="wifiSsid" placeholder="SSID" disabled>
+    <input id="wifiPwd" placeholder="password" disabled>
+    <button id="wifiAdd" disabled>Add / update</button>
+  </div>
+  <h3>Board AP (Bruce AP config page)</h3>
+  <div class="row">
+    <input id="apSsid" placeholder="AP SSID" disabled>
+    <input id="apPwd" placeholder="AP password (8–63)" disabled>
+    <button id="apSave" disabled>Save AP creds</button>
+  </div>
+  <h3>AP config page login</h3>
+  <div class="row">
+    <input id="webuiUser" placeholder="user" disabled>
+    <input id="webuiPwd" placeholder="password" disabled>
+    <button id="webuiSave" disabled>Save login</button>
+  </div>
+  <p class="status">These credentials are for Bruce's AP config page (served over
+  the radio when you start WebUI) — not for this phone page, which needs no
+  login because the USB cable is the trust boundary.</p>
+</section>
+
+<!-- ================= Terminal ================= -->
+<section class="panel" id="panelTerminal">
+  <div class="row">
+    <input id="termInput" placeholder="raw CLI command, e.g. help / sys info / detector status" style="flex:1" disabled>
+    <button id="termSend" disabled>Send</button>
+    <button id="termClear">Clear log</button>
+  </div>
+  <div id="log"></div>
+  <p class="status">Every line to/from the board. ↑/↓ for history. JSON API:
+  <span class="mac">sys, menu, files, cfg/settings, detector</span> — see docs/DETECTOR.md.</p>
+</section>
+</main>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -111,17 +265,69 @@ function log(line, cls) {
   if (cls) div.className = cls;
   div.textContent = line;
   logEl.appendChild(div);
-  while (logEl.childNodes.length > 300) logEl.removeChild(logEl.firstChild);
+  while (logEl.childNodes.length > 400) logEl.removeChild(logEl.firstChild);
   logEl.scrollTop = logEl.scrollHeight;
 }
 
-let device = null, epIn = null, epOut = null, reading = false, lastHuntMs = 0;
-setInterval(() => { if (lastHuntMs && Date.now() - lastHuntMs > 3000) { $("huntfill").style.width = "0%"; $("huntval").textContent = "— (no signal)"; lastHuntMs = 0; } }, 1000);
-const detections = new Map(); // mac+type -> detection
+// ---- base64 (pure JS; free-form args travel encoded, see DETECTOR.md) ----
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function b64encodeBytes(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i], b = bytes[i + 1], c = bytes[i + 2];
+    out += B64[a >> 2] + B64[((a & 3) << 4) | ((b || 0) >> 4)] +
+      (b === undefined ? "=" : B64[((b & 15) << 2) | ((c || 0) >> 6)]) +
+      (c === undefined ? "=" : B64[c & 63]);
+  }
+  return out;
+}
+function b64decodeBytes(s) {
+  const clean = String(s || "").replace(/=+$/, "");
+  const out = [];
+  let acc = 0, bits = 0;
+  for (const ch of clean) {
+    const v = B64.indexOf(ch);
+    if (v < 0) throw new Error("bad base64");
+    acc = (acc << 6) | v; bits += 6;
+    if (bits >= 8) { bits -= 8; out.push((acc >> bits) & 255); }
+  }
+  return new Uint8Array(out);
+}
+const b64enc = str => b64encodeBytes(new TextEncoder().encode(String(str)));
+const b64dec = s => new TextDecoder().decode(b64decodeBytes(s));
 
+// ---- tabs ----
+const TABS = ["Detector", "Navigator", "Files", "System", "Terminal"];
+function showTab(name) {
+  for (const t of TABS) {
+    $("tab" + t).className = t === name ? "active" : "";
+    $("panel" + t).className = "panel" + (t === name ? " active" : "");
+  }
+  if (name === "Navigator" && connectedNow()) send("menu get");
+  if (name === "Files" && connectedNow()) fsList();
+  if (name === "System" && connectedNow()) { send("sys info"); }
+}
+for (const t of TABS) $("tab" + t).onclick = () => showTab(t);
+
+let device = null, epIn = null, epOut = null, reading = false, lastHuntMs = 0;
+const detections = new Map(); // mac+type -> detection
+const history = [];           // phone-side detection history (offload)
+const huntPoints = [];        // {t, rssi} for the hunt graph
+let gpsPos = null, gpsWatch = null;
+const pending = new Map();    // cmd -> [resolve] for request/reply flows
+function connectedNow() { return !!(device || demoBoard); }
+setInterval(() => { if (lastHuntMs && Date.now() - lastHuntMs > 3000) { $("huntfill").style.width = "0%"; $("huntval").textContent = "— (no signal)"; lastHuntMs = 0; } }, 1000);
+
+const CONNECTED_IDS = ["start","stop","refresh","clear","filter","huntmac","hunt","huntoff",
+  "menuRefresh","navUp","navDown","navSelect","navBack","navHome",
+  "fsSelect","fsUp","fsRefresh","fsNewName","fsMkdir","fsUpload",
+  "sysRefresh","sysReboot","cfgLoad","cfgSave","cfgBright","cfgDimmer","cfgTmz","cfgDst",
+  "cfgClock24","cfgSound","cfgSoundVol","cfgWifiStart","cfgStartup","cfgDev","cfgMenuStyle",
+  "cfgTheme","cfgPri","cfgSec","cfgBg","wifiSsid","wifiPwd","wifiAdd",
+  "apSsid","apPwd","apSave","webuiUser","webuiPwd","webuiSave","termInput","termSend"];
 function setUi(connected) {
-  for (const id of ["start","stop","refresh","clear","filter","huntmac","hunt","huntoff"])
-    $(id).disabled = !connected;
+  for (const id of CONNECTED_IDS) $(id).disabled = !connected;
+  if (!connected) { $("editor").disabled = true; $("editorSave").disabled = true; }
   $("connect").disabled = connected;
   $("connectAll").disabled = connected;
   $("demo").disabled = connected && !demoBoard;
@@ -135,7 +341,28 @@ async function send(line) {
   log("> " + line);
   await device.transferOut(epOut, new TextEncoder().encode(line + "\n"));
 }
+// Send and wait for the reply object with matching cmd (files/cfg flows).
+function request(line, cmd, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const arr = pending.get(cmd) || [];
+      pending.set(cmd, arr.filter(x => x !== entry));
+      reject(new Error("timeout waiting for " + cmd));
+    }, timeoutMs || 8000);
+    const entry = j => { clearTimeout(timer); resolve(j); };
+    if (!pending.has(cmd)) pending.set(cmd, []);
+    pending.get(cmd).push(entry);
+    send(line).catch(e => { clearTimeout(timer); reject(e); });
+  });
+}
+function resolvePending(j) {
+  if (!j.cmd) return false;
+  const arr = pending.get(j.cmd);
+  if (arr && arr.length) { arr.shift()(j); return true; }
+  return false;
+}
 
+// ---- detector rendering + phone offload ----
 function render() {
   const rows = [...detections.values()].sort((a,b) => (b._t||0) - (a._t||0));
   const tb = $("rows");
@@ -160,7 +387,430 @@ function render() {
     tb.appendChild(tr);
   }
 }
+function recordHistory(ev, d) {
+  const rec = { ts: new Date().toISOString(), ev, mac: d.mac, type: d.type,
+    conf: d.conf, rssi: d.rssi, peak: d.peak, ch: d.ch, ble: !!d.ble,
+    name: d.name || "", vendor: d.vendor || "", seen: d.seen || 1 };
+  if ($("gpsToggle").checked && gpsPos) { rec.lat = gpsPos.lat; rec.lon = gpsPos.lon; rec.acc = gpsPos.acc; }
+  history.push(rec);
+  if (history.length > 5000) history.shift();
+  renderStats();
+  if (ev === "detect" && d.conf === "high" && $("alertToggle").checked) {
+    if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
+    if (typeof Notification !== "undefined" && Notification.permission === "granted")
+      new Notification("HIGH: " + d.type, { body: (d.name || d.vendor || d.mac) + " " + d.rssi + " dBm" });
+  }
+}
+function renderStats() {
+  if (!history.length) { $("stats").textContent = "No history yet this session."; return; }
+  const byType = {}, byConf = {}, first = {}, last = {};
+  for (const r of history) {
+    if (r.ev !== "detect") continue;
+    byType[r.type] = (byType[r.type] || 0) + 1;
+    byConf[r.conf] = (byConf[r.conf] || 0) + 1;
+    const k = r.mac + "|" + r.type;
+    if (!first[k]) first[k] = r.ts;
+    last[k] = r.ts;
+  }
+  const uniq = Object.keys(first).length;
+  $("stats").textContent =
+    history.length + " events · " + uniq + " unique devices · by type: " +
+    Object.entries(byType).map(([k,v]) => k + "×" + v).join(", ") +
+    " · by conf: " + Object.entries(byConf).map(([k,v]) => k + "×" + v).join(", ") +
+    " · first " + history[0].ts + " · last " + history[history.length-1].ts;
+}
+function download(name, text, type) {
+  const blob = new Blob([text], { type });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+$("exportJson").onclick = () => download("bruce-history.json", JSON.stringify(history, null, 2), "application/json");
+$("exportCsv").onclick = () => {
+  const cols = ["ts","ev","mac","type","conf","rssi","peak","ch","ble","name","vendor","seen","lat","lon","acc"];
+  const esc = v => '"' + String(v === undefined ? "" : v).replace(/"/g, '""') + '"';
+  download("bruce-history.csv",
+    cols.join(",") + "\n" + history.map(r => cols.map(c => esc(r[c])).join(",")).join("\n"),
+    "text/csv");
+};
+$("clearHistory").onclick = () => { history.length = 0; renderStats(); };
+$("gpsToggle").onchange = e => {
+  if (e.target.checked) {
+    if (!navigator.geolocation) { $("gpsStatus").textContent = "geolocation unavailable"; e.target.checked = false; return; }
+    $("gpsStatus").textContent = "locating…";
+    gpsWatch = navigator.geolocation.watchPosition(
+      p => { gpsPos = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy };
+             $("gpsStatus").textContent = gpsPos.lat.toFixed(5) + "," + gpsPos.lon.toFixed(5); },
+      err => { $("gpsStatus").textContent = "GPS error: " + err.message; },
+      { enableHighAccuracy: true });
+  } else {
+    if (gpsWatch !== null && navigator.geolocation) navigator.geolocation.clearWatch(gpsWatch);
+    gpsWatch = null; gpsPos = null; $("gpsStatus").textContent = "off";
+  }
+};
+$("alertToggle").onchange = e => {
+  if (e.target.checked && typeof Notification !== "undefined" && Notification.permission === "default")
+    Notification.requestPermission();
+};
+function drawHuntGraph() {
+  const cv = $("huntgraph");
+  if (!cv.getContext) return;
+  const ctx = cv.getContext("2d");
+  if (!ctx) return;
+  const W = cv.width, H = cv.height;
+  ctx.fillStyle = "#070b10"; ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = "#1f2937";
+  for (const dbm of [-90, -70, -50]) {
+    const y = H - (dbm + 100) / 70 * H;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    ctx.fillStyle = "#8b98a5"; ctx.fillText(dbm + "", 4, y - 3);
+  }
+  if (huntPoints.length < 2) return;
+  const now = Date.now(), span = 60000;
+  ctx.strokeStyle = "#22c55e"; ctx.lineWidth = 2; ctx.beginPath();
+  let started = false;
+  for (const p of huntPoints) {
+    const x = W - (now - p.t) / span * W;
+    const y = H - Math.max(0, Math.min(100, (p.rssi + 100) / 70 * 100)) / 100 * H;
+    if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+  }
+  ctx.stroke(); ctx.lineWidth = 1;
+}
 
+// ---- Navigator ----
+let menuSnap = null;
+function renderMenu(j) {
+  menuSnap = j;
+  $("menuTitle").textContent = j.title || "Menu";
+  $("menuState").textContent = j.active
+    ? "seq " + j.seq + " · highlighted #" + j.index
+    : j.running ? "running: " + j.running + " (Back/Home to leave)" : "no menu active";
+  const list = $("menuList");
+  list.innerHTML = "";
+  if (!j.active) {
+    const div = document.createElement("div");
+    div.className = "status";
+    div.textContent = j.running
+      ? "“" + j.running + "” is running headless. Its own screen/keyboard/file-picker " +
+        "isn't mirrored; Back/Home below still work."
+      : "No menu yet — board may still be booting. Tap Refresh.";
+    list.appendChild(div);
+    return;
+  }
+  for (const o of j.options || []) {
+    const btn = document.createElement("button");
+    btn.className = "menuitem" + (o.n === j.index ? " cursor" : "");
+    btn.textContent = (o.n === j.index ? "▶ " : "") + o.label + (o.selected ? " ✓" : "");
+    btn.disabled = !o.enabled || !connectedNow();
+    btn.onclick = () => send("menu select " + o.n + " " + j.seq);
+    list.appendChild(btn);
+  }
+}
+$("menuRefresh").onclick = () => send("menu get");
+$("navUp").onclick = () => send("menu up");
+$("navDown").onclick = () => send("menu down");
+$("navSelect").onclick = () => send("menu select");
+$("navBack").onclick = () => send("menu back");
+$("navHome").onclick = () => send("menu home");
+
+// ---- Files ----
+let fsCwd = "/";
+let editorFile = null; // {fs, path}
+const fsName = () => $("fsSelect").value;
+function fsJoin(dir, name) { return (dir === "/" ? "" : dir) + "/" + name; }
+async function fsList() {
+  if (!connectedNow()) return;
+  $("fsPath").textContent = fsCwd;
+  try {
+    const j = await request("files list " + fsName() + " " + b64enc(fsCwd), "files.list");
+    if (!j.ok) { $("fsStatus").textContent = j.error; renderFsRows([]); return; }
+    $("fsStatus").textContent = j.entries.length + " entries" + (j.truncated ? " (truncated)" : "");
+    renderFsRows(j.entries);
+  } catch (e) { $("fsStatus").textContent = e.message; }
+}
+function renderFsRows(entries) {
+  const tb = $("fsRows");
+  tb.innerHTML = "";
+  if (!entries.length) {
+    tb.innerHTML = '<tr><td colspan="3" class="status">Empty.</td></tr>';
+    return;
+  }
+  const sorted = [...entries].sort((a,b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
+  for (const e of sorted) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = "<td></td><td></td><td></td>";
+    const nameBtn = document.createElement("button");
+    nameBtn.textContent = (e.dir ? "📁 " : "📄 ") + e.name;
+    nameBtn.onclick = () => {
+      if (e.dir) { fsCwd = fsJoin(fsCwd, e.name); fsList(); }
+      else fsEdit(fsJoin(fsCwd, e.name));
+    };
+    tr.children[0].appendChild(nameBtn);
+    tr.children[1].textContent = e.dir ? "—" : e.size + " B";
+    const acts = tr.children[2];
+    const mk = (label, fn) => { const b = document.createElement("button"); b.textContent = label; b.onclick = fn; acts.appendChild(b); };
+    if (!e.dir) {
+      mk("Edit", () => fsEdit(fsJoin(fsCwd, e.name)));
+      mk("Download", () => fsDownload(fsJoin(fsCwd, e.name)));
+    }
+    mk("Rename", async () => {
+      const nn = prompt("New name for " + e.name, e.name);
+      if (!nn) return;
+      const j = await request("files rename " + fsName() + " " + b64enc(fsJoin(fsCwd, e.name)) +
+        " " + b64enc(fsJoin(fsCwd, nn)), "files.rename");
+      $("fsStatus").textContent = j.ok ? "renamed" : j.error;
+      fsList();
+    });
+    mk("Delete", async () => {
+      if (!confirm("Delete " + e.name + (e.dir ? " and everything in it" : "") + "?")) return;
+      const j = await request("files delete " + fsName() + " " + b64enc(fsJoin(fsCwd, e.name)), "files.delete");
+      $("fsStatus").textContent = j.ok ? "deleted" : j.error;
+      fsList();
+    });
+    tb.appendChild(tr);
+  }
+}
+async function fsReadAll(path, cap) {
+  const chunks = [];
+  let offset = 0, size = 0;
+  for (;;) {
+    const j = await request("files read " + fsName() + " " + b64enc(path) + " " + offset + " 384", "files.read");
+    if (!j.ok) throw new Error(j.error);
+    size = j.size;
+    if (size > cap) throw new Error("file is " + size + " B, cap here is " + cap + " B");
+    const data = b64decodeBytes(j.data || "");
+    chunks.push(data);
+    offset += data.length;
+    if (j.eof || data.length === 0) break;
+  }
+  const out = new Uint8Array(offset);
+  let pos = 0;
+  for (const c of chunks) { out.set(c, pos); pos += c.length; }
+  return out;
+}
+async function fsDownload(path) {
+  try {
+    $("fsStatus").textContent = "downloading " + path + "…";
+    const data = await fsReadAll(path, 4 * 1024 * 1024);
+    download(path.split("/").pop() || "file", data, "application/octet-stream");
+    $("fsStatus").textContent = "downloaded " + data.length + " B";
+  } catch (e) { $("fsStatus").textContent = e.message; }
+}
+async function fsEdit(path) {
+  try {
+    const data = await fsReadAll(path, 256 * 1024);
+    editorFile = { fs: fsName(), path };
+    $("editorPath").textContent = fsName() + ":" + path + " (" + data.length + " B)";
+    $("editor").value = new TextDecoder().decode(data);
+    $("editor").disabled = false;
+    $("editorSave").disabled = false;
+    $("editorStatus").textContent = "";
+  } catch (e) { $("editorStatus").textContent = e.message; }
+}
+async function fsWriteAll(fs, path, bytes) {
+  let j = await request("files write_begin " + fs + " " + b64enc(path) + " " + bytes.length, "files.write_begin");
+  if (!j.ok) throw new Error(j.error);
+  try {
+    for (let off = 0; off < bytes.length; off += 384) {
+      j = await request("files write_chunk " + b64encodeBytes(bytes.subarray(off, off + 384)), "files.write_chunk");
+      if (!j.ok) throw new Error(j.error);
+    }
+    j = await request("files write_end", "files.write_end");
+    if (!j.ok) throw new Error(j.error);
+  } catch (e) {
+    await request("files write_abort", "files.write_abort").catch(() => {});
+    throw e;
+  }
+}
+$("editorSave").onclick = async () => {
+  if (!editorFile) return;
+  try {
+    $("editorStatus").textContent = "saving…";
+    await fsWriteAll(editorFile.fs, editorFile.path, new TextEncoder().encode($("editor").value));
+    $("editorStatus").textContent = "saved";
+    fsList();
+  } catch (e) { $("editorStatus").textContent = e.message; }
+};
+$("fsRefresh").onclick = fsList;
+$("fsSelect").onchange = () => { fsCwd = "/"; fsList(); };
+$("fsUp").onclick = () => {
+  if (fsCwd !== "/") fsCwd = fsCwd.slice(0, fsCwd.lastIndexOf("/")) || "/";
+  fsList();
+};
+$("fsMkdir").onclick = async () => {
+  const name = $("fsNewName").value.trim();
+  if (!name) return;
+  const j = await request("files mkdir " + fsName() + " " + b64enc(fsJoin(fsCwd, name)), "files.mkdir");
+  $("fsStatus").textContent = j.ok ? "created" : j.error;
+  $("fsNewName").value = "";
+  fsList();
+};
+$("fsUpload").onchange = async e => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  try {
+    $("fsStatus").textContent = "uploading " + f.name + "…";
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    await fsWriteAll(fsName(), fsJoin(fsCwd, f.name), bytes);
+    $("fsStatus").textContent = "uploaded " + bytes.length + " B";
+    fsList();
+  } catch (err) { $("fsStatus").textContent = err.message; }
+};
+
+// ---- System + settings ----
+function fmtBytes(n) {
+  if (n === undefined || n === null) return "—";
+  const u = ["B","KB","MB","GB"]; let i = 0;
+  while (n >= 1024 && i < 3) { n /= 1024; i++; }
+  return n.toFixed(i ? 1 : 0) + " " + u[i];
+}
+function renderSys(j) {
+  const rows = [
+    ["Version", j.version + " (" + j.commit + ")"], ["Device", j.device],
+    ["Chip", j.chip + " rev " + j.chipRev + ", " + j.cores + " cores @ " + j.cpuMHz + " MHz"],
+    ["Flash", fmtBytes(j.flash)],
+    ["Heap", fmtBytes(j.heapFree) + " free / " + fmtBytes(j.heapTotal)],
+    ["PSRAM", fmtBytes(j.psramFree) + " free / " + fmtBytes(j.psramTotal)],
+    ["Largest DMA block", fmtBytes(j.dmaLargest)],
+    ["Uptime", Math.floor(j.uptimeMs / 1000) + " s"],
+    ["Battery", j.battery === null ? "no gauge on this board" : j.battery + "%"],
+    ["LittleFS", fmtBytes(j.littlefs.used) + " / " + fmtBytes(j.littlefs.total)],
+    ["SD", j.sd.mounted ? fmtBytes(j.sd.used) + " / " + fmtBytes(j.sd.total) : "not mounted"],
+    ["WiFi", j.wifi.mode + (j.wifi.ssid ? " · " + j.wifi.ssid : "") +
+      (j.wifi.ip ? " · " + j.wifi.ip : "") + (j.wifi.rssi ? " · " + j.wifi.rssi + " dBm" : "")],
+    ["MAC", j.wifi.mac],
+    ["Detector", j.detector.running ? "scanning (" + j.detector.mode + ", ch " + j.detector.channel + ")" : "stopped"],
+    ["AP config page (WebUI)", j.webui ? "running" : "off"],
+    ["BLE", j.ble ? "connected/active" : "off"],
+    ["Menu", j.menuActive ? "active" : j.running ? "tool running: " + j.running : "—"],
+  ];
+  const div = $("sysInfo");
+  div.innerHTML = "";
+  const table = document.createElement("table");
+  for (const [k, v] of rows) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = "<td></td><td></td>";
+    tr.children[0].textContent = k;
+    tr.children[1].textContent = v;
+    table.appendChild(tr);
+  }
+  div.appendChild(table);
+  $("sysStatus").textContent = "";
+}
+$("sysRefresh").onclick = () => send("sys info");
+$("sysReboot").onclick = () => { if (confirm("Reboot the board?")) send("sys reboot"); };
+
+const rgb565ToHex = v => {
+  const r = ((v >> 11) & 31) * 255 / 31, g = ((v >> 5) & 63) * 255 / 63, b = (v & 31) * 255 / 31;
+  return "#" + [r, g, b].map(x => Math.round(x).toString(16).padStart(2, "0")).join("");
+};
+const hexToRgb565 = hex => {
+  const n = parseInt(hex.slice(1), 16);
+  return (((n >> 16) & 255) >> 3 << 11) | (((n >> 8) & 255) >> 2 << 5) | ((n & 255) >> 3);
+};
+let cfgLoaded = null;
+function renderCfg(j) {
+  cfgLoaded = j;
+  $("cfgBright").value = j.bright; $("cfgDimmer").value = j.dimmerSet;
+  $("cfgTmz").value = j.tmz; $("cfgDst").value = String(j.dst);
+  $("cfgClock24").value = String(j.clock24hr); $("cfgSound").value = String(j.soundEnabled === 1 || j.soundEnabled === true);
+  $("cfgSoundVol").value = j.soundVolume;
+  $("cfgWifiStart").value = String(j.wifiAtStartup === 1 || j.wifiAtStartup === true);
+  $("cfgStartup").value = j.startupApp;
+  $("cfgDev").value = String(j.devMode === 1 || j.devMode === true);
+  $("cfgMenuStyle").value = String(j.mainMenuStyle);
+  $("cfgTheme").value = j.themePath;
+  $("cfgPri").value = rgb565ToHex(j.priColor);
+  $("cfgSec").value = rgb565ToHex(j.secColor);
+  $("cfgBg").value = rgb565ToHex(j.bgColor);
+  $("apSsid").value = j.wifiAp.ssid;
+  $("apPwd").value = j.wifiAp.pwd === "***" ? "" : j.wifiAp.pwd;
+  $("webuiUser").value = j.webUI.user;
+  $("webuiPwd").value = j.webUI.pwd === "***" ? "" : j.webUI.pwd;
+  const wl = $("wifiList");
+  wl.innerHTML = "";
+  if (!j.wifi.length) wl.textContent = "No saved networks.";
+  for (const w of j.wifi) {
+    const row = document.createElement("div");
+    row.className = "row";
+    const span = document.createElement("span");
+    span.textContent = w.ssid + "  ·  " + (w.pwd || "(open)");
+    const btn = document.createElement("button");
+    btn.textContent = "Remove";
+    btn.onclick = async () => {
+      const r = await request("cfg wifi_remove " + b64enc(w.ssid), "cfg.wifi_remove");
+      $("cfgStatus").textContent = r.ok ? "removed " + w.ssid : r.error;
+      $("cfgLoad").click();
+    };
+    row.appendChild(span); row.appendChild(btn);
+    wl.appendChild(row);
+  }
+  $("cfgStatus").textContent = "loaded" + (j.full ? " (passwords shown)" : " (passwords redacted)");
+}
+$("cfgLoad").onclick = () => send("cfg get" + ($("cfgFull").checked ? " full" : ""));
+$("cfgSave").onclick = async () => {
+  const sets = [
+    ["bright", $("cfgBright").value], ["dimmerSet", $("cfgDimmer").value],
+    ["tmz", $("cfgTmz").value], ["dst", $("cfgDst").value],
+    ["clock24hr", $("cfgClock24").value], ["soundEnabled", $("cfgSound").value],
+    ["soundVolume", $("cfgSoundVol").value], ["wifiAtStartup", $("cfgWifiStart").value],
+    ["startupApp", $("cfgStartup").value], ["devMode", $("cfgDev").value],
+    ["mainMenuStyle", $("cfgMenuStyle").value], ["themePath", $("cfgTheme").value],
+  ];
+  try {
+    for (const [k, v] of sets) {
+      const r = await request("cfg set " + k + " " + b64enc(v), "cfg.set");
+      if (!r.ok) throw new Error(k + ": " + r.error);
+    }
+    const r = await request("cfg colors " + hexToRgb565($("cfgPri").value) + " " +
+      hexToRgb565($("cfgSec").value) + " " + hexToRgb565($("cfgBg").value), "cfg.colors");
+    if (!r.ok) throw new Error(r.error);
+    $("cfgStatus").textContent = "saved";
+    $("cfgLoad").click();
+  } catch (e) { $("cfgStatus").textContent = e.message; }
+};
+$("wifiAdd").onclick = async () => {
+  const r = await request("cfg wifi_add " + b64enc($("wifiSsid").value) + " " + b64enc($("wifiPwd").value), "cfg.wifi_add");
+  $("cfgStatus").textContent = r.ok ? "saved network" : r.error;
+  if (r.ok) $("cfgLoad").click();
+};
+$("apSave").onclick = async () => {
+  const r = await request("cfg ap " + b64enc($("apSsid").value) + " " + b64enc($("apPwd").value), "cfg.ap");
+  $("cfgStatus").textContent = r.ok ? "AP creds saved" : r.error;
+};
+$("webuiSave").onclick = async () => {
+  const r = await request("cfg webui " + b64enc($("webuiUser").value) + " " + b64enc($("webuiPwd").value), "cfg.webui");
+  $("cfgStatus").textContent = r.ok ? "login saved" : r.error;
+};
+
+// ---- Terminal ----
+const termHistory = [];
+let termHistIdx = -1;
+function termSubmit() {
+  const v = $("termInput").value.trim();
+  if (!v) return;
+  termHistory.push(v);
+  termHistIdx = termHistory.length;
+  $("termInput").value = "";
+  send(v);
+}
+$("termSend").onclick = termSubmit;
+$("termInput").onkeydown = e => {
+  if (e.key === "Enter") termSubmit();
+  else if (e.key === "ArrowUp") {
+    if (termHistIdx > 0) $("termInput").value = termHistory[--termHistIdx];
+    e.preventDefault();
+  } else if (e.key === "ArrowDown") {
+    if (termHistIdx < termHistory.length - 1) $("termInput").value = termHistory[++termHistIdx];
+    else { termHistIdx = termHistory.length; $("termInput").value = ""; }
+    e.preventDefault();
+  }
+};
+$("termClear").onclick = () => { logEl.innerHTML = ""; };
+
+// ---- incoming line routing ----
 function handleLine(line) {
   log(line);
   let j;
@@ -169,19 +819,37 @@ function handleLine(line) {
     const key = j.mac + "|" + j.type;
     if (j.ev === "detect") { j._t = Date.now(); detections.set(key, j); }
     else detections.delete(key);
-    render();
-  } else if (Array.isArray(j.detections)) {
-    detections.clear();
-    for (const d of j.detections) { d._t = Date.now() - (d.ageMs||0); detections.set(d.mac+"|"+d.type, d); }
+    recordHistory(j.ev, j);
     render();
   } else if (j.ev === "hunt") {
-    // -100 dBm = 0%, -30 dBm = 100%
     const pct = Math.max(0, Math.min(100, (j.rssi + 100) / 70 * 100));
     $("huntfill").style.width = pct + "%";
     $("huntval").textContent = j.mac + "  " + j.rssi + " dBm";
     lastHuntMs = Date.now();
+    huntPoints.push({ t: Date.now(), rssi: j.rssi });
+    while (huntPoints.length && Date.now() - huntPoints[0].t > 60000) huntPoints.shift();
+    drawHuntGraph();
+  } else if (j.ev === "menu") {
+    renderMenu(j);
+  } else if (Array.isArray(j.detections)) {
+    detections.clear();
+    for (const d of j.detections) { d._t = Date.now() - (d.ageMs||0); detections.set(d.mac+"|"+d.type, d); }
+    render();
+  } else if (j.cmd === "sys.info") {
+    resolvePending(j);
+    if (j.ok) renderSys(j); else $("sysStatus").textContent = j.error;
+  } else if (j.cmd === "cfg.get") {
+    resolvePending(j);
+    if (j.ok) renderCfg(j); else $("cfgStatus").textContent = j.error;
+  } else if (typeof j.seq === "number" && Array.isArray(j.options)) {
+    renderMenu(j); // menu get reply
+  } else if (j.cmd && /^(files|cfg|menu|sys)\./.test(j.cmd)) {
+    resolvePending(j);
+    if (!j.ok) log("error: " + j.error, "err");
+    if (j.cmd.startsWith("menu.") && j.ok) send("menu get");
   } else if ("ok" in j) {
-    // ok replies carry no state; refresh status so UI never goes stale.
+    // detector ok replies carry no state; refresh status so UI never goes stale.
+    if (!j.ok && j.error) log("error: " + j.error, "err");
     send("detector status");
   } else if ("running" in j) {
     if (["high","med","low"].includes(j.filter)) $("filter").value = j.filter;
@@ -193,14 +861,12 @@ function handleLine(line) {
 }
 
 // ---------- Demo mode: in-page simulated board ----------
-// Speaks the exact firmware JSON-lines protocol (same shapes/field order as
-// detector.cpp + detector_commands.cpp, mirrored by tests/sim/simulator.py)
-// and feeds every line through handleLine(), so the parser/render path is
-// identical to USB data. Lets the page be tested on a phone with no board:
+// Speaks the exact firmware JSON-lines protocol (detector + sys/menu/
+// files/cfg shapes mirrored by tests/sim/simulator.py) and feeds every
+// line through handleLine(), so all tabs are testable with no hardware:
 // tap Demo, or open the page with ?demo=1.
 let demoBoard = null, demoTimer = null;
 const DEMO_CONF = { low: 0, med: 1, high: 2 };
-// at/life/gap in ms from scan start; rssi wanders around base.
 const DEMO_SCENARIO = [
   { at:0,     life:90000, gap:30000, mac:"B8:27:EB:11:22:33", type:"FLOCK",     conf:"high", rssi:-58, ch:6,  ble:false, name:"Flock-1234",   vendor:"Flock Safety" },
   { at:800,   life:60000, gap:25000, mac:"7C:2F:80:44:55:66", type:"AIRTAG",    conf:"med",  rssi:-71, ch:0,  ble:true,  name:"",             vendor:"Apple" },
@@ -214,6 +880,14 @@ const DEMO_SCENARIO = [
   { at:11000, life:55000, gap:28000, mac:"9C:8E:CD:12:34:56", type:"RING",      conf:"med",  rssi:-74, ch:0,  ble:true,  name:"",             vendor:"Ring" },
   { at:13000, life:45000, gap:35000, mac:"60:60:1F:0A:0B:0C", type:"DRONE",     conf:"med",  rssi:-76, ch:0,  ble:true,  name:"",             vendor:"DJI" },
 ];
+const DEMO_MENUS = {
+  "Main Menu": { type: 0, items: ["WiFi", "Bluetooth", "RF", "Files", "Config"] },
+  "WiFi": { type: 1, items: ["Detector", "Sniffer", "Evil Portal", "Config", "Main Menu"] },
+  "Bluetooth": { type: 1, items: ["BLE Scan", "BLE Spam", "Main Menu"] },
+  "RF": { type: 1, items: ["SubGHz RX", "SubGHz TX", "Main Menu"] },
+  "Files": { type: 1, items: ["LittleFS", "SD Card", "Main Menu"] },
+  "Config": { type: 1, items: ["Display & UI", "WiFi Config", "Power Menu", "Back"] },
+};
 function demoObj(sim) {
   return { mac:sim.mac, type:sim.type, conf:sim.conf, rssi:Math.round(sim.rssi),
     peak:Math.round(sim.peak), ch:sim.ch, ble:sim.ble, name:sim.name, vendor:sim.vendor,
@@ -232,48 +906,346 @@ function demoStatus() {
   if (b.huntMac) s.huntMac = b.huntMac;
   return s;
 }
+function demoMenuObj(ev) {
+  const b = demoBoard, m = DEMO_MENUS[b.menuTitle];
+  const o = {};
+  if (ev) o.ev = "menu";
+  o.seq = b.menuSeq; o.type = m.type; o.title = b.menuTitle;
+  o.index = b.menuActive ? b.menuIndex : -1;
+  o.active = b.menuActive; o.running = b.menuRunning;
+  o.options = m.items.map((label, n) => ({ n, label, enabled: true, selected: false }));
+  return o;
+}
+function demoMenuChanged() {
+  demoBoard.menuSeq++;
+  if (demoBoard.menuStream) demoEmit(demoMenuObj(true));
+}
+function demoSelect(n) {
+  const b = demoBoard, label = DEMO_MENUS[b.menuTitle].items[n];
+  if (label === "Main Menu" || label === "Back") {
+    b.menuTitle = "Main Menu"; b.menuIndex = 0; b.menuActive = true; b.menuRunning = "";
+  } else if (DEMO_MENUS[label]) {
+    if (b.running && label !== "Detector") b.running = false; // arbitration
+    b.menuTitle = label; b.menuIndex = 0; b.menuActive = true; b.menuRunning = "";
+  } else {
+    if (b.running && label !== "Detector") b.running = false; // arbitration
+    b.menuActive = false; b.menuRunning = label;
+    if (label === "Detector") b.running = true;
+  }
+  demoMenuChanged();
+}
+function demoNormalize(p) {
+  const parts = [];
+  for (const part of String(p).split("/")) {
+    if (part === "..") { if (!parts.length) return null; parts.pop(); }
+    else if (part && part !== ".") parts.push(part);
+  }
+  return "/" + parts.join("/");
+}
+function demoCfgObj(full) {
+  const c = demoBoard.cfg, red = p => full ? p : (p ? "***" : "");
+  return { ok:true, cmd:"cfg.get", full:!!full, bright:c.bright, dimmerSet:c.dimmerSet,
+    tmz:c.tmz, dst:c.dst, clock24hr:c.clock24hr, soundEnabled:c.soundEnabled,
+    soundVolume:c.soundVolume, wifiAtStartup:c.wifiAtStartup, startupApp:c.startupApp,
+    devMode:c.devMode, mainMenuStyle:c.mainMenuStyle, priColor:c.priColor,
+    secColor:c.secColor, bgColor:c.bgColor, themePath:c.themePath,
+    wifiAp:{ ssid:c.apSsid, pwd:red(c.apPwd) }, webUI:{ user:c.webuiUser, pwd:red(c.webuiPwd) },
+    wifi:Object.entries(c.wifi).map(([ssid, pwd]) => ({ ssid, pwd:red(pwd) })),
+    disabledMenus:c.disabledMenus };
+}
 function demoCommand(line) {
   const b = demoBoard, t = line.trim().split(/\s+/);
   const reply = obj => queueMicrotask(() => { if (demoBoard === b) demoEmit(obj); });
-  if (t[0] !== "detector") return;
-  const sub = (t[1] || "status").toLowerCase(), arg = t[2] || "";
-  if (sub === "start") {
-    b.running = true;
-    reply({ ok:true, cmd:"start" }); reply(demoStatus());
-  } else if (sub === "stop") {
-    b.running = false; reply({ ok:true, cmd:"stop" });
-  } else if (sub === "status") reply(demoStatus());
-  else if (sub === "list") {
-    const snap = [...b.store.values()].filter(demoVisible)
-      .sort((a, c) => c.lastSeen - a.lastSeen).map(demoObj);
-    reply({ detections: snap });
-  } else if (sub === "clear") {
-    b.store.clear();
-    for (const s of b.script) if (s.present) { s.present = false; s.nextAt = b.elapsed + 600; }
-    reply({ ok:true, cmd:"clear" });
-  } else if (sub === "filter") {
-    const a = arg.toLowerCase();
-    if (a === "high") b.filter = "high";
-    else if (a === "med" || a === "medium") b.filter = "med";
-    else if (a === "low" || a === "all") b.filter = "low";
-    else { reply({ ok:false, error:"filter high|med|low" }); return; }
-    reply(demoStatus());
-  } else if (sub === "hunt") {
-    if (arg === "off" || arg === "") {
-      b.huntMac = null; reply({ ok:true, cmd:"hunt", hunting:false }); return;
+  const err = (cmd, error) => reply({ ok:false, cmd, error });
+  const head = (t[0] || "").toLowerCase(), sub = (t[1] || "").toLowerCase();
+
+  if (head === "detector") {
+    const arg = t[2] || "";
+    const toolBlock = () => {
+      if (!b.menuActive && b.menuRunning && b.menuRunning !== "Detector") {
+        reply({ ok:false, error:"tool running: " + b.menuRunning + " (back/home first)" });
+        return true;
+      }
+      return false;
+    };
+    if (sub === "start") {
+      if (toolBlock()) return;
+      b.running = true;
+      reply({ ok:true, cmd:"start" }); reply(demoStatus());
+    } else if (sub === "stop") { b.running = false; reply({ ok:true, cmd:"stop" }); }
+    else if (sub === "status" || sub === "") reply(demoStatus());
+    else if (sub === "list") {
+      const snap = [...b.store.values()].filter(demoVisible)
+        .sort((a, c) => c.lastSeen - a.lastSeen).map(demoObj);
+      reply({ detections: snap });
+    } else if (sub === "clear") {
+      b.store.clear();
+      for (const s of b.script) if (s.present) { s.present = false; s.nextAt = b.elapsed + 600; }
+      reply({ ok:true, cmd:"clear" });
+    } else if (sub === "filter") {
+      const a = arg.toLowerCase();
+      if (a === "high") b.filter = "high";
+      else if (a === "med" || a === "medium") b.filter = "med";
+      else if (a === "low" || a === "all") b.filter = "low";
+      else { reply({ ok:false, error:"filter high|med|low" }); return; }
+      reply(demoStatus());
+    } else if (sub === "hunt") {
+      if (arg === "off" || arg === "") {
+        b.huntMac = null; reply({ ok:true, cmd:"hunt", hunting:false }); return;
+      }
+      if (!/^([0-9a-fA-F]{1,2}:){5}[0-9a-fA-F]{1,2}$/.test(arg)) {
+        reply({ ok:false, error:"hunt AA:BB:CC:DD:EE:FF|off" }); return;
+      }
+      if (!b.running && toolBlock()) return;
+      b.huntMac = arg.toUpperCase();
+      if (!b.running) b.running = true;
+      reply(demoStatus());
+    } else if (sub === "stream") {
+      const a = arg.toLowerCase();
+      if (a !== "on" && a !== "off") { reply({ ok:false, error:"stream on|off" }); return; }
+      b.stream = a === "on";
+      reply({ ok:true, cmd:"stream", stream:b.stream });
+    } else reply({ ok:false, error:"detector start|stop|status|list|clear|filter <high|med|low>|hunt <mac|off>|stream <on|off>" });
+    return;
+  }
+
+  if (head === "sys") {
+    if (sub === "reboot") {
+      reply({ ok:true, cmd:"sys.reboot" });
+      b.running = false; b.menuTitle = "Main Menu"; b.menuIndex = 0;
+      b.menuActive = true; b.menuRunning = ""; b.bootMs = b.elapsed;
+      demoMenuChanged();
+      return;
     }
-    if (!/^([0-9a-fA-F]{1,2}:){5}[0-9a-fA-F]{1,2}$/.test(arg)) {
-      reply({ ok:false, error:"hunt AA:BB:CC:DD:EE:FF|off" }); return;
+    if (sub !== "info" && sub !== "") return err("sys", "sys info|reboot");
+    const used = Object.values(b.files).reduce((a, f) => a + (f.data ? f.data.length : 0), 0);
+    reply({ ok:true, cmd:"sys.info", version:"dev", commit:"Homebrew",
+      device:"ESP32-S3 DevkitC (demo)", chip:"ESP32-S3", chipRev:2, cores:2, cpuMHz:240,
+      flash:16777216, heapTotal:327680, heapFree:180000, psramTotal:8388608, psramFree:7000000,
+      dmaLargest:90000, uptimeMs:b.elapsed - b.bootMs + 5000, battery:null,
+      littlefs:{ mounted:true, total:10485760, used:used + 200000 },
+      sd:{ mounted:false, total:0, used:0 },
+      wifi:{ mode:b.running ? "off" : "off", ssid:"", ip:"", rssi:0, mac:"AA:BB:CC:DD:EE:FF" },
+      detector:demoStatus(), webui:false, ble:false,
+      menuActive:b.menuActive, running:b.menuRunning });
+    return;
+  }
+
+  if (head === "menu") {
+    if (sub === "get" || sub === "") return reply(demoMenuObj(false));
+    if (sub === "stream") {
+      const a = (t[2] || "").toLowerCase();
+      if (a !== "on" && a !== "off") return err("menu.stream", "menu stream on|off");
+      b.menuStream = a === "on";
+      return reply({ ok:true, cmd:"menu.stream", stream:b.menuStream });
     }
-    b.huntMac = arg.toUpperCase();
-    if (!b.running) b.running = true;   // hunt auto-starts, like firmware
-    reply(demoStatus());
-  } else if (sub === "stream") {
-    const a = arg.toLowerCase();
-    if (a !== "on" && a !== "off") { reply({ ok:false, error:"stream on|off" }); return; }
-    b.stream = a === "on";
-    reply({ ok:true, cmd:"stream", stream:b.stream });
-  } else reply({ ok:false, error:"detector start|stop|status|list|clear|filter <high|med|low>|hunt <mac|off>|stream <on|off>" });
+    if (sub === "up" || sub === "down") {
+      if (b.menuActive) {
+        const n = DEMO_MENUS[b.menuTitle].items.length;
+        b.menuIndex = (b.menuIndex + (sub === "up" ? n - 1 : 1)) % n;
+        demoMenuChanged();
+      }
+      return reply({ ok:true, cmd:"menu." + sub });
+    }
+    if (sub === "back" || sub === "home") {
+      if (b.menuRunning === "Detector") b.running = false;
+      b.menuTitle = "Main Menu"; b.menuIndex = 0; b.menuActive = true; b.menuRunning = "";
+      demoMenuChanged();
+      return reply({ ok:true, cmd:"menu." + sub });
+    }
+    if (sub === "goto" || sub === "select") {
+      if (t[2] === undefined) {
+        if (sub === "goto") return err("menu.goto", "menu goto <n> [seq]");
+        if (b.menuActive) demoSelect(b.menuIndex);
+        return reply({ ok:true, cmd:"menu.select" });
+      }
+      const n = parseInt(t[2], 10);
+      if (!b.menuActive) return err("menu." + sub, "no active menu (tool running: " + b.menuRunning + ")");
+      if (t[3] !== undefined && parseInt(t[3], 10) !== b.menuSeq)
+        return err("menu." + sub, "stale seq, menu changed");
+      const items = DEMO_MENUS[b.menuTitle].items;
+      if (!(n >= 0 && n < items.length)) return err("menu." + sub, "index out of range or disabled");
+      if (sub === "goto") { b.menuIndex = n; demoMenuChanged(); return reply({ ok:true, cmd:"menu.goto", n }); }
+      const label = items[n];
+      demoSelect(n);
+      return reply({ ok:true, cmd:"menu.select", n, label });
+    }
+    return err("menu", "menu get|up|down|select [n [seq]]|back|home|goto <n> [seq]|stream on|off");
+  }
+
+  if (head === "files") {
+    const cmd = "files." + sub;
+    if (sub === "write_chunk") {
+      if (!b.writeSession) return err(cmd, "no write session");
+      let data; try { data = b64decodeBytes(t[2] || ""); } catch { return err(cmd, "bad base64 or chunk >384B"); }
+      if (data.length > 384) return err(cmd, "bad base64 or chunk >384B");
+      if (b.writeSession.written + data.length > b.writeSession.total)
+        return err(cmd, "chunk exceeds declared total");
+      b.writeSession.chunks.push(data);
+      b.writeSession.written += data.length;
+      return reply({ ok:true, cmd, written:b.writeSession.written });
+    }
+    if (sub === "write_end" || sub === "write_abort") {
+      if (!b.writeSession) return err(cmd, "no write session");
+      const s = b.writeSession; b.writeSession = null;
+      if (sub === "write_abort") { delete b.files[s.path]; return reply({ ok:true, cmd, path:s.path }); }
+      if (s.written !== s.total) return err(cmd, "incomplete: " + s.written + " bytes, file kept");
+      const data = new Uint8Array(s.total);
+      let pos = 0; for (const c of s.chunks) { data.set(c, pos); pos += c.length; }
+      b.files[s.path] = { data };
+      return reply({ ok:true, cmd, path:s.path, size:s.written });
+    }
+    const fs = (t[2] || "").toLowerCase();
+    if (fs === "sd") return err(cmd, "sd not mounted");
+    if (fs !== "littlefs") return err(cmd, "fs must be littlefs|sd");
+    let path;
+    try { path = demoNormalize(b64dec(t[3] || "")); } catch { return err(cmd, "bad base64 path"); }
+    if (!path) return err(cmd, "path escapes root or invalid");
+    const mutating = ["mkdir","delete","rename","write","write_begin"].includes(sub);
+    if (mutating && !b.menuActive && b.menuRunning)
+      return err(cmd, "tool running (" + b.menuRunning + "), writes refused");
+    if (path === "/" && !["list","stat"].includes(sub)) return err(cmd, "refusing operation on /");
+    const isDir = p => p === "/" || (b.files[p] && b.files[p].dir) ||
+      Object.keys(b.files).some(k => k.startsWith(p + "/"));
+    if (sub === "list") {
+      if (!isDir(path)) return err(cmd, "not a directory: " + path);
+      const prefix = path === "/" ? "/" : path + "/";
+      const seen = new Map();
+      for (const [p, f] of Object.entries(b.files)) {
+        if (!p.startsWith(prefix) || p === path) continue;
+        const rest = p.slice(prefix.length);
+        const name = rest.split("/")[0];
+        if (!seen.has(name))
+          seen.set(name, { name, dir: rest.includes("/") || !!f.dir, size: f.data ? f.data.length : 0 });
+      }
+      return reply({ ok:true, cmd, fs, path, entries:[...seen.values()], truncated:false });
+    }
+    if (sub === "stat") {
+      if (path !== "/" && !b.files[path] && !isDir(path)) return err(cmd, "not found: " + path);
+      const f = b.files[path];
+      return reply({ ok:true, cmd, fs, path, dir:isDir(path), size:f && f.data ? f.data.length : 0 });
+    }
+    if (sub === "mkdir") {
+      if (b.files[path]) return err(cmd, "already exists: " + path);
+      b.files[path] = { dir:true };
+      return reply({ ok:true, cmd, path });
+    }
+    if (sub === "delete") {
+      if (!b.files[path] && !isDir(path)) return err(cmd, "not found: " + path);
+      for (const p of Object.keys(b.files)) if (p === path || p.startsWith(path + "/")) delete b.files[p];
+      return reply({ ok:true, cmd, path });
+    }
+    if (sub === "rename") {
+      let np; try { np = demoNormalize(b64dec(t[4] || "")); } catch { return err(cmd, "bad base64 path"); }
+      if (!np || np === "/") return err(cmd, "path escapes root or invalid");
+      if (!b.files[path]) return err(cmd, "not found: " + path);
+      if (b.files[np]) return err(cmd, "target exists: " + np);
+      for (const p of Object.keys(b.files)) {
+        if (p === path || p.startsWith(path + "/")) {
+          b.files[np + p.slice(path.length)] = b.files[p];
+          delete b.files[p];
+        }
+      }
+      return reply({ ok:true, cmd, path:np });
+    }
+    if (sub === "read") {
+      const f = b.files[path];
+      if (!f || !f.data) return err(cmd, "not a file: " + path);
+      const offset = parseInt(t[4] || "0", 10), len = parseInt(t[5] || "384", 10);
+      if (!(offset >= 0) || !(len > 0 && len <= 384)) return err(cmd, "offset>=0, 1<=len<=384");
+      const data = f.data.subarray(offset, offset + len);
+      return reply({ ok:true, cmd, path, offset, size:f.data.length,
+        eof: offset + data.length >= f.data.length, data:b64encodeBytes(data) });
+    }
+    if (sub === "write") {
+      let data; try { data = b64decodeBytes(t[4] || ""); } catch { return err(cmd, "bad base64 or data >384B"); }
+      if (data.length > 384) return err(cmd, "bad base64 or data >384B");
+      b.files[path] = { data };
+      return reply({ ok:true, cmd, path, size:data.length });
+    }
+    if (sub === "write_begin") {
+      if (b.writeSession) return err(cmd, "write session already open");
+      const total = parseInt(t[4] || "-1", 10);
+      if (!(total >= 0 && total <= 4194304)) return err(cmd, "total 0..4194304");
+      b.writeSession = { path, total, written:0, chunks:[] };
+      return reply({ ok:true, cmd, path, total });
+    }
+    return err("files", "files list|stat|mkdir|delete|rename|read|write|write_begin|write_chunk|write_end|write_abort");
+  }
+
+  if (head === "cfg" || (head === "settings" && ["get","set","wifi_list","wifi_add","wifi_remove","ap","webui","colors"].includes(sub))) {
+    const c = b.cfg, cmd = "cfg." + sub;
+    if (sub === "get" || sub === "") return reply(demoCfgObj((t[2] || "").toLowerCase() === "full"));
+    if (sub === "set") {
+      let v; try { v = b64dec(t[3] || ""); } catch { return err("cfg.set", "bad base64 value"); }
+      const key = t[2] || "";
+      const numKeys = { bright:[0,100], dimmerSet:[0,60], soundVolume:[0,100], mainMenuStyle:[0,1] };
+      const boolKeys = ["dst","clock24hr","soundEnabled","wifiAtStartup","devMode"];
+      if (numKeys[key]) {
+        const n = parseInt(v, 10);
+        if (!(n >= numKeys[key][0] && n <= numKeys[key][1])) return err("cfg.set", "unknown key or bad value: " + key);
+        c[key] = n;
+      } else if (boolKeys.includes(key)) {
+        if (!["true","false","1","0","on","off"].includes(v.toLowerCase()))
+          return err("cfg.set", "unknown key or bad value: " + key);
+        const bv = ["true","1","on"].includes(v.toLowerCase());
+        c[key] = ["soundEnabled","wifiAtStartup","devMode"].includes(key) ? (bv ? 1 : 0) : bv;
+      } else if (key === "tmz") {
+        const f = parseFloat(v);
+        if (!(f >= -12 && f <= 14)) return err("cfg.set", "tmz -12..14");
+        c.tmz = f;
+      } else if (key === "startupApp") {
+        if (v && !["WebUI","Clock","Sniffer","Wardriving"].includes(v))
+          return err("cfg.set", "unknown startupApp (empty = main menu)");
+        c.startupApp = v;
+      } else if (key === "themePath") c.themePath = v;
+      else if (["priColor","secColor","bgColor"].includes(key)) {
+        const n = parseInt(v, 10);
+        if (!(n >= 0 && n <= 65535)) return err("cfg.set", key + " 0..65535 (RGB565)");
+        c[key] = n;
+      } else if (key === "disabledMenus") c.disabledMenus = v ? v.split(",").map(s => s.trim()).filter(Boolean) : [];
+      else return err("cfg.set", "unknown key or bad value: " + key);
+      return reply({ ok:true, cmd:"cfg.set", key });
+    }
+    if (sub === "wifi_list") {
+      const full = (t[2] || "").toLowerCase() === "full";
+      return reply({ ok:true, cmd, wifi:Object.entries(c.wifi)
+        .map(([ssid, pwd]) => ({ ssid, pwd: full ? pwd : (pwd ? "***" : "") })) });
+    }
+    if (["wifi_add","wifi_remove","ap","webui"].includes(sub)) {
+      let x, y = "";
+      try { x = b64dec(t[2] || ""); if (sub !== "wifi_remove") y = b64dec(t[3] || ""); }
+      catch { return err(cmd, "bad base64 arg1"); }
+      if (sub === "wifi_add") {
+        if (!x || x.length > 32) return err(cmd, "SSID 1..32 chars");
+        if (y.length > 63) return err(cmd, "password <=63 chars");
+        c.wifi[x] = y;
+      } else if (sub === "wifi_remove") {
+        if (!(x in c.wifi)) return err(cmd, "unknown SSID");
+        delete c.wifi[x];
+      } else if (sub === "ap") {
+        if (!x || x.length > 32) return err(cmd, "SSID 1..32 chars");
+        if (y.length < 8 || y.length > 63) return err(cmd, "AP password 8..63 chars");
+        c.apSsid = x; c.apPwd = y;
+      } else {
+        if (!x || x.length > 32) return err(cmd, "user 1..32 chars");
+        if (!y || y.length > 63) return err(cmd, "password 1..63 chars");
+        c.webuiUser = x; c.webuiPwd = y;
+      }
+      return reply({ ok:true, cmd });
+    }
+    if (sub === "colors") {
+      const [pri, sec, bg] = [t[2], t[3], t[4]].map(v => parseInt(v, 10));
+      if (![pri, sec, bg].every(n => n >= 0 && n <= 65535))
+        return err(cmd, "cfg colors <pri565> <sec565> <bg565>");
+      c.priColor = pri; c.secColor = sec; c.bgColor = bg;
+      return reply({ ok:true, cmd });
+    }
+    return err("cfg", "cfg get [full]|set <key> <b64>|wifi_list [full]|wifi_add|wifi_remove|ap|webui|colors");
+  }
+
+  // Unknown command: SimpleCLI error line (non-JSON), like firmware.
+  queueMicrotask(() => { if (demoBoard === b) log('ERROR: unknown command "' + t[0] + '"'); });
 }
 function demoTick(ms) {
   const b = demoBoard;
@@ -295,7 +1267,7 @@ function demoTick(ms) {
         if (sim) demoEvent("lost", sim);
       } else if (s.present) {
         const sim = b.store.get(key);
-        if (sim) {  // RSSI wander (deterministic), silent refresh like firmware
+        if (sim) {
           sim.rssi = s.rssi + 6 * Math.sin(b.elapsed / 3000 + s.phase)
                  + 2 * Math.sin(b.elapsed / 700 + s.phase * 3);
           sim.peak = Math.max(sim.peak, sim.rssi);
@@ -304,7 +1276,7 @@ function demoTick(ms) {
         }
       }
     }
-    if (b.huntMac && b.stream) {  // ~4 Hz hunt RSSI while target present
+    if (b.huntMac && b.stream) {
       const sim = [...b.store.values()].find(x => x.mac === b.huntMac);
       if (sim) demoEmit({ ev:"hunt", mac:b.huntMac, rssi:Math.round(sim.rssi) });
     }
@@ -312,8 +1284,19 @@ function demoTick(ms) {
 }
 async function startDemo() {
   if (demoBoard || device) return;
-  demoBoard = { running:false, elapsed:0, channel:1, filter:"med", stream:true,
+  demoBoard = { running:false, elapsed:0, bootMs:0, channel:1, filter:"med", stream:true,
     huntMac:null, store:new Map(),
+    menuTitle:"Main Menu", menuIndex:0, menuActive:true, menuRunning:"", menuSeq:1, menuStream:false,
+    writeSession:null,
+    files:{ "/bruce.conf":{ data:new TextEncoder().encode('{\n  "wifiAp": {"ssid":"BruceNet"}\n}\n') },
+            "/notes.txt":{ data:new TextEncoder().encode("demo notes\nplug in the real board for real files\n") },
+            "/scripts":{ dir:true },
+            "/scripts/hello.js":{ data:new TextEncoder().encode('display.println("hello");\n') } },
+    cfg:{ bright:100, dimmerSet:60, tmz:-5, dst:false, clock24hr:true, soundEnabled:1,
+      soundVolume:100, wifiAtStartup:0, startupApp:"", devMode:0, mainMenuStyle:0,
+      priColor:0xF800, secColor:0x07E0, bgColor:0, themePath:"",
+      apSsid:"BruceNet", apPwd:"brucenet", webuiUser:"admin", webuiPwd:"bruce",
+      wifi:{ "HomeWiFi":"demo-password" }, disabledMenus:[] },
     script:DEMO_SCENARIO.map((s, i) => ({ ...s, phase:i * 1.7, present:false, nextAt:s.at, lostAt:0 })) };
   detections.clear(); render();
   $("demobanner").style.display = "block";
@@ -323,6 +1306,9 @@ async function startDemo() {
   demoTimer = setInterval(() => demoTick(250), 250);
   await send("detector stream on");
   await send("detector status");
+  await send("menu stream on");
+  await send("menu get");
+  await send("sys info");
   await send("detector start");
   await send("detector list");
 }
@@ -333,11 +1319,13 @@ function stopDemo() {
   $("demobanner").style.display = "none";
   $("demo").textContent = "Demo (simulated board)";
   $("devstatus").textContent = "";
+  $("menuState").textContent = "not connected";
   $("huntfill").style.width = "0%"; $("huntval").textContent = "—";
   setUi(false);
   log("demo mode ended");
 }
 
+// ---- WebUSB CDC-ACM transport ----
 async function readLoop() {
   const dec = new TextDecoder();
   let buf = "";
@@ -348,7 +1336,7 @@ async function readLoop() {
     catch (e) { log("read error: " + e.message, "err"); device = null; epIn = epOut = null; break; }
     if (!result.data || result.data.byteLength === 0) continue;
     buf += dec.decode(result.data, { stream: true });
-    if (buf.length > 65536) buf = buf.slice(-4096); // drop runaway no-newline data
+    if (buf.length > 65536) buf = buf.slice(-4096);
     let idx;
     while ((idx = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, idx).trim();
@@ -369,8 +1357,6 @@ async function connect(useFilter) {
       useFilter ? { filters: [{ vendorId: 0x303A }] } : { filters: [] });
     await device.open();
     if (device.configuration === null) await device.selectConfiguration(1);
-
-    // Find CDC-ACM control (class 2) + data (class 10) interfaces.
     let ctrlIface = null, dataIface = null;
     for (const iface of device.configuration.interfaces) {
       for (const alt of iface.alternates) {
@@ -388,16 +1374,13 @@ async function connect(useFilter) {
       throw new Error("No CDC-ACM data interface found — is this the native USB port?");
     if (ctrlIface !== null) await device.claimInterface(ctrlIface);
     await device.claimInterface(dataIface);
-
     if (ctrlIface !== null) {
-      // SET_LINE_CODING: 115200 8N1 (baud is nominal on native USB CDC).
       const coding = new DataView(new ArrayBuffer(7));
       coding.setUint32(0, 115200, true);
       coding.setUint8(4, 0); coding.setUint8(5, 0); coding.setUint8(6, 8);
       await device.controlTransferOut({
         requestType: "class", recipient: "interface",
         request: 0x20, value: 0, index: ctrlIface }, coding);
-      // SET_CONTROL_LINE_STATE: DTR | RTS.
       await device.controlTransferOut({
         requestType: "class", recipient: "interface",
         request: 0x22, value: 0x03, index: ctrlIface });
@@ -408,6 +1391,9 @@ async function connect(useFilter) {
     readLoop();
     await send("detector stream on");
     await send("detector status");
+    await send("menu stream on");
+    await send("menu get");
+    await send("sys info");
   } catch (e) {
     log("connect failed: " + e.message, "err");
     if (device) { try { await device.close(); } catch {} }

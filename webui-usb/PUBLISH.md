@@ -1,4 +1,4 @@
-# Publish the Bruce Detector page (Grant does this himself)
+# Publish the Bruce phone page (Grant does this himself)
 
 The page is served from this same repo (SquachBruce is public) — no
 separate repo needed. The firmware's WebUSB landing page points at
@@ -18,7 +18,7 @@ Publish steps (one time):
    Source = "Deploy from a branch", Branch = `squach-detector`,
    folder = `/docs`. Save.
 3. Wait ~1 minute, open https://gqster.github.io/SquachBruce/ on the
-   phone. You should see the Bruce Detector page with a Connect button.
+   phone. You should see the Bruce phone page (Detector/Navigator/Files/System/Terminal tabs) with a Connect button.
    (DETECTOR.md in `docs/` is published alongside it — harmless, the
    repo is public anyway.)
 4. Plug the board into the phone (native USB port). The phone page
@@ -31,7 +31,7 @@ Publish steps (one time):
 
 Updating later: edit `webui-usb/index.html`, copy it (and `sw.js` /
 `manifest.webmanifest` if changed) into `docs/`, bump the cache name in
-`sw.js` (`bruce-detector-v2` → `v3`) so phones pick up the new version,
+`sw.js` (e.g. `bruce-detector-v3` → `v4`) so phones pick up the new version,
 commit, push. If this branch ever merges to `main`, flip the Pages
 branch setting to `main` once.
 
@@ -43,9 +43,12 @@ The page has a built-in simulated board. After publishing:
    — or open the plain URL and tap **Demo (simulated board)**.
 2. A yellow **DEMO MODE** banner shows; fake detections (Flock, AirTag,
    Meta glasses, deauth alarm, evil twin, …) stream in over ~15 seconds.
-3. Everything works against the sim: Start/Stop, Filter (try "All" to
-   reveal the low-confidence skimmer/camera), List, Clear, and tapping a
-   row to hunt it (RSSI meter updates ~4×/second as you "walk").
+3. Everything works against the sim, all tabs: Detector (Start/Stop,
+   Filter "All" reveals low-confidence skimmer/camera, tap a row to hunt,
+   history export), Navigator (tap WiFi → Sniffer; detector stops —
+   arbitration; Back returns), Files (edit notes.txt and Save, mkdir,
+   rename, delete; SD shows not mounted), System (sys info, Load/Save
+   settings, WiFi/AP creds), Terminal (`sys info`, `menu get`, ↑ history).
 4. Tap **Exit demo** to return to the real Connect USB flow.
 
-Demo detections are fake and labeled as such; nothing leaves the phone.
+Demo data is fake and labeled as such; nothing leaves the phone.
