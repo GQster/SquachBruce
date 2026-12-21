@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SquachBruce — Flash firmware</title>
+<style>
+  :root{--green:#22c55e;--green-bright:#4ade80;--green-ink:#052e16;--bg:#0b1220;--card:#111c2e;--line:#24344d;--text:#e5edf5;--muted:#9fb0c0;--warn:#fbbf24;--bad:#f87171}
+  *{box-sizing:border-box} body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--text)}
+  header,main{max-width:760px;margin:0 auto;padding:14px}
+  h1{font-size:22px;margin:4px 0} h3{margin:18px 0 8px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0}
+  button,a.btnlink{display:inline-block;min-height:44px;padding:10px 16px;border-radius:10px;border:1px solid var(--line);background:#16263d;color:var(--text);font-size:16px;cursor:pointer;text-decoration:none}
+  button:active,a.btnlink:active{background:var(--green);color:var(--green-ink)}
+  button:disabled{opacity:.45;cursor:default}
+  button.primary{background:var(--green);color:var(--green-ink);font-weight:700;border-color:var(--green-bright)}
+  select{font-size:16px;min-height:44px;border-radius:8px;padding:6px}
+  label{display:flex;gap:8px;align-items:center;min-height:44px}
+  input[type=checkbox]{width:22px;height:22px}
+  ol{line-height:1.55;padding-left:22px} .muted{color:var(--muted)} .warn{color:var(--warn)} .bad{color:var(--bad)} .ok{color:var(--green-bright)}
+  progress{width:100%;height:22px}
+  #log{white-space:pre-wrap;word-break:break-word;background:#08101d;border:1px solid var(--line);border-radius:10px;padding:10px;max-height:300px;overflow:auto;font-family:ui-monospace,monospace;font-size:13px}
+  code{word-break:break-all}
+</style>
+</head>
+<body>
+<header>
+  <h1>🦈 SquachBruce — Flash firmware</h1>
+  <p class="muted">First flash and updates, straight from this page. No installs.</p>
+  <p><a class="btnlink" href="./">← SquachBruce page</a></p>
+</header>
+<main>
+  <div class="card">
+    <h3>Before you start</h3>
+    <ol>
+      <li><b>PC Chrome/Edge (recommended):</b> Web Serial flashing, reliable.</li>
+      <li><b>Android Chrome (experimental):</b> WebUSB flashing. Hold <b>BOOT</b> while plugging the board into the phone (ROM download mode), then Connect &amp; flash and pick the board. If it fails, use a PC — that's the supported path.</li>
+      <li>Plug the board into the PC with a data USB cable, using the board's <b>native USB port</b> (usually labeled USB, not COM/UART).</li>
+      <li>Click <b>Connect &amp; flash</b> and pick the board's port. The chip is checked first — only ESP32-S3 is flashed.</li>
+      <li>Wait for “Done”, then unplug and plug into your phone.</li>
+    </ol>
+    <p class="warn">No port listed, or connect fails? Hold <b>BOOT</b>, tap <b>RESET</b> (or replug USB while holding BOOT), release BOOT, then try again. Also close anything else using the port (serial monitors, PlatformIO).</p>
+  </div>
+
+  <div class="card">
+    <h3>Firmware</h3>
+    <div id="fwInfo" class="muted">Loading manifest…</div>
+    <label>Transport
+      <select id="transportSel">
+        <option value="auto" selected>Auto (PC: Web Serial · Android: WebUSB experimental)</option>
+        <option value="webserial">Web Serial (PC)</option>
+        <option value="webusb">WebUSB (experimental, Android)</option>
+      </select>
+    </label>
+    <label>Baud
+      <select id="baud">
+        <option value="115200">115200 (slow, safest)</option>
+        <option value="460800" selected>460800</option>
+        <option value="921600">921600 (fastest)</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="eraseAll"> Erase all first <span class="warn">(wipes settings/files — clean slate)</span></label>
+    <label><input type="checkbox" id="showAll"> Show all serial ports (if board isn't listed)</label>
+    <p>
+      <button id="flashBtn" class="primary" disabled>Connect &amp; flash</button>
+      <span id="status" class="muted"></span>
+    </p>
+    <progress id="bar" value="0" max="100" hidden></progress>
+    <div id="log" aria-live="polite"></div>
+  </div>
+
+  <p class="muted">Flashing uses <a href="https://github.com/espressif/esptool-js">esptool-js</a> 0.5.7 by Espressif (Apache-2.0, <a href="esptool-js.LICENSE">license</a>), self-hosted with this page. The firmware image is SHA-256 checked before flashing and MD5-verified in flash after writing. Prefer a terminal? <code>esptool --chip esp32s3 write-flash 0x0 &lt;bin&gt;</code> with the same file works too.</p>
+</main>
+
+<script type="module">
+// SquachBruce browser flasher: Web Serial + esptool-js (self-hosted bundle).
+// Test hook: tests inject globalThis.__flashDeps {loadEsptool, fetchFn,
+// confirmFn, serial} and drive flashFirmware() with mocks.
+const $ = id => document.getElementById(id);
+const deps = globalThis.__flashDeps || {};
+const fetchFn = deps.fetchFn || ((...a) => fetch(...a));
+const confirmFn = deps.confirmFn || (m => confirm(m));
+let manifest = null, busy = false;
+
+function log(msg, cls) {
+  const el = $("log");
+  const line = document.createElement("div");
+  if (cls) line.className = cls;
+  line.textContent = msg;
+  el.appendChild(line);
+  el.scrollTop = el.scrollHeight;
+}
+function setStatus(msg, cls) { const s = $("status"); s.textContent = msg; s.className = cls || "muted"; }
+function isAndroid() { return /Android/i.test(navigator.userAgent || ""); }
+
+async function loadManifest() {
+  const r = await fetchFn("firmware/manifest.json", { cache: "no-cache" });
+  if (!r.ok) throw new Error("manifest fetch failed: " + r.status);
+  manifest = await r.json();
+  $("fwInfo").innerHTML = "";
+  const lines = [
+    `Version ${manifest.version} · ${manifest.date} · ${manifest.chip}`,
+    `${manifest.file} · ${(manifest.size / 1048576).toFixed(2)} MB · flash at 0x${(manifest.address || 0).toString(16)}`,
+    `SHA-256 ${manifest.sha256}`,
+  ];
+  for (const t of lines) { const d = document.createElement("div"); d.textContent = t; $("fwInfo").appendChild(d); }
+  $("flashBtn").disabled = false;
+  return manifest;
+}
+
+async function sha256Hex(buf) {
+  const digest = await crypto.subtle.digest("SHA-256", buf);
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Compact MD5 over a binary string (esptool-js verify callback).
+function md5hex(bstr) {
+  const S = [7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+             4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
+  const K = []; for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296);
+  const bytes = []; for (let i = 0; i < bstr.length; i++) bytes.push(bstr.charCodeAt(i) & 0xff);
+  const bitLen = bytes.length * 8;
+  bytes.push(0x80); while (bytes.length % 64 !== 56) bytes.push(0);
+  for (let i = 0; i < 8; i++) bytes.push(Math.floor(bitLen / 2 ** (8 * i)) & 0xff);
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  const rot = (x, c) => (x << c) | (x >>> (32 - c));
+  for (let off = 0; off < bytes.length; off += 64) {
+    const M = []; for (let i = 0; i < 16; i++)
+      M[i] = bytes[off + 4*i] | (bytes[off + 4*i+1] << 8) | (bytes[off + 4*i+2] << 16) | (bytes[off + 4*i+3] << 24);
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F, g;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5*i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3*i + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7*i) % 16; }
+      F = (F + A + K[i] + M[g]) | 0;
+      A = D; D = C; C = B;
+      B = (B + rot(F, S[i])) | 0;
+    }
+    a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
+  }
+  return [a0, b0, c0, d0].map(w => [0,8,16,24].map(s => ((w >>> s) & 0xff).toString(16).padStart(2, "0")).join("")).join("");
+}
+
+function u8ToBstr(u8) {
+  let s = ""; const CH = 0x8000;
+  for (let i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, i + CH));
+  return s;
+}
+
+
+// ---- Experimental WebUSB transport (Android Chrome) ----
+// Implements the esptool-js Transport interface over USB CDC-ACM bulk
+// endpoints: SLIP framing on bulk IN/OUT, CDC SET_LINE_CODING (0x20)
+// and SET_CONTROL_LINE_STATE (0x22, DTR=bit0 RTS=bit1) control transfers
+// for baud + reset/download-mode signalling. ROM USB-Serial/JTAG
+// (VID 303A PID 1001) is the target; hold BOOT while plugging in.
+class WebUSBTransport {
+  constructor(device) {
+    this.device = device; this.baudrate = 115200; this.tracing = false;
+    this.slipReaderEnabled = true; this._buf = []; this._reading = false;
+    this._dtr = false; this._rts = false; this._ctrlIf = null; this._dataIf = null;
+    this._epIn = null; this._epOut = null; this._waiters = [];
+  }
+  getPid() { return this.device.productId; }
+  getInfo() { return `VID 0x${(this.device.vendorId||0).toString(16)} PID 0x${(this.device.productId||0).toString(16)}`; }
+  trace() {} async returnTrace() {}
+  hexify(u8) { return [...u8].map(b => b.toString(16).padStart(2,"0")).join(" "); }
+  hexConvert(u8) { return this.hexify(u8); }
+  appendArray(a, b) { const o = new Uint8Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; }
+  slipWriter(data) {
+    const out = [0xc0];
+    for (const b of data) {
+      if (b === 0xc0) out.push(0xdb, 0xdc);
+      else if (b === 0xdb) out.push(0xdb, 0xdd);
+      else out.push(b);
+    }
+    out.push(0xc0);
+    return new Uint8Array(out);
+  }
+  async connect(baud = 115200) {
+    this.baudrate = baud;
+    await this.device.open();
+    if (!this.device.configuration) await this.device.selectConfiguration(1);
+    for (const iface of this.device.configuration.interfaces) {
+      for (const alt of iface.alternates) {
+        if (alt.interfaceClass === 2 && this._ctrlIf === null) this._ctrlIf = iface.interfaceNumber;
+        if (alt.interfaceClass === 10) {
+          this._dataIf = iface.interfaceNumber;
+          for (const ep of alt.endpoints) {
+            if (ep.direction === "in" && ep.type === "bulk") this._epIn = ep.endpointNumber;
+            if (ep.direction === "out" && ep.type === "bulk") this._epOut = ep.endpointNumber;
+          }
+        }
+      }
+    }
+    if (this._dataIf === null || this._epIn === null || this._epOut === null)
+      throw new Error("No USB CDC data interface found — is the board in download mode? Hold BOOT while plugging in.");
+    if (this._ctrlIf !== null) await this.device.claimInterface(this._ctrlIf);
+    await this.device.claimInterface(this._dataIf);
+    await this._setLineCoding(baud);
+    await this._setControlLines();
+    this._reading = true;
+    this._readLoop();
+  }
+  async _setLineCoding(baud) {
+    if (this._ctrlIf === null) return;
+    const data = new DataView(new ArrayBuffer(7));
+    data.setUint32(0, baud, true); data.setUint8(4, 0); data.setUint8(5, 0); data.setUint8(6, 8);
+    await this.device.controlTransferOut(
+      { requestType: "class", recipient: "interface", request: 0x20, value: 0, index: this._ctrlIf }, data);
+  }
+  async _setControlLines() {
+    if (this._ctrlIf === null) return;
+    const value = (this._dtr ? 1 : 0) | (this._rts ? 2 : 0);
+    await this.device.controlTransferOut(
+      { requestType: "class", recipient: "interface", request: 0x22, value, index: this._ctrlIf });
+  }
+  async setDTR(state) { this._dtr = !!state; this._DTR_state = this._dtr; await this._setControlLines(); }
+  async setRTS(state) { this._rts = !!state; await this._setControlLines(); }
+  async _readLoop() {
+    while (this._reading) {
+      try {
+        const r = await this.device.transferIn(this._epIn, 4096);
+        if (r.data && r.data.byteLength) {
+          this._buf.push(...new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength));
+          const w = this._waiters.splice(0); w.forEach(fn => fn());
+        }
+      } catch (e) { if (this._reading) { const w = this._waiters.splice(0); w.forEach(fn => fn()); } break; }
+    }
+  }
+  inWaiting() { return this._buf.length; }
+  async flushInput() { this._buf = []; }
+  async flushOutput() {}
+  async waitForUnlock() {}
+  sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+  async write(data) {
+    const framed = this.slipWriter(data);
+    for (let i = 0; i < framed.length; i += 4096)
+      await this.device.transferOut(this._epOut, framed.subarray(i, i + 4096));
+  }
+  // SLIP frame reader: yields one unescaped packet per frame.
+  async *read(timeout = 1000) {
+    const deadline = Date.now() + timeout;
+    let frame = null;
+    while (true) {
+      while (this._buf.length) {
+        const b = this._buf.shift();
+        if (b === 0xc0) {
+          if (frame && frame.length) { yield new Uint8Array(frame); frame = null; return; }
+          frame = [];
+        } else if (frame) {
+          if (b === 0xdb) {
+            // need next byte; wait if not buffered yet
+            while (!this._buf.length && Date.now() < deadline)
+              await new Promise(r => { this._waiters.push(r); setTimeout(r, 50); });
+            const n = this._buf.shift();
+            frame.push(n === 0xdc ? 0xc0 : n === 0xdd ? 0xdb : n);
+          } else frame.push(b);
+        }
+      }
+      if (Date.now() >= deadline) return;
+      await new Promise(r => { this._waiters.push(r); setTimeout(r, 50); });
+    }
+  }
+  async *rawRead() { while (this._buf.length) yield new Uint8Array(this._buf.splice(0)); }
+  async disconnect() {
+    this._reading = false;
+    try { if (this._dataIf !== null) await this.device.releaseInterface(this._dataIf); } catch {}
+    try { if (this._ctrlIf !== null) await this.device.releaseInterface(this._ctrlIf); } catch {}
+    try { await this.device.close(); } catch {}
+  }
+}
+
+async function flashFirmware() {
+  if (busy) return;
+  const sel = ($("transportSel") && $("transportSel").value) || "auto";
+  const useUsb = sel === "webusb" || (sel === "auto" && isAndroid());
+  const serial = deps.serial || navigator.serial;
+  const usb = deps.usb || navigator.usb;
+  if (useUsb && !usb) { setStatus("WebUSB unavailable in this browser.", "bad"); return; }
+  if (!useUsb && !serial) { setStatus("Web Serial unavailable — use Chrome or Edge on a PC, or WebUSB (experimental).", "bad"); return; }
+  if (useUsb) log("Experimental WebUSB transport: hold BOOT while plugging in if connect fails. PC Web Serial is the supported path.", "warn");
+  if (!manifest) { setStatus("Firmware manifest not loaded yet.", "bad"); return; }
+  const eraseAll = $("eraseAll").checked;
+  const baud = parseInt($("baud").value, 10);
+  const ok = confirmFn(`Flash SquachBruce ${manifest.version} to the ESP32-S3 you pick next?` +
+    (eraseAll ? "\n\nERASE ALL is on: settings and files on the board will be wiped." : "\n\nSettings/files are kept (erase-all is off)."));
+  if (!ok) { setStatus("Cancelled."); return; }
+  busy = true; $("flashBtn").disabled = true;
+  const bar = $("bar"); bar.hidden = false; bar.value = 0;
+  let transport = null;
+  try {
+    setStatus("Downloading firmware…");
+    const r = await fetchFn("firmware/" + manifest.file);
+    if (!r.ok) throw new Error("firmware download failed: " + r.status);
+    const buf = await r.arrayBuffer();
+    if (buf.byteLength !== manifest.size) throw new Error(`size mismatch: got ${buf.byteLength}, manifest says ${manifest.size}`);
+    const sha = await sha256Hex(buf);
+    if (sha !== manifest.sha256) throw new Error("SHA-256 mismatch — download corrupted, not flashing.");
+    log(`Firmware verified (SHA-256 ok, ${(buf.byteLength/1048576).toFixed(2)} MB).`, "ok");
+
+    const { ESPLoader, Transport } = deps.loadEsptool
+      ? await deps.loadEsptool()
+      : await import("./esptool-js.bundle.js");
+    if (useUsb) {
+      setStatus("Pick the board (USB)…");
+      const filters = $("showAll").checked ? [] : [{ vendorId: 0x303a }];
+      const device = await usb.requestDevice({ filters });
+      transport = new WebUSBTransport(device);
+      log("USB device: " + transport.getInfo() + (device.productId === 0x1001 ? " (ROM download mode)" : " (not ROM PID 0x1001 — hold BOOT while plugging in if connect fails)"));
+    } else {
+      setStatus("Pick the board's port…");
+      const filters = $("showAll").checked ? [] : [{ usbVendorId: 0x303a }];
+      const port = await serial.requestPort(filters.length ? { filters } : undefined);
+      transport = new Transport(port, true);
+    }
+    const terminal = { clean() {}, writeLine: d => log(d), write: d => log(d) };
+    const loader = new ESPLoader({ transport, baudrate: baud, romBaudrate: 115200, terminal });
+    setStatus("Connecting…");
+    const chip = await loader.main();
+    log("Chip: " + chip);
+    if (!/ESP32-S3/.test(chip)) throw new Error(`Wrong chip: ${chip}. This firmware is ESP32-S3 only — nothing was written.`);
+    setStatus(eraseAll ? "Erasing + flashing…" : "Flashing…");
+    await loader.writeFlash({
+      fileArray: [{ data: u8ToBstr(new Uint8Array(buf)), address: manifest.address || 0 }],
+      flashSize: "keep", flashMode: "keep", flashFreq: "keep",
+      eraseAll, compress: true,
+      reportProgress: (i, written, total) => { bar.value = total ? Math.round(100 * written / total) : 0; },
+      calculateMD5Hash: md5hex,
+    });
+    bar.value = 100;
+    log("Written and MD5-verified in flash.", "ok");
+    await loader.after("hard_reset", true);
+    setStatus("Done — board resetting. Unplug, then plug into your phone.", "ok");
+    log("Done. Open the SquachBruce page and Connect USB.", "ok");
+  } catch (e) {
+    const msg = (e && e.message) || String(e);
+    setStatus("Failed: " + msg, "bad");
+    log("Failed: " + msg, "bad");
+    if (/connect|sync|timeout|Failed to execute/i.test(msg))
+      log("Tip: hold BOOT, tap RESET (or replug while holding BOOT), release BOOT, retry. Close serial monitors using the port.", "warn");
+  } finally {
+    if (transport) { try { await transport.disconnect(); } catch {} }
+    busy = false; $("flashBtn").disabled = false;
+  }
+}
+
+$("flashBtn").onclick = flashFirmware;
+loadManifest().catch(e => { setStatus("Manifest failed: " + e.message, "bad"); log("Could not load firmware/manifest.json: " + e.message, "bad"); });
+globalThis.__flash = { flashFirmware, loadManifest, md5hex, sha256Hex, WebUSBTransport, get manifest() { return manifest; } };
+</script>
+</body>
+</html>

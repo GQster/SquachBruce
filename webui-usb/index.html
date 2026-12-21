@@ -234,6 +234,7 @@
   <button id="connectAll" data-tip="Picker without the Espressif VID filter: show every USB device/port. Use if the board isn't listed.">Show all devices/ports</button>
   <button id="tips" aria-pressed="false" data-tip="Tips mode: tap any control to see what it does without activating it. On touch, you can also long-press any control for its tooltip.">? Tips</button>
   <button id="demo" data-tip="Toggle a simulated board inside the page: every tab works with fake data, no hardware needed.">Demo (simulated board)</button>
+  <a class="btnlink" href="flash.html" data-tip="Flash or update board firmware from the browser (PC Chrome/Edge, Web Serial).">⚡ Flash firmware</a>
 </header>
 <div id="demobanner">⚠ DEMO MODE — simulated SquachBruce board, all data is fake</div>
 <nav class="tabs">
@@ -374,6 +375,7 @@
   <div class="row">
     <button id="sysRefresh" disabled data-tip="Fetch fresh board info (sys info): chip, memory, storage, WiFi, detector and menu state.">↻ System info</button>
     <button id="sysReboot" disabled data-tip="Reboot the board (asks first).">Reboot board</button>
+    <a class="btnlink" href="flash.html" data-tip="Flash or update firmware from the browser (PC Chrome/Edge). First flash or update, no installs.">⚡ Flash / update firmware</a>
     <span class="status" id="sysStatus"></span>
   </div>
   <div id="sysInfo" class="status">No data yet.</div>

@@ -1,0 +1,189 @@
+// Flasher page tests: extract flash.html module script, run with fake DOM +
+// mock fetch/confirm/serial/esptool. No hardware.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { webcrypto } from "node:crypto";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const html = readFileSync(path.join(here, "../../webui-usb/flash.html"), "utf8");
+const src = html.match(/<script type="module">([\s\S]*)<\/script>/)[1]
+  .replace('await import("./esptool-js.bundle.js")', 'await deps.loadEsptool()');
+
+class El {
+  constructor() { this.children = []; this.style = {}; this.disabled = false;
+    this.value = ""; this.checked = false; this.hidden = false; this.className = "";
+    this._text = ""; this.scrollTop = 0; this.scrollHeight = 0; this.onclick = null; }
+  get textContent() { return this._text + this.children.map(c => c.textContent).join(""); }
+  set textContent(v) { this._text = String(v); this.children = []; }
+  set innerHTML(v) { this._text = v; this.children = []; }
+  get innerHTML() { return this._text; }
+  appendChild(c) { this.children.push(c); return c; }
+}
+
+async function sha256(buf) {
+  const d = await webcrypto.subtle.digest("SHA-256", buf);
+  return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function makePage(opts = {}) {
+  const bin = new TextEncoder().encode(opts.binText ?? "FAKEFIRMWARE1234");
+  const manifest = { name: "SquachBruce", chip: "ESP32-S3", version: "test1",
+    date: "2026-12-21", file: "fw.bin", size: bin.length,
+    sha256: opts.badSha ? "0".repeat(64) : await sha256(bin), address: 0 };
+  const els = {};
+  for (const id of ["log","status","fwInfo","flashBtn","baud","eraseAll","showAll","bar","transportSel"])
+    els[id] = new El();
+  els.baud.value = "460800"; els.flashBtn.disabled = true; els.transportSel.value = opts.transportSel ?? "auto";
+  const calls = { writeFlash: null, after: null, requestPort: null, confirm: [] };
+  class FakeTransport { constructor(port) { this.port = port; } async disconnect() { calls.disconnected = true; } }
+  class FakeLoader {
+    constructor(o) { calls.loaderOpts = o; }
+    async main() { if (opts.connectFail) throw new Error("Failed to connect with the device"); return opts.chip ?? "ESP32-S3 (QFN56) (revision v0.2)"; }
+    async writeFlash(o) { calls.writeFlash = o; o.reportProgress(0, 50, 100); o.reportProgress(0, 100, 100); }
+    async after(mode, otg) { calls.after = [mode, otg]; }
+  }
+  const ctx = {
+    console, document: { getElementById: id => els[id], createElement: () => new El() },
+    navigator: { userAgent: opts.ua ?? "Mozilla/5.0 (Windows NT 10.0) Chrome/140" },
+    crypto: webcrypto, TextEncoder, Uint8Array, String, Math, JSON, Promise, Error, parseInt, setTimeout,
+    __flashDeps: {
+      fetchFn: async url => url.endsWith("manifest.json")
+        ? { ok: true, json: async () => manifest }
+        : { ok: true, arrayBuffer: async () => bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.length) },
+      confirmFn: m => { calls.confirm.push(m); return opts.confirm ?? true; },
+      serial: { requestPort: async o => { calls.requestPort = o; return { fake: "port" }; } },
+      loadEsptool: async () => ({ ESPLoader: FakeLoader, Transport: FakeTransport }),
+      usb: opts.usb,
+    },
+  };
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  await vm.runInContext(`(async () => { ${src} })()`, ctx);
+  await new Promise(r => setTimeout(r, 10)); // manifest fetch settles
+  return { ctx, els, calls, manifest };
+}
+
+test("manifest loads, flash button enables, md5 vectors", async () => {
+  const { ctx, els } = await makePage();
+  assert.equal(els.flashBtn.disabled, false);
+  assert.match(els.fwInfo.textContent, /Version test1/);
+  assert.equal(ctx.__flash.md5hex(""), "d41d8cd98f00b204e9800998ecf8427e");
+  assert.equal(ctx.__flash.md5hex("abc"), "900150983cd24fb0d6963f7d28e17f72");
+  assert.equal(ctx.__flash.md5hex("The quick brown fox jumps over the lazy dog"),
+    "9e107d9d372bb6826bd81d3542a419d6");
+});
+
+test("happy path: verify sha, chip guard, writeFlash 0x0, progress, reset", async () => {
+  const { ctx, els, calls } = await makePage();
+  await ctx.__flash.flashFirmware();
+  assert.equal(JSON.stringify(calls.requestPort), JSON.stringify({ filters: [{ usbVendorId: 0x303a }] }));
+  assert.equal(calls.loaderOpts.baudrate, 460800);
+  assert.equal(calls.writeFlash.fileArray[0].address, 0);
+  assert.equal(calls.writeFlash.fileArray[0].data, "FAKEFIRMWARE1234");
+  assert.equal(calls.writeFlash.eraseAll, false);
+  assert.equal(calls.writeFlash.compress, true);
+  assert.equal(typeof calls.writeFlash.calculateMD5Hash, "function");
+  assert.equal(els.bar.value, 100);
+  assert.equal(JSON.stringify(calls.after), JSON.stringify(["hard_reset", true]));
+  assert.match(els.status.textContent, /Done/);
+  assert.equal(calls.disconnected, true);
+});
+
+test("erase-all requires confirm text and passes through", async () => {
+  const { ctx, els, calls } = await makePage();
+  els.eraseAll.checked = true;
+  await ctx.__flash.flashFirmware();
+  assert.match(calls.confirm[0], /ERASE ALL/);
+  assert.equal(calls.writeFlash.eraseAll, true);
+});
+
+test("cancel confirm: nothing flashed", async () => {
+  const { ctx, els, calls } = await makePage({ confirm: false });
+  await ctx.__flash.flashFirmware();
+  assert.equal(calls.writeFlash, null);
+  assert.match(els.status.textContent, /Cancelled/);
+});
+
+test("sha mismatch aborts before port picker", async () => {
+  const { ctx, els, calls } = await makePage({ badSha: true });
+  await ctx.__flash.flashFirmware();
+  assert.equal(calls.requestPort, null);
+  assert.match(els.status.textContent, /SHA-256 mismatch/);
+});
+
+test("wrong chip aborts, nothing written", async () => {
+  const { ctx, els, calls } = await makePage({ chip: "ESP32-D0WDQ6 (revision v1.0)" });
+  await ctx.__flash.flashFirmware();
+  assert.equal(calls.writeFlash, null);
+  assert.match(els.status.textContent, /Wrong chip/);
+});
+
+test("connect failure shows BOOT tip", async () => {
+  const { ctx, els } = await makePage({ connectFail: true });
+  await ctx.__flash.flashFirmware();
+  assert.match(els.log.textContent, /hold BOOT/);
+});
+
+function fakeUsbDevice(inFrames = []) {
+  const calls = { control: [], out: [], claimed: [] };
+  const queue = inFrames.map(f => new Uint8Array(f));
+  const device = {
+    vendorId: 0x303a, productId: 0x1001, configuration: null,
+    async open() { this.configuration = { interfaces: [
+      { interfaceNumber: 0, alternates: [{ interfaceClass: 2, endpoints: [] }] },
+      { interfaceNumber: 1, alternates: [{ interfaceClass: 10, endpoints: [
+        { direction: "in", type: "bulk", endpointNumber: 1 },
+        { direction: "out", type: "bulk", endpointNumber: 2 }] }] },
+    ] }; },
+    async selectConfiguration() {},
+    async claimInterface(n) { calls.claimed.push(n); },
+    async releaseInterface() {}, async close() { calls.closed = true; },
+    async controlTransferOut(setup, data) { calls.control.push([setup, data]); },
+    async transferOut(ep, data) { calls.out.push([ep, [...data]]); },
+    async transferIn() {
+      const f = queue.shift();
+      if (!f) { await new Promise(r => setTimeout(r, 20)); return { data: new DataView(new ArrayBuffer(0)) }; }
+      return { data: new DataView(f.buffer, f.byteOffset, f.byteLength) };
+    },
+  };
+  return { device, calls };
+}
+
+test("WebUSBTransport: claim CDC, line coding, DTR/RTS, SLIP write/read", async () => {
+  const { ctx } = await makePage();
+  // frame: C0 01 DB DC 02 DB DD C0  -> packet [01 C0 02 DB]
+  const { device, calls } = fakeUsbDevice([[0xc0, 0x01, 0xdb, 0xdc, 0x02, 0xdb, 0xdd, 0xc0]]);
+  const t = new ctx.__flash.WebUSBTransport(device);
+  assert.equal(t.getPid(), 0x1001);
+  await t.connect(115200);
+  assert.deepEqual(calls.claimed, [0, 1]);
+  const lc = calls.control.find(c => c[0].request === 0x20);
+  assert.equal(lc[1].getUint32(0, true), 115200);
+  await t.setDTR(true); await t.setRTS(true);
+  const cl = calls.control.filter(c => c[0].request === 0x22).at(-1);
+  assert.equal(cl[0].value, 3);
+  await t.write(new Uint8Array([0x01, 0xc0, 0xdb]));
+  assert.deepEqual(calls.out[0], [2, [0xc0, 0x01, 0xdb, 0xdc, 0xdb, 0xdd, 0xc0]]);
+  let pkt = null;
+  for await (const p of t.read(500)) pkt = [...p];
+  assert.deepEqual(pkt, [0x01, 0xc0, 0x02, 0xdb]);
+  await t.disconnect();
+  assert.equal(calls.closed, true);
+});
+
+test("Android auto -> experimental WebUSB flash flow", async () => {
+  const { device } = fakeUsbDevice();
+  const usb = { requestDevice: async o => { usb.filters = o.filters; return device; } };
+  const { ctx, els, calls } = await makePage({
+    ua: "Mozilla/5.0 (Linux; Android 14) Chrome/140 Mobile", usb });
+  await ctx.__flash.flashFirmware();
+  assert.equal(JSON.stringify(usb.filters), JSON.stringify([{ vendorId: 0x303a }]));
+  assert.equal(calls.writeFlash.fileArray[0].address, 0);
+  assert.match(els.log.textContent, /Experimental WebUSB/);
+  assert.match(els.log.textContent, /ROM download mode/);
+  assert.match(els.status.textContent, /Done/);
+});

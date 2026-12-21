@@ -588,3 +588,36 @@ class TestCommandReference(unittest.TestCase):
                 ok = (prefix + " " + sub) in joined or \
                     (prefix + " up|down" in joined and sub in ("up", "down"))
                 self.assertTrue(ok, "%s %s missing" % (prefix, sub))
+
+
+class TestBrowserFlasher(unittest.TestCase):
+    """flash.html + hosted firmware manifest/bin vs published copies."""
+
+    def test_manifest_bin_hash_and_copies(self):
+        import hashlib
+        man = json.loads(read("webui-usb/firmware/manifest.json"))
+        self.assertEqual(man, json.loads(read("docs/firmware/manifest.json")))
+        self.assertEqual(man["chip"], "ESP32-S3")
+        self.assertEqual(man["address"], 0)
+        for base in ("webui-usb/firmware/", "docs/firmware/"):
+            data = open(os.path.join(ROOT, base + man["file"]), "rb").read()
+            self.assertEqual(len(data), man["size"], base)
+            self.assertEqual(hashlib.sha256(data).hexdigest(), man["sha256"], base)
+        # exactly one current bin per tree (repo size)
+        for base in ("webui-usb/firmware", "docs/firmware"):
+            bins = [f for f in os.listdir(os.path.join(ROOT, base))
+                    if f.endswith(".bin")]
+            self.assertEqual(bins, [man["file"]], base)
+
+    def test_flash_page_linked_and_sw(self):
+        self.assertEqual(read("webui-usb/flash.html"), read("docs/flash.html"))
+        self.assertEqual(read("webui-usb/esptool-js.bundle.js"),
+                         read("docs/esptool-js.bundle.js"))
+        self.assertIn("Apache License", read("webui-usb/esptool-js.LICENSE"))
+        self.assertIn('href="flash.html"', PAGE)
+        flash = read("webui-usb/flash.html")
+        self.assertIn("esptool-js.bundle.js", flash)
+        self.assertIn("ESP32-S3", flash)
+        sw = read("webui-usb/sw.js")
+        self.assertIn('"./flash.html"', sw)
+        self.assertNotIn(".bin", sw)  # 4 MB bin is runtime-fetched, not precached

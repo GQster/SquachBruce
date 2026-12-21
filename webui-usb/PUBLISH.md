@@ -7,7 +7,9 @@ separate repo needed. The firmware's WebUSB landing page points at
 How it works: GitHub Pages classic mode serves the repo root or a
 `/docs` folder. `webui-usb/` is the canonical page source; `docs/`
 holds the published copies (`index.html`, `commands.html`,
-`manifest.webmanifest`, `sw.js`). A test in `tests/sim/run.sh` fails if the copies drift from
+`manifest.webmanifest`, `sw.js`, `flash.html`, `esptool-js.bundle.js`,
+`esptool-js.LICENSE`, `firmware/manifest.json` + the merged firmware
+bin in `firmware/`). A test in `tests/sim/run.sh` fails if the copies drift from
 `webui-usb/`, so edit `webui-usb/`, re-copy to `docs/`, then push.
 
 Publish steps (one time):
@@ -74,3 +76,26 @@ The page has a built-in simulated board. After publishing:
 5. Tap **Exit demo** to return to the real Connect USB flow.
 
 Demo data is fake and labeled as such; nothing leaves the device.
+
+## Browser flasher (flash.html)
+
+https://gqster.github.io/SquachBruce/flash.html flashes/updates the
+board from a PC browser (Chrome/Edge, Web Serial + self-hosted
+esptool-js, Apache-2.0). Linked from the page header and System tab.
+PC Web Serial is the supported path; Android Chrome gets an
+experimental WebUSB transport (Auto) — hold BOOT while plugging in
+(ROM download mode). Untested on hardware.
+
+Release steps for a new firmware build:
+
+1. Rebuild (`pio run -e esp32-s3-devkitc-1-psram`), take the merged bin.
+2. Replace the single bin in `webui-usb/firmware/` and
+   `docs/firmware/` (delete the old one — one current bin only, repo
+   size), named `SquachBruce-esp32s3-<commit>.bin`.
+3. Update `firmware/manifest.json` in both trees: version (commit),
+   date, file, size, sha256.
+4. Bump the `sw.js` cache name in both trees (flash page + esptool
+   bundle are precached; the 4 MB bin is runtime-fetched, never
+   precached).
+5. Run `tests/sim/run.sh` (conformance verifies manifest hash/size,
+   single bin, docs drift), commit, push.

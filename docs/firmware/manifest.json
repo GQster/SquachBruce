@@ -1,0 +1,1 @@
+{"address":0,"chip":"ESP32-S3","date":"2026-12-21","file":"SquachBruce-esp32s3-7e62d1b.bin","name":"SquachBruce","notes":"Merged image (bootloader + partitions + firmware), flash at 0x0. ESP32-S3 N16R8 devkit, native USB port.","sha256":"28299d36e4127358a95cb58528521a203d00337ea21cc1ab521316d6673ab510","size":4244320,"version":"7e62d1b"}

@@ -239,6 +239,34 @@ so it can channel-hop and scan full-time.
 
 ## Build & flash
 
+**Browser flash (primary):** on a PC with Chrome/Edge, open
+https://gqster.github.io/SquachBruce/flash.html (linked from the page
+header and System tab), plug the board into its native USB port, click
+**Connect & flash**, pick the port. Web Serial + self-hosted
+esptool-js 0.5.7 (Apache-2.0) writes the merged image hosted in
+`docs/firmware/` (manifest.json carries version/size/SHA-256; the page
+verifies SHA-256 before flashing, checks the chip is ESP32-S3, and
+MD5-verifies in flash). Erase-all is an off-by-default checkbox.
+Android Chrome has no Web Serial for USB, so the flash page also has
+an **experimental WebUSB transport** (Auto on Android): it implements
+the esptool-js Transport interface over USB CDC-ACM bulk endpoints —
+SLIP framing on bulk IN/OUT, CDC SET_LINE_CODING / SET_CONTROL_LINE_STATE
+(DTR/RTS) control transfers for baud and reset signalling. Hold BOOT
+while plugging into the phone so the board enumerates as the ROM
+USB-Serial/JTAG device (303A:1001); the app-mode CDC device
+re-enumerates on reset, which WebUSB can't follow without re-picking.
+Untested on hardware; PC Web Serial remains the supported path. No port / connect
+fails: hold BOOT, tap RESET (or replug holding BOOT), release, retry.
+
+**Terminal fallback:** `esptool --chip esp32s3 write-flash 0x0 <bin>`
+with the same merged bin, or PlatformIO upload below.
+
+Releasing a new firmware to the flasher: rebuild, replace the single
+bin in `webui-usb/firmware/` + `docs/firmware/` (name it with the
+commit), update both `manifest.json` copies (version/date/size/
+sha256), bump `sw.js` cache, run tests (conformance checks hash +
+single-bin), commit/push.
+
 ```bash
 python3 -m venv ~/workspace/esp32-tool/venv
 ~/workspace/esp32-tool/venv/bin/pip install platformio
