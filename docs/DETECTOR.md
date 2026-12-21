@@ -1,0 +1,133 @@
+# Detector fork — ESP32-S3 + phone tool
+
+Branch `squach-detector`, based on Bruce v1.17 (`2b6ba4d`). Goal: a bare
+ESP32-S3 devkit (assumed N16R8: 16 MB flash / 8 MB octal PSRAM, native
+USB) plugged into a phone becomes a Flipper-class WiFi/BLE tool, with the
+phone as screen over the **USB cable** — the radio never serves the phone,
+so it can channel-hop and scan full-time.
+
+> ⚠️ **Untested on hardware.** This was built and compiled off-device.
+> Boot on your exact board, detector accuracy, WebUSB behavior on your
+> phone, USB current draw, and hunt mode all need a bench check. Upstream
+> Bruce issue #2689 reports a headless N16R8 boot hang on some boards —
+> if yours hangs at boot, that's the first suspect, not the detector.
+
+## What was added
+
+1. **Board env fix** — `esp32-s3-devkitc-1-psram` now uses
+   `custom_16Mb.csv`, 16 MB flash, QIO (it previously inherited the 8 MB
+   partition layout). Headless (dummy TFT), native USB CDC on boot.
+2. **Detector module** (`src/modules/detector/`) — passive surveillance-
+   device detector ported from SquachWatch:
+   - `signatures.{cpp,h}`: SquachWatch's signature tables, copied with
+     attribution (OUI / BLE UUID / BT name / SSID / manufacturer-ID;
+     first-match-wins; HIGH/MED/LOW confidence). Only the `state.h`
+     include was swapped for trimmed local types.
+   - `detector.{cpp,h}`: fresh engine (SquachWatch's 3.3k-line
+     `detection.cpp` was deliberately not lifted). WiFi promiscuous RX →
+     queue → task; channel hop 1–13 @ ~250 ms dwell; NimBLE BLE scan with
+     SquachWatch's matching precedence (mfg data → AirTag/Axon/FMDN →
+     service data → UUID lists → name). Dedupe by MAC+type, RSSI
+     smoothing, 60 s expiry, confidence filter (default MED+), hunt mode
+     (~4 Hz RSSI for one MAC).
+   - Defensive extras: **deauth-flood alarm** and **evil-twin flag**
+     (SquachWatch thresholds/rules; see `../MARAUDER-GAPS.md` in the
+     workspace for the Marauder comparison).
+   - WiFi menu entry **Detector** on screened boards; headless build
+     compiles the same code against the dummy TFT.
+3. **Serial JSON API** (`src/core/serial_commands/detector_commands.cpp`)
+   — the primary interface, over native USB CDC:
+   ```
+   detector start | stop | status | list | clear
+   detector filter high|med|low
+   detector hunt AA:BB:CC:DD:EE:FF | hunt off
+   detector stream on|off        (unsolicited events, default on)
+   ```
+   Output is JSON lines; while running you get unsolicited
+   `{"ev":"detect",…}`, `{"ev":"lost",…}`, `{"ev":"hunt","mac":…,"rssi":…}`.
+   Starting the detector stops the WebUI/AP if they were up — the radio
+   belongs to the scan. Bruce's existing WebUI is otherwise untouched
+   (config only; it is *not* the detector data path).
+4. **WebUSB phone page** (`webui-usb/index.html`) — single self-contained
+   file, no CDN deps. Chrome on Android supports WebUSB (its Web Serial
+   only lists Bluetooth devices, so CDC boards never appear there); the
+   page implements a small CDC-ACM driver over WebUSB bulk endpoints:
+   Connect (picker filtered to Espressif VID `0x303A`, plus a
+   show-all-devices fallback), live detection list with confidence
+   badges, start/stop, filter, tap-a-row-to-hunt RSSI meter, raw log.
+   - **Must be HTTPS-hosted** (secure context) — e.g. GitHub Pages.
+     `file://` or the board's HTTP AP page won't expose `navigator.usb`.
+     Not published anywhere yet; that's a deliberate later step.
+   - DTR/RTS are asserted after line coding; on native USB this shouldn't
+     pulse reset like a UART-bridge board. If the board resets on
+     connect, check that first.
+   - PID varies by USB mode, hence VID-only filtering.
+5. **Already in Bruce, no work needed:** ESP-SDR spectrum analyzer
+   (~1.8–2.65 GHz receive-only on S3), WiFi attacks, Evil Portal, Karma,
+   sniffer/pcap, BLE spam/suite, wardriving, BadUSB. No LTE/NoModem —
+   deliberately dropped.
+
+## Build & flash
+
+```bash
+python3 -m venv ~/workspace/esp32-tool/venv
+~/workspace/esp32-tool/venv/bin/pip install platformio
+cd ~/workspace/esp32-tool/bruce-fork
+~/workspace/esp32-tool/venv/bin/pio run -e esp32-s3-devkitc-1-psram
+# flash (board on native USB port; adjust port):
+~/workspace/esp32-tool/venv/bin/pio run -e esp32-s3-devkitc-1-psram -t upload --upload-port /dev/ttyACM0
+```
+
+First build downloads the pioarduino platform + Arduino core + libs
+(several hundred MB). Behind a TLS-intercepting proxy, PlatformIO's
+downloads fail cert verification until the proxy CA is appended to the
+venv's (and `~/.platformio/penv`'s) `certifi/cacert.pem`.
+
+## Usage
+
+1. Flash, plug board into phone (USB-C, native USB port).
+2. Open the WebUSB page in Chrome (once HTTPS-hosted), tap **Connect
+   USB**, pick the board, **Start scan**. Detections stream in; tap a row
+   to hunt it.
+3. Or from any computer terminal: open the CDC port at 115200 and type
+   `detector start`, then watch JSON events; `detector list` any time.
+
+## Limits (honest list)
+
+- **No sub-GHz / NFC / 125 kHz RFID / IR / iButton** without add-on
+  modules — those are physical radios, not software. Phone NFC/IR don't
+  substitute. Reserved pins for later modules: keep GPIO 19/20 (native
+  USB), 35–37 (octal PSRAM) and strapping pins free; plan SPI for CC1101,
+  I2C for PN532, an RMT-capable GPIO pair for IR.
+- **2.4 GHz only** (S3). 5 GHz needs an ESP32-C5 board, which trades away
+  native-USB BadUSB.
+- **Drone Remote ID payloads aren't decoded yet** — drones are caught by
+  OUI/SSID signatures only. Best next detector add.
+- LOW-confidence rows are shared module-vendor OUIs and false-positive on
+  dev boards; that's why the default filter is MED+.
+- Power: scanning draw estimated ~1–1.5 W (roughly 5%/hr of phone battery
+  plus screen) — **unverified estimate**, measure on the bench.
+- Detector owns WiFi+BLE while running; other Bruce radio features need
+  it stopped first (`detector stop` / ESC in menu).
+
+## Transport options considered
+
+- **v1 (implemented): WebUSB CDC page.** Detector events / FFT bins are
+  tiny; throughput over CDC is a non-issue. Downside: page must be
+  HTTPS-hosted and opened manually.
+- **Best future add: WebUSB landing-page descriptor** (BOS/WebUSB URL) so
+  Chrome offers to open the UI on plug-in. Feasibility depends on whether
+  Bruce's Arduino TinyUSB stack can be customized that far without
+  breaking BadUSB/HID modes — assess before touching; don't destabilize
+  v1 for it. Not implemented.
+- **v2 alternative (documented only): USB CDC-ECM ethernet gadget**
+  serving the WebUI over the cable. Android needs ethernet tethering
+  toggled per connection, and Bruce's Arduino TinyUSB lacks the network
+  class — it would need an ESP-IDF hybrid build. Higher risk, no v1 need.
+
+## Licensing
+
+Bruce is AGPL-3.0; SquachWatch is GPL-3.0. This fork keeps both
+attributions. Personal use is fine; distributing binaries requires
+publishing corresponding source under AGPL/GPL terms. Nothing here has
+been pushed or published.
