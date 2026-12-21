@@ -407,12 +407,13 @@ class TestScreenToolContract(unittest.TestCase):
         self.assertIn("updateScreenStream", PAGE)
 
     def test_page_filters_main_menu_keeps_firmware_index(self):
-        # "Main Menu" and "Back" entries hidden display-only; the
+        # "Main Menu"/"Back"/main-menu "Files" hidden display-only; the
         # original firmware index o.n is sent verbatim on select.
         self.assertIn("isMainMenuLabel", PAGE)
         self.assertIn("isBackLabel", PAGE)
+        self.assertIn("isFilesLabel", PAGE)
         self.assertIn("isNavHiddenLabel", PAGE)
-        self.assertIn(".filter(o => !isNavHiddenLabel(o.label))", PAGE)
+        self.assertIn(".filter(o => !isNavHiddenLabel(o.label, j.title))", PAGE)
         self.assertIn('send("menu select " + o.n + " " + j.seq)', PAGE)
 
     def test_page_branding_and_collapsed_screen_settings(self):

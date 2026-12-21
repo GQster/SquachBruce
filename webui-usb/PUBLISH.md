@@ -54,7 +54,8 @@ The page has a built-in simulated board. After publishing:
 3. Everything works against the sim, all tabs: Detector (single Start/Stop
    toggle, Filter "All" reveals low-confidence skimmer/camera, tap a row
    to hunt, history export), Navigator (ONE unified view: breadcrumb + menu with
-   "Main Menu"/"Back" entries hidden — Back/Home buttons cover them;
+   "Main Menu"/"Back"/main-menu "Files" entries hidden — Back/Home
+   buttons and the Files tab cover them;
    tap WiFi → Sniffer and the same view becomes the Sniffer panel;
    Bluetooth → BLE Spam shows its screen as crisp native text;
    quick panels: tap SDR Spectrum /

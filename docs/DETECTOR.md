@@ -121,7 +121,10 @@ so it can channel-hop and scan full-time.
      running tool. "Main Menu" and "Back" entries are hidden in the
      page's menu list (display-only — firmware indices are kept
      verbatim for `menu select`), because the page has its own
-     **Back**/**Home** buttons: Back goes up exactly one menu level
+     **Back**/**Home** buttons; the main-menu "Files" entry is hidden
+     the same way because the Files tab is the file manager (Bruce's
+     on-device Files browser is redundant; in-tool file pickers are
+     unaffected): Back goes up exactly one menu level
      (or exits a running tool to its parent menu); Home unwinds
      straight to the main menu. Firmware-side, Back is a single Esc
      consumption (`injectPress` stops when `check()` clears the flag)
@@ -316,7 +319,7 @@ tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
   `navigator.serial` (transport selection Android vs desktop,
   fallback, picker-cancel, connect flows, fragmented packets, filter,
   hunt, combined Start/Stop toggle, tooltips on hover/touch/`? Tips`,
-  Main Menu + Back display filtering with firmware-index mapping,
+  Main Menu + Back + main-menu Files display filtering with firmware-index mapping,
   demo Back/Home one-level semantics, SquachBruce branding, collapsed
   screen settings, unified Navigator + tool panels,
   tabs/navigator/files/system/terminal against the demo board, history

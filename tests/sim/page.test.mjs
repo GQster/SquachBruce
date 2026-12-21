@@ -935,7 +935,8 @@ test("tabs switch panels; navigator/files/system request fresh data", async t =>
 test("demo navigator: mirror renders, tap item launches submenu then tool, back/home", async t => {
   const p = await demoPage(t);
   assert.equal(p.api.menuSnap.title, "Main Menu");
-  assert.equal(p.els.menuList.children.length, 5);
+  assert.equal(p.els.menuList.children.length, 4, "Files hidden on main menu");
+  assert.ok(!p.els.menuList.children.some(b => /Files/.test(b.textContent)));
   assert.match(p.els.menuList.children[0].textContent, /WiFi/);
   assert.match(p.els.menuList.children[0].getAttribute("data-tip"), /Open “WiFi”/);
   await p.els.menuList.children[0].click(); await tick();   // WiFi submenu
@@ -1170,7 +1171,7 @@ const screenFrame = (seq, extraPkts = []) => JSON.stringify({
   ]).toString("base64"),
 });
 
-test("menu: Main Menu + Back filtered from display, firmware index kept", async t => {
+test("menu: Main Menu + Back + main-menu Files filtered, firmware index kept", async t => {
   const p = await connected(t);
   const menu = { seq: 7, type: 1, title: "WiFi", index: 0, active: true, running: "",
     options: [
@@ -1197,6 +1198,31 @@ test("menu: Main Menu + Back filtered from display, firmware index kept", async 
   await p.els.menuList.children[0].click(); await tick();   // Detector, n=0
   assert.deepEqual(p.device.sentText(),
     ["menu select 2 7\n", "menu select 5 7\n", "menu select 0 7\n"]);
+  // Main menu: "Files" hidden (Files tab is the file manager);
+  // Config past it keeps its firmware index.
+  const main = { seq: 8, type: 0, title: "Main Menu", index: 0, active: true, running: "",
+    options: [
+      { n: 0, label: "WiFi", enabled: true, selected: false },
+      { n: 1, label: "Bluetooth", enabled: true, selected: false },
+      { n: 2, label: "RF", enabled: true, selected: false },
+      { n: 3, label: "Files", enabled: true, selected: false },
+      { n: 4, label: "Config", enabled: true, selected: false },
+    ] };
+  await p.feed(JSON.stringify(main) + "\n");
+  const mainLabels = p.els.menuList.children.map(b => b.textContent);
+  assert.equal(mainLabels.length, 4, mainLabels.join());
+  assert.ok(!mainLabels.some(l => /files/i.test(l)), mainLabels.join());
+  p.device.sent.length = 0;
+  await p.els.menuList.children[3].click(); await tick();   // Config, n=4
+  assert.deepEqual(p.device.sentText(), ["menu select 4 8\n"]);
+  // "Files" in a submenu is NOT hidden (only main-menu entry is).
+  const sub = { seq: 9, type: 1, title: "WiFi", index: 0, active: true, running: "",
+    options: [
+      { n: 0, label: "Files", enabled: true, selected: false },
+      { n: 1, label: "Sniffer", enabled: true, selected: false },
+    ] };
+  await p.feed(JSON.stringify(sub) + "\n");
+  assert.equal(p.els.menuList.children.length, 2);
 });
 
 test("binlog parser: fn codes, signed coords, image/text/pixel, unknown+truncated skipped", async t => {
