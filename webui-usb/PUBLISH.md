@@ -53,8 +53,13 @@ The page has a built-in simulated board. After publishing:
    Meta glasses, deauth alarm, evil twin, …) stream in over ~15 seconds.
 3. Everything works against the sim, all tabs: Detector (Start/Stop,
    Filter "All" reveals low-confidence skimmer/camera, tap a row to hunt,
-   history export), Navigator (tap WiFi → Sniffer; detector stops —
-   arbitration; Back returns), Files (edit notes.txt and Save, mkdir,
+   history export), Navigator (menu mirror with "Main Menu" entries
+   hidden — Home covers it; live device-screen mirror under it; tool
+   panels: tap SDR Spectrum / Channel Analyzer / Sniffer / Evil Portal /
+   BLE Scan and watch the fake data stream, SDR −/+ Freq, detector stops
+   — arbitration; Stop tool or Back returns; launching Sniffer/Evil
+   Portal from the WiFi menu auto-shows its panel), Files (edit
+   notes.txt and Save, mkdir,
    rename, delete; SD shows not mounted), System (sys info, Load/Save
    settings, WiFi/AP creds), Terminal (`sys info`, `menu get`, ↑ history).
 4. Tap **Exit demo** to return to the real Connect USB flow.

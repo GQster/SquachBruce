@@ -22,7 +22,9 @@ const scriptSrc = html.match(/<script>([\s\S]*)<\/script>/)[1];
 const HOOK = `
 ;globalThis.__test = { handleLine, connect, send, render, detections, history,
   huntPoints, showTab, fsList, request, b64enc, b64dec,
-  startDemo, stopDemo, demoTick,
+  startDemo, stopDemo, demoTick, parseBinlog, screenState, toolState,
+  startTool, b64encodeBytes,
+  get currentTab() { return currentTab; }, get screenOn() { return screenOn; },
   stopReading: () => { reading = false; },
   get device() { return device; }, get epIn() { return epIn; },
   get epOut() { return epOut; }, get demoBoard() { return demoBoard; },
@@ -57,9 +59,18 @@ class El {
   }
   click() { if (!this.disabled && this.onclick) return this.onclick({ target: this }); }
   getContext() {
-    return { fillStyle: "", strokeStyle: "", lineWidth: 1,
-      fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
-      fillText() {} };
+    if (this._ctx) return this._ctx;
+    const calls = [];
+    const rec = name => (...args) => { calls.push([name, ...args]); };
+    this._ctx = { calls, fillStyle: "", strokeStyle: "", lineWidth: 1,
+      font: "", textAlign: "", textBaseline: "",
+      fillRect: rec("fillRect"), strokeRect: rec("strokeRect"),
+      beginPath: rec("beginPath"), closePath: rec("closePath"),
+      moveTo: rec("moveTo"), lineTo: rec("lineTo"), arc: rec("arc"),
+      arcTo: rec("arcTo"), ellipse: rec("ellipse"), stroke: rec("stroke"),
+      fill: rec("fill"), fillText: rec("fillText"), drawImage: rec("drawImage"),
+      save: rec("save"), restore: rec("restore"), clearRect: rec("clearRect") };
+    return this._ctx;
   }
 }
 
@@ -167,7 +178,9 @@ function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = nul
   els.filter.value = "med";           // <option selected> in the page
   els.fsSelect.value = "littlefs";
   els.transport.value = transport;     // <option selected> in the page
-  const document = { getElementById: id => els[id], createElement: tag => new El(tag) };
+  const document = { hidden: false, listeners: {},
+    getElementById: id => els[id], createElement: tag => new El(tag),
+    addEventListener: (type, fn) => { document.listeners[type] = fn; } };
   const listeners = {};
   const serialListeners = {};
   const pickerCalls = [];
@@ -200,7 +213,7 @@ function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = nul
   vm.runInContext(scriptSrc + HOOK, ctx);
   const api = ctx.__test;
   t.after(async () => { api.stopReading(); device.push(Buffer.alloc(0)); await tick(); });
-  return { els, device, port, api, pickerCalls, serialPickerCalls,
+  return { els, device, port, api, document, pickerCalls, serialPickerCalls,
            listeners, serialListeners, downloads,
            feed: async chunk => { device.push(chunk); await tick(); },
            feedSerial: async chunk => { port.push(chunk); await tick(); },
@@ -807,7 +820,9 @@ test("demo navigator: mirror renders, tap launches submenu then tool, back/home"
   assert.match(p.els.menuList.children[0].textContent, /WiFi/);
   await p.els.menuList.children[0].click(); await tick();   // WiFi submenu
   assert.equal(p.api.menuSnap.title, "WiFi");
-  assert.equal(p.els.menuList.children.length, 5);
+  assert.equal(p.api.menuSnap.options.length, 6, "firmware menu incl. Main Menu");
+  assert.equal(p.els.menuList.children.length, 5, "Main Menu filtered from UI");
+  assert.ok(!p.els.menuList.children.some(b => /Main Menu/.test(b.textContent)));
   await p.els.navDown.click(); await tick();                // highlight Sniffer
   assert.equal(p.api.menuSnap.index, 1);
   await p.els.navSelect.click(); await tick();              // launch Sniffer
@@ -1007,4 +1022,356 @@ test("active states: transport selector + status-driven scan state over USB", as
   p.listeners.disconnect({ device: p.device }); await tick();
   assert.doesNotMatch(p.els.connect.className, /state-on/);
   assert.doesNotMatch(p.els.start.className, /state-on/);
+});
+
+// ---------- screen mirror + tool panels ----------
+const pkt = (fn, fields = [], extra = Buffer.alloc(0)) => {
+  const out = Buffer.alloc(3 + fields.length * 2 + extra.length);
+  out[0] = 0xAA; out[1] = out.length; out[2] = fn;
+  fields.forEach((v, i) => out.writeUInt16BE(v & 0xFFFF, 3 + i * 2));
+  extra.copy(out, 3 + fields.length * 2);
+  return out;
+};
+const screenFrame = (seq, extraPkts = []) => JSON.stringify({
+  ev: "screen", seq, w: 240, h: 135,
+  data: Buffer.concat([
+    pkt(99, [240, 135], Buffer.from([0])),
+    pkt(0, [0]),
+    pkt(2, [0, 0, 240, 18, 0x07E0]),
+    pkt(16, [6, 5, 1, 0, 0x07E0], Buffer.from("Sniffer")),
+    ...extraPkts,
+  ]).toString("base64"),
+});
+
+test("menu: Main Menu filtered from display, firmware index kept for select", async t => {
+  const p = await connected(t);
+  const menu = { seq: 7, type: 1, title: "WiFi", index: 0, active: true, running: "",
+    options: [
+      { n: 0, label: "Detector", enabled: true, selected: false },
+      { n: 1, label: "Main Menu", enabled: true, selected: false },
+      { n: 2, label: "Sniffer", enabled: true, selected: false },
+      { n: 3, label: " main menu ", enabled: true, selected: false },
+      { n: 4, label: "Config", enabled: true, selected: false },
+    ] };
+  await p.feed(JSON.stringify(menu) + "\n");
+  const labels = p.els.menuList.children.map(b => b.textContent);
+  assert.equal(labels.length, 3);
+  assert.ok(!labels.some(l => /main menu/i.test(l)), labels.join());
+  p.device.sent.length = 0;
+  await p.els.menuList.children[1].click(); await tick();   // Sniffer, firmware n=2
+  assert.deepEqual(p.device.sentText(), ["menu select 2 7\n"]);
+  await p.els.menuList.children[2].click(); await tick();   // Config, firmware n=4
+  assert.deepEqual(p.device.sentText(), ["menu select 2 7\n", "menu select 4 7\n"]);
+});
+
+test("binlog parser: fn codes, signed coords, image/text/pixel, unknown+truncated skipped", async t => {
+  const p = loadPage(t);
+  const bytes = new Uint8Array(Buffer.concat([
+    pkt(99, [240, 135], Buffer.from([1])),
+    pkt(2, [0xFFFB, 10, 20, 5, 0xF800]),                    // x = -5 signed
+    pkt(16, [6, 5, 2, 0xFFFF, 0], Buffer.from("Hello")),
+    pkt(18, [10, 20, 0, 0], Buffer.concat([Buffer.from([1]), Buffer.from("/img/logo.png")])),
+    pkt(19, [3, 4, 0x07E0]),
+    pkt(42, [1, 2]),                                        // unknown fn
+    pkt(21, [0, 30, 100, 0xFFE0]),
+    Buffer.from([0xAA, 9, 2, 0]),                          // truncated tail
+  ]));
+  const { ops, errors } = p.api.parseBinlog(bytes);
+  assert.deepEqual([...ops.map(o => o.fn)], [99, 2, 16, 18, 19, 21]);
+  assert.equal(ops[0].w, 240); assert.equal(ops[0].rotation, 1);
+  assert.equal(ops[1].x, -5); assert.equal(ops[1].fg, 0xF800);
+  assert.equal(ops[2].txt, "Hello"); assert.equal(ops[2].size, 2);
+  assert.equal(ops[3].file, "/img/logo.png"); assert.equal(ops[3].fs, 1);
+  assert.ok(errors >= 2, "unknown + truncated counted");
+  // garbage before a header resyncs
+  const resync = p.api.parseBinlog(new Uint8Array(
+    Buffer.concat([Buffer.from([1, 2, 3]), pkt(0, [0])])));
+  assert.deepEqual([...resync.ops.map(o => o.fn)], [0]);
+});
+
+test("screen mirror: frame renders to canvas, image placeholder, stale seq dropped, get forces", async t => {
+  const p = await connected(t);
+  await p.els.tabNavigator.click(); await tick();
+  const frame = screenFrame(5, [
+    pkt(18, [188, 22, 0, 0], Buffer.concat([Buffer.from([1]), Buffer.from("/img/logo.png")])),
+    pkt(19, [3, 4, 0x07E0]),
+  ]);
+  await p.feed(frame + "\n");
+  assert.equal(p.els.screenCanvas.width, 240);
+  assert.equal(p.els.screenCanvas.height, 135);
+  assert.equal(p.api.screenState.frames, 1);
+  assert.ok(p.api.screenState.texts.includes("Sniffer"));
+  const calls = p.els.screenCanvas.getContext().calls;
+  assert.ok(calls.some(c => c[0] === "fillText" && /Sniffer/.test(c[1])));
+  assert.ok(calls.some(c => c[0] === "fillText" && /logo\.png/.test(c[1])),
+    "fn18 placeholder labelled, not fetched");
+  assert.match(p.els.screenState.textContent, /seq 5 · 240×135 · frame 1/);
+  assert.equal(p.els.screenWrap.style.display, "block");
+  // log carries a summary, not the base64 payload
+  assert.match(p.logText(), /\[screen seq=5 240x135 b64 \d+ chars\]/);
+  // stale + duplicate streamed frames dropped
+  await p.feed(screenFrame(4) + "\n");
+  await p.feed(screenFrame(5) + "\n");
+  assert.equal(p.api.screenState.frames, 1);
+  await p.feed(screenFrame(6) + "\n");
+  assert.equal(p.api.screenState.frames, 2);
+  // screen.get reply renders even with a repeated seq (explicit request)
+  const get = JSON.parse(screenFrame(6)); get.cmd = "screen.get"; get.ok = true;
+  delete get.ev;
+  await p.feed(JSON.stringify(get) + "\n");
+  assert.equal(p.api.screenState.frames, 3);
+  // bad base64 reported, not thrown
+  await p.feed(JSON.stringify({ ev: "screen", seq: 9, w: 240, h: 135, data: "!!!" }) + "\n");
+  assert.match(p.els.screenState.textContent, /bad base64/);
+});
+
+test("screen stream lifecycle: on in Navigator, off leaving/toggle/disconnect", async t => {
+  const p = await connected(t);
+  p.device.sent.length = 0;
+  await p.els.tabNavigator.click(); await tick();
+  let sent = p.device.sentText();
+  assert.ok(sent.includes("screen stream on\n"), sent.join());
+  assert.ok(sent.includes("screen get\n"), sent.join());
+  assert.ok(sent.includes("menu get\n") && sent.includes("tool status\n"));
+  assert.match(p.els.screenToggle.className, /state-on/);
+  p.device.sent.length = 0;
+  await p.els.tabDetector.click(); await tick();
+  assert.deepEqual(p.device.sentText(), ["screen stream off\n"]);
+  p.device.sent.length = 0;
+  await p.els.tabNavigator.click(); await tick();
+  assert.ok(p.device.sentText().includes("screen stream on\n"));
+  // toggle off: stream off + mirror hidden; toggle on: stream on + get
+  p.device.sent.length = 0;
+  await p.els.screenToggle.click(); await tick();
+  assert.deepEqual(p.device.sentText(), ["screen stream off\n"]);
+  assert.equal(p.els.screenWrap.style.display, "none");
+  assert.match(p.els.screenToggle.textContent, /mirror: off/);
+  assert.doesNotMatch(p.els.screenToggle.className, /state-on/);
+  p.device.sent.length = 0;
+  await p.els.screenToggle.click(); await tick();
+  assert.deepEqual(p.device.sentText(), ["screen stream on\n", "screen get\n"]);
+  assert.equal(p.els.screenWrap.style.display, "block");
+  // disconnect resets mirror/tool state without sending
+  await p.feed(screenFrame(1) + "\n");
+  assert.equal(p.api.screenState.frames, 1);
+  p.device.sent.length = 0;
+  p.listeners.disconnect({ device: p.device }); await tick();
+  assert.deepEqual(p.device.sentText(), []);
+  assert.equal(p.api.screenState.frames, 0);
+  assert.equal(p.els.screenWrap.style.display, "none");
+  assert.match(p.els.screenState.textContent, /not connected/);
+});
+
+test("tool panels: buttons send start/stop/set; events auto-show + render per tool", async t => {
+  const p = await connected(t);
+  await p.els.tabNavigator.click(); await tick();
+  p.device.sent.length = 0;
+  await p.els.toolSdr.click(); await tick();
+  await p.els.sdrFreqUp.click(); await tick();
+  await p.els.sdrFreqDown.click(); await tick();
+  await p.els.toolStop.click(); await tick();
+  assert.deepEqual(p.device.sentText(),
+    ["tool start sdr\n", "tool set freq_up 1\n", "tool set freq_down 1\n", "tool stop\n"]);
+
+  const bins = Array.from({ length: 128 }, (_, i) => i === 64 ? 95 : 10 + (i % 20));
+  await p.feed(JSON.stringify({ ev: "tool", tool: "sdr", running: true,
+    freqMHz: 433.92, bins, hint: "detector stopped" }) + "\n");
+  assert.equal(p.els.toolPanelSdr.style.display, "block");
+  assert.equal(p.els.toolPanelBle.style.display, "none");
+  assert.match(p.els.toolSdr.className, /state-on/);
+  assert.equal(p.els.sdrFreq.textContent, "433.92 MHz");
+  assert.match(p.els.sdrStatus.textContent, /128 bins · peak 95%/);
+  assert.ok(p.els.sdrSpectrum.getContext().calls
+    .filter(c => c[0] === "lineTo").length >= 127, "spectrum line drawn");
+  assert.ok(p.els.sdrWaterfall.getContext().calls
+    .some(c => c[0] === "drawImage"), "waterfall scrolls");
+  assert.match(p.els.toolState.textContent, /SDR Spectrum running — detector stopped/);
+
+  await p.feed(JSON.stringify({ ev: "tool", tool: "channel", running: true, ch: 6,
+    load: [10,20,30,40,50,90,50,40,30,20,10], peak: [20,30,40,50,60,95,60,50,40,30,20],
+    rssi: [-90,-85,-80,-75,-70,-45,-70,-75,-80,-85,-90] }) + "\n");
+  assert.equal(p.els.toolPanelChannel.style.display, "block");
+  assert.equal(p.els.toolPanelSdr.style.display, "none");
+  assert.equal(p.els.channelBars.children.length, 11);
+  assert.match(p.els.channelBars.children[5].children[0].textContent, /ch 6/);
+  assert.match(p.els.channelBars.children[5].children[2].textContent, /90% · pk 95% · -45 dBm/);
+  assert.equal(p.els.channelBars.children[5].children[1].children[0].style.width, "90%");
+
+  await p.feed(JSON.stringify({ ev: "tool", tool: "sniffer", running: true,
+    packets: 1234, eapol: 7, handshakes: 2, deauth: 3, channel: 6,
+    mode: "hop", beacons: 456 }) + "\n");
+  assert.equal(p.els.toolPanelSniffer.style.display, "block");
+  const stats = p.els.snifferStats.children.map(d => d.children[0].textContent);
+  assert.deepEqual(stats, ["1234", "7", "2", "3", "456", "6", "hop"]);
+
+  await p.feed(JSON.stringify({ ev: "tool", tool: "evilportal", running: true,
+    ssid: "FreeWiFi", clients: 3, victims: 1,
+    creds: [{ ssid: "HomeWiFi", password: "<b>hunter2</b>" }] }) + "\n");
+  assert.equal(p.els.toolPanelEvilportal.style.display, "block");
+  assert.match(p.els.evilStatus.textContent, /SSID FreeWiFi · clients 3 · victims 1/);
+  assert.equal(p.els.evilCreds.children[0].children[0].textContent, "HomeWiFi");
+  assert.equal(p.els.evilCreds.children[0].children[1].textContent, "<b>hunter2</b>",
+    "creds via textContent, not innerHTML");
+
+  await p.feed(JSON.stringify({ ev: "tool", tool: "ble", running: true, devices: [
+    { name: "Weak", mac: "AA:00:00:00:00:01", rssi: -88 },
+    { name: "Strong", mac: "AA:00:00:00:00:02", rssi: -50 },
+    { name: "", mac: "AA:00:00:00:00:03", rssi: -70 },
+  ] }) + "\n");
+  assert.equal(p.els.toolPanelBle.style.display, "block");
+  const names = p.els.bleList.children.map(r => r.children[0].textContent);
+  assert.deepEqual(names, ["Strong", "(unnamed)", "Weak"], "sorted by RSSI desc");
+  assert.match(p.els.bleStatus.textContent, /3 devices/);
+
+  // stopped event hides panel, clears green, arbitration text resets
+  await p.feed(JSON.stringify({ ev: "tool", tool: "ble", running: false }) + "\n");
+  assert.equal(p.els.toolPanelBle.style.display, "none");
+  assert.doesNotMatch(p.els.toolBle.className, /state-on/);
+  assert.match(p.els.toolState.textContent, /No tool running/);
+  assert.match(p.els.toolStop.className, /state-on/);
+});
+
+test("tool replies: status/start arbitration + hint, error surfaced", async t => {
+  const p = await connected(t);
+  await p.feed(status({ running: true }) + "\n");
+  assert.match(p.els.start.className, /state-on/);
+  await p.feed(JSON.stringify({ ok: true, cmd: "tool.start", tool: "sniffer",
+    running: true, hint: "detector stopped; radio owned by Sniffer" }) + "\n");
+  assert.equal(p.els.toolPanelSniffer.style.display, "block",
+    "panel shows on start reply, before first data event");
+  assert.match(p.els.toolState.textContent, /radio owned by Sniffer/);
+  assert.doesNotMatch(p.els.start.className, /state-on/, "detector arbitration reflected");
+  await p.feed(JSON.stringify({ ok: false, cmd: "tool.start",
+    error: "tool start <sdr|channel|sniffer|evilportal|ble>" }) + "\n");
+  assert.match(p.els.toolState.textContent, /tool start </);
+  assert.match(p.logText(), /error: tool start/);
+  // menu-launched tool auto-shows its panel from the menu snapshot alone
+  await p.feed(JSON.stringify({ ev: "menu", seq: 9, type: 1, title: "WiFi",
+    index: -1, active: false, running: "Evil Portal", options: [] }) + "\n");
+  await p.feed(JSON.stringify({ ok: true, cmd: "tool.stop", tool: "sniffer",
+    running: false, hint: "tool stopped" }) + "\n");
+  assert.equal(p.els.toolPanelEvilportal.style.display, "block");
+  assert.match(p.els.menuState.textContent, /running: Evil Portal/);
+});
+
+test("demo panels: mirror + every panel streams, arbitration, stop returns to menu", async t => {
+  const p = await demoPage(t);
+  await p.els.tabNavigator.click(); await tick();
+  assert.ok(p.api.screenState.frames >= 1, "demo screen frame received");
+  assert.ok(p.api.screenState.texts.includes("WiFi"), "mirror shows demo menu");
+  assert.equal(p.els.screenWrap.style.display, "block");
+  // WiFi submenu: UI filters Main Menu, device screen still draws it
+  await p.els.menuList.children[0].click(); await tick();
+  assert.ok(!p.els.menuList.children.some(b => /Main Menu/.test(b.textContent)));
+  assert.ok(p.api.screenState.texts.includes("Main Menu"),
+    "fake TFT still has Main Menu item — filtering is display-only");
+  await p.els.navHome.click(); await tick();
+
+  const runPanel = async (btn, panel, tickMs, check) => {
+    await p.els[btn].click(); await tick();
+    assert.equal(p.els[panel].style.display, "block", panel + " auto-shows");
+    assert.equal(p.api.demoBoard.running, false, "detector stopped (arbitration)");
+    assert.match(p.els.toolState.textContent, /running — detector stopped/);
+    p.api.demoTick(tickMs); await tick();
+    check();
+    await p.els.toolStop.click(); await tick();
+    assert.equal(p.els[panel].style.display, "none", panel + " hides on stop");
+    assert.equal(p.api.menuSnap.title, "Main Menu");
+    assert.match(p.els.toolState.textContent, /No tool running/);
+  };
+
+  await runPanel("toolSdr", "toolPanelSdr", 1000, () => {
+    assert.equal(p.els.sdrFreq.textContent, "433.92 MHz");
+    assert.match(p.els.sdrStatus.textContent, /128 bins · peak \d+% · waterfall [1-9]\d* rows · DEMO/);
+    assert.ok(p.api.screenState.texts.some(x => /MHz/.test(x)), "mirror shows SDR screen");
+    assert.ok(p.api.screenState.texts.some(x => /\[image logo\.png\]/.test(x)),
+      "mirror image placeholder");
+  });
+  // freq +/- through tool set
+  await p.els.toolSdr.click(); await tick();
+  await p.els.sdrFreqUp.click(); await tick();
+  assert.equal(p.els.sdrFreq.textContent, "434.02 MHz");
+  await p.els.sdrFreqDown.click(); await tick();
+  await p.els.sdrFreqDown.click(); await tick();
+  assert.equal(p.els.sdrFreq.textContent, "433.82 MHz");
+  await p.els.toolStop.click(); await tick();
+
+  await runPanel("toolChannel", "toolPanelChannel", 1000, () => {
+    assert.equal(p.els.channelBars.children.length, 11);
+    assert.match(p.els.channelStatus.textContent, /scanning ch \d+.*DEMO/);
+  });
+
+  let packets1 = 0;
+  await runPanel("toolSniffer", "toolPanelSniffer", 1000, () => {
+    packets1 = Number(p.els.snifferStats.children[0].children[0].textContent);
+    assert.ok(packets1 > 0);
+    assert.match(p.els.snifferStatus.textContent, /DEMO/);
+  });
+  await p.els.toolSniffer.click(); await tick();
+  p.api.demoTick(2000); await tick();
+  assert.ok(Number(p.els.snifferStats.children[0].children[0].textContent) > 0);
+  await p.els.navBack.click(); await tick();   // Back also stops the panel
+  assert.equal(p.els.toolPanelSniffer.style.display, "none");
+  assert.equal(p.api.demoBoard.toolRunning, false);
+
+  await runPanel("toolEvilportal", "toolPanelEvilportal", 5000, () => {
+    assert.match(p.els.evilStatus.textContent, /SSID FreeWiFi · clients [1-9]/);
+    const creds = p.els.evilCreds.children.map(r => r.children[1].textContent);
+    assert.ok(creds.some(c => /demo-password/.test(c)), creds.join());
+  });
+
+  await runPanel("toolBle", "toolPanelBle", 2000, () => {
+    const rssis = p.els.bleList.children.map(r =>
+      Number(r.children[1].textContent.match(/(-?\d+) dBm/)[1]));
+    assert.ok(rssis.length >= 3);
+    assert.deepEqual(rssis, [...rssis].sort((a, b) => b - a), "RSSI sorted");
+    assert.match(p.els.bleStatus.textContent, /DEMO/);
+  });
+});
+
+test("demo: menu-launched Sniffer auto-shows panel; screen stream off outside Navigator", async t => {
+  const p = await demoPage(t);
+  await p.els.tabNavigator.click(); await tick();
+  await p.els.menuList.children[0].click(); await tick();    // WiFi
+  const snifferBtn = p.els.menuList.children
+    .find(b => /Sniffer/.test(b.textContent));
+  await snifferBtn.click(); await tick();
+  assert.equal(p.els.toolPanelSniffer.style.display, "block");
+  assert.equal(p.api.demoBoard.tool, "sniffer");
+  p.api.demoTick(1000); await tick();
+  assert.ok(Number(p.els.snifferStats.children[0].children[0].textContent) > 0);
+  // leaving Navigator stops the screen stream (demo board sees it)
+  assert.equal(p.api.demoBoard.screenStream, true);
+  await p.els.tabDetector.click(); await tick();
+  assert.equal(p.api.demoBoard.screenStream, false);
+  const frames = p.api.screenState.frames;
+  p.api.demoTick(1000); await tick();
+  assert.equal(p.api.screenState.frames, frames, "no frames while stream off");
+  await p.els.tabNavigator.click(); await tick();
+  assert.equal(p.api.demoBoard.screenStream, true);
+  assert.ok(p.api.screenState.frames > frames, "frames resume in Navigator");
+  // detector start refused while panel tool runs
+  await p.els.start.click(); await tick();
+  assert.match(p.logText(), /tool running: Sniffer/);
+});
+
+test("screen stream pauses while the browser tab is hidden", async t => {
+  const p = await connected(t);
+  await p.els.tabNavigator.click(); await tick();
+  assert.equal(typeof p.document.listeners.visibilitychange, "function");
+  p.device.sent.length = 0;
+  p.document.hidden = true;
+  p.document.listeners.visibilitychange(); await tick();
+  assert.deepEqual(p.device.sentText(), ["screen stream off\n"]);
+  p.device.sent.length = 0;
+  p.document.hidden = false;
+  p.document.listeners.visibilitychange(); await tick();
+  assert.deepEqual(p.device.sentText(), ["screen stream on\n"]);
+  // a fragmented screen frame reassembles across USB packets
+  const frame = Buffer.from(screenFrame(3) + "\n");
+  const cut = Math.floor(frame.length / 2);
+  await p.feed(frame.subarray(0, cut));
+  assert.equal(p.api.screenState.frames, 0);
+  await p.feed(frame.subarray(cut));
+  assert.equal(p.api.screenState.frames, 1);
 });

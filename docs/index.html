@@ -8,8 +8,9 @@
 <link rel="manifest" href="manifest.webmanifest">
 <!--
   Single-file phone/PC page for the Bruce detector fork. The phone or PC
-  is the screen: Detector / Navigator (menu mirror) / Files / System
-  (incl. settings) / Terminal, all over the USB cable. The radio never
+  is the screen: Detector / Navigator (menu mirror + live device-screen
+  mirror + dedicated SDR/Channel/Sniffer/Evil Portal/BLE tool panels) /
+  Files / System (incl. settings) / Terminal, all over the USB cable. The radio never
   serves this page, so scanning runs full-time while connected. (Bruce's
   built-in AP config page is a different thing: WiFi AP + WebUI served
   over the radio; starting the detector stops that, not this page.)
@@ -101,6 +102,28 @@
   canvas#huntgraph { width:100%; max-width:100%; height:90px; background:#070b10; border:1px solid #1a2431; border-radius:8px; }
   .big { font-size:18px; font-weight:700; overflow-wrap:anywhere; }
   #fsRows button, #wifiList button { margin:2px 4px 2px 0; }
+  /* Screen mirror + dedicated tool panels (Navigator tab). */
+  #screenWrap { margin:10px 0; }
+  #screenCanvas { display:block; width:100%; max-width:640px; height:auto; margin:0 auto;
+    background:#000; border:1px solid #2b3a4a; border-radius:10px; image-rendering:pixelated; }
+  .toolbtns { display:flex; gap:6px; flex-wrap:wrap; margin:10px 0; }
+  .toolbtns button { flex:1 1 30%; min-width:104px; }
+  .toolpanel { display:none; border:1px solid #1f2937; border-radius:12px; padding:12px; margin:10px 0; }
+  .toolpanel .big { margin:2px 0 8px; }
+  canvas.toolcanvas { display:block; width:100%; height:auto; background:#070b10;
+    border:1px solid #1a2431; border-radius:8px; margin:6px 0; }
+  .statgrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr)); gap:8px; }
+  .statgrid .stat { border:1px solid #1a2431; border-radius:10px; padding:10px; background:#0e1620; }
+  .statgrid .stat b { display:block; font-size:22px; }
+  .statgrid .stat span { color:#9fb0c0; font-size:13px; text-transform:uppercase; letter-spacing:.04em; }
+  .chanrow { display:grid; grid-template-columns:52px 1fr 118px; gap:8px; align-items:center; margin:5px 0; }
+  .chanbar { position:relative; height:20px; background:#16202b; border:1px solid #2b3a4a;
+    border-radius:6px; overflow:hidden; }
+  .chanload { position:absolute; left:0; top:0; bottom:0; background:var(--green-bright); }
+  .chanpeak { position:absolute; top:0; bottom:0; width:3px; background:#eab308; }
+  .listrow { display:flex; gap:8px; flex-wrap:wrap; justify-content:space-between;
+    padding:9px 4px; border-bottom:1px solid #1a2431; overflow-wrap:anywhere; }
+  .listrow .mac { overflow-wrap:anywhere; }
   /* Phone-first: tables become readable cards, nothing overflows. */
   @media (max-width: 640px) {
     header { padding:10px 12px; }
@@ -218,11 +241,73 @@
     <button id="navBack" disabled>← Back</button>
     <button id="navHome" disabled>⌂ Home</button>
   </div>
+
+  <div class="card" id="screenCard">
+    <div class="row">
+      <span class="big">Device screen</span>
+      <button id="screenToggle" disabled>🖥 Screen mirror: on</button>
+      <span class="status" id="screenState">not connected</span>
+    </div>
+    <div id="screenWrap"><canvas id="screenCanvas" width="240" height="135"></canvas></div>
+    <p class="status">Live mirror of the board display (tft_logger binlog over USB,
+    ≤4 Hz, only while this tab is open). Images drawn on-device show as placeholders —
+    they are not fetched over USB. Up/Down/Select/Back/Home above drive the tool.</p>
+  </div>
+
+  <div class="card" id="toolsCard">
+    <div class="big">Tool panels</div>
+    <div class="status" id="toolState">No tool running. Starting a panel stops the
+    detector — the radio has one owner at a time.</div>
+    <div class="toolbtns">
+      <button id="toolSdr" disabled>📡 SDR Spectrum</button>
+      <button id="toolChannel" disabled>📶 Channel Analyzer</button>
+      <button id="toolSniffer" disabled>👃 Sniffer</button>
+      <button id="toolEvilportal" disabled>🕸 Evil Portal</button>
+      <button id="toolBle" disabled>🔵 BLE Scan</button>
+      <button id="toolStop" disabled>■ Stop tool</button>
+    </div>
+
+    <div class="toolpanel" id="toolPanelSdr">
+      <div class="row">
+        <button id="sdrFreqDown" disabled>− Freq</button>
+        <span class="big" id="sdrFreq">— MHz</span>
+        <button id="sdrFreqUp" disabled>+ Freq</button>
+      </div>
+      <canvas class="toolcanvas" id="sdrSpectrum" width="800" height="220"></canvas>
+      <canvas class="toolcanvas" id="sdrWaterfall" width="800" height="180"></canvas>
+      <div class="status" id="sdrStatus">Waiting for spectrum data…</div>
+    </div>
+
+    <div class="toolpanel" id="toolPanelChannel">
+      <div class="big">WiFi channel load</div>
+      <div id="channelBars"></div>
+      <div class="status" id="channelStatus">Waiting for channel data… (bar = load, yellow tick = peak)</div>
+    </div>
+
+    <div class="toolpanel" id="toolPanelSniffer">
+      <div class="big">Sniffer</div>
+      <div class="statgrid" id="snifferStats"></div>
+      <div class="status" id="snifferStatus">Waiting for sniffer data…</div>
+    </div>
+
+    <div class="toolpanel" id="toolPanelEvilportal">
+      <div class="big" id="evilTitle">Evil Portal</div>
+      <div class="status" id="evilStatus">Waiting for portal data…</div>
+      <h3>Captured credentials</h3>
+      <div id="evilCreds"><div class="status">None yet.</div></div>
+    </div>
+
+    <div class="toolpanel" id="toolPanelBle">
+      <div class="big">BLE devices</div>
+      <div id="bleList"><div class="status">Waiting for BLE data…</div></div>
+      <div class="status" id="bleStatus"></div>
+    </div>
+  </div>
+
   <p class="status">Live mirror of the board menu (tap an item to launch it).
-  Selecting anything except Detector/Back/Main Menu stops the detector first —
-  the radio has one owner at a time. Tools with their own screens, keyboard or
-  file picker show as “running” here; use Back/Home to leave them. Dedicated
-  phone panels exist for the detector; other tools are headless-limited.</p>
+  “Main Menu” entries are hidden here — the Home button does that job. Selecting
+  anything except Detector stops the detector first. Tools without a dedicated
+  panel are driven through the screen mirror + Back/Home/Select/Up/Down.</p>
 </section>
 
 <!-- ================= Files ================= -->
@@ -326,7 +411,7 @@
   </div>
   <div id="log"></div>
   <p class="status">Every line to/from the board. ↑/↓ for history. JSON API:
-  <span class="mac">sys, menu, files, cfg/settings, detector</span> — see docs/DETECTOR.md.</p>
+  <span class="mac">sys, menu, files, cfg/settings, detector, screen, tool</span> — see docs/DETECTOR.md.</p>
 </section>
 </main>
 <script>
@@ -371,13 +456,17 @@ const b64dec = s => new TextDecoder().decode(b64decodeBytes(s));
 
 // ---- tabs ----
 const TABS = ["Detector", "Navigator", "Files", "System", "Terminal"];
+let currentTab = "Detector";
 function showTab(name) {
+  currentTab = name;
   for (const t of TABS) {
     $("tab" + t).className = t === name ? "active" : "";
     $("tab" + t).ariaPressed = t === name ? "true" : "false";
     $("panel" + t).className = "panel" + (t === name ? " active" : "");
   }
-  if (name === "Navigator" && connectedNow()) send("menu get");
+  if (name === "Navigator" && connectedNow()) { send("menu get"); send("tool status"); }
+  updateScreenStream();  // stream on in Navigator, off elsewhere (no wasted USB)
+  if (name === "Navigator" && connectedNow() && screenOn) send("screen get");
   if (name === "Files" && connectedNow()) fsList();
   if (name === "System" && connectedNow()) { send("sys info"); }
 }
@@ -442,6 +531,8 @@ setInterval(() => { if (lastHuntMs && Date.now() - lastHuntMs > 3000) { $("huntf
 
 const CONNECTED_IDS = ["start","stop","refresh","clear","filter","huntmac","hunt","huntoff",
   "menuRefresh","navUp","navDown","navSelect","navBack","navHome",
+  "screenToggle","toolSdr","toolChannel","toolSniffer","toolEvilportal","toolBle",
+  "toolStop","sdrFreqDown","sdrFreqUp",
   "fsSelect","fsUp","fsRefresh","fsNewName","fsMkdir","fsUpload",
   "sysRefresh","sysReboot","cfgLoad","cfgSave","cfgBright","cfgDimmer","cfgTmz","cfgDst",
   "cfgClock24","cfgSound","cfgSoundVol","cfgWifiStart","cfgStartup","cfgDev","cfgMenuStyle",
@@ -456,8 +547,8 @@ function setUi(connected) {
   $("demo").disabled = connected && !demoBoard;
   setPressed($("connect"), connected && !demoBoard);
   setPressed($("demo"), !!demoBoard);
-  if (!connected) { scanRunning = false; huntMacActive = null; }
-  updateScanUi(); updateSelectUi(); updateToggleUi();
+  if (!connected) { scanRunning = false; huntMacActive = null; resetScreenToolUi(); }
+  updateScanUi(); updateSelectUi(); updateToggleUi(); updateToolUi(); updateMirrorUi();
   $("conn").textContent = demoBoard ? "DEMO MODE — simulated board"
     : connected ? "connected via " + (transportKind === "webserial" ? "Web Serial" : "WebUSB")
     : "not connected";
@@ -617,25 +708,31 @@ function drawHuntGraph() {
 
 // ---- Navigator ----
 let menuSnap = null;
+let menuRunning = "";
+const isMainMenuLabel = label => String(label || "").trim().toLowerCase() === "main menu";
 function renderMenu(j) {
   menuSnap = j;
+  menuRunning = j.running || "";
   $("menuTitle").textContent = j.title || "Menu";
   $("menuState").textContent = j.active
     ? "seq " + j.seq + " · highlighted #" + j.index
     : j.running ? "running: " + j.running + " (Back/Home to leave)" : "no menu active";
   const list = $("menuList");
   list.innerHTML = "";
+  updateToolUi(); updateMirrorUi();
   if (!j.active) {
     const div = document.createElement("div");
     div.className = "status";
     div.textContent = j.running
-      ? "“" + j.running + "” is running headless. Its own screen/keyboard/file-picker " +
-        "isn't mirrored; Back/Home below still work."
+      ? "“" + j.running + "” is running — see the screen mirror / tool panel below. " +
+        "Back/Home above still work."
       : "No menu yet — board may still be booting. Tap Refresh.";
     list.appendChild(div);
     return;
   }
-  for (const o of j.options || []) {
+  // "Main Menu" entries are hidden (Home button covers it) but the
+  // firmware index o.n is kept verbatim for select commands.
+  for (const o of (j.options || []).filter(o => !isMainMenuLabel(o.label))) {
     const btn = document.createElement("button");
     btn.className = "menuitem" + (o.n === j.index ? " cursor" : "");
     btn.textContent = (o.n === j.index ? "▶ " : "") + o.label + (o.selected ? " ✓" : "");
@@ -651,6 +748,465 @@ $("navDown").onclick = () => send("menu down");
 $("navSelect").onclick = () => send("menu select");
 $("navBack").onclick = () => send("menu back");
 $("navHome").onclick = () => send("menu home");
+
+// ---- Screen mirror (tft_logger binlog) + dedicated tool panels ----
+// Protocol: `screen stream on|off`, `screen get` ->
+// {ok,cmd:"screen.get",seq,w,h,data:<b64 binlog>}; unsolicited
+// {ev:"screen",seq,w,h,data} <=4Hz when changed. Binlog packets are
+// Bruce tft_logger packets [0xAA, size, fn, ...uint16BE fields...],
+// fn codes 0-21 + 99 (SCREEN_INFO). Parser/renderer ported from
+// embedded_resources/web_interface/index.js renderTFT/byteToObject,
+// adapted: fn18 images render as placeholders (no file fetch over
+// USB), fn19 DRAWPIXEL is handled (the reference keysMap omits it and
+// would throw), coordinate fields are read signed (off-screen draws),
+// malformed packets are skipped/resynced instead of aborting the frame.
+const BINLOG_KEYS = {
+  0: ["fg"], 1: ["x","y","w","h","fg"], 2: ["x","y","w","h","fg"],
+  3: ["x","y","w","h","r","fg"], 4: ["x","y","w","h","r","fg"],
+  5: ["x","y","r","fg"], 6: ["x","y","r","fg"],
+  7: ["x","y","x2","y2","x3","y3","fg"], 8: ["x","y","x2","y2","x3","y3","fg"],
+  9: ["x","y","rx","ry","fg"], 10: ["x","y","rx","ry","fg"],
+  11: ["x","y","x1","y1","fg"],
+  12: ["x","y","r","ir","startAngle","endAngle","fg","bg"],
+  13: ["x","y","bx","by","wd","fg","bg"],
+  14: ["x","y","size","fg","bg","txt"], 15: ["x","y","size","fg","bg","txt"],
+  16: ["x","y","size","fg","bg","txt"], 17: ["x","y","size","fg","bg","txt"],
+  18: ["x","y","center","ms","fs","file"], 19: ["x","y","fg"],
+  20: ["x","y","h","fg"], 21: ["x","y","w","fg"], 99: ["w","h","rotation"],
+};
+const BINLOG_SIGNED = new Set(["x","y","x1","y1","x2","y2","x3","y3","w","h",
+  "r","rx","ry","ir","bx","by","wd","center","ms"]);
+function parseBinlog(data) {
+  const ops = [];
+  let off = 0, errors = 0;
+  while (off < data.length) {
+    if (data[off] !== 0xAA) {           // resync to next packet header
+      const next = data.indexOf(0xAA, off + 1);
+      errors++;
+      if (next < 0) break;
+      off = next;
+      continue;
+    }
+    if (off + 3 > data.length) { errors++; break; }   // truncated header
+    const size = data[off + 1], fn = data[off + 2];
+    if (size < 3 || off + size > data.length) { errors++; break; }
+    const keys = BINLOG_KEYS[fn];
+    if (!keys) { errors++; off += size; continue; }   // unknown fn: skip
+    let pos = off + 3, left = size - 3, ok = true;
+    const op = { fn };
+    for (const key of keys) {
+      if (key === "txt" || key === "file") {
+        op[key] = new TextDecoder().decode(data.subarray(pos, pos + left));
+        pos += left; left = 0;
+      } else if (key === "rotation" || key === "fs") {
+        if (left < 1) { ok = false; break; }
+        op[key] = data[pos++]; left -= 1;
+      } else {
+        if (left < 2) { ok = false; break; }
+        let v = (data[pos] << 8) | data[pos + 1];
+        pos += 2; left -= 2;
+        if (BINLOG_SIGNED.has(key) && v > 32767) v -= 65536;
+        op[key] = v;
+      }
+    }
+    if (ok) ops.push(op); else errors++;
+    off += size;
+  }
+  return { ops, errors };
+}
+const color565css = v => {
+  const n = Number(v) || 0;
+  return "rgb(" + Math.round(((n >> 11) & 31) * 255 / 31) + "," +
+    Math.round(((n >> 5) & 63) * 255 / 63) + "," +
+    Math.round((n & 31) * 255 / 31) + ")";
+};
+let screenOn = true;            // mirror toggle (default on)
+let screenStreamSent = false;   // firmware stream currently enabled by us
+const screenState = { seq: -1, w: 240, h: 135, frames: 0, texts: [], errors: 0 };
+function updateMirrorUi() {
+  const btn = $("screenToggle");
+  btn.textContent = "🖥 Screen mirror: " + (screenOn ? "on" : "off");
+  setPressed(btn, screenOn && connectedNow());
+  $("screenWrap").style.display = screenOn && connectedNow() ? "block" : "none";
+  if (!connectedNow()) $("screenState").textContent = "not connected";
+  else if (!screenOn) $("screenState").textContent = "mirror off (stream stopped)";
+  else if (!screenState.frames) $("screenState").textContent = "waiting for first frame…";
+}
+function updateScreenStream() {
+  const want = connectedNow() && currentTab === "Navigator" && screenOn &&
+    !document.hidden;
+  if (want && !screenStreamSent) {
+    screenStreamSent = true;
+    screenState.seq = -1;       // accept the next frame whatever its seq
+    send("screen stream on");
+  } else if (!want && screenStreamSent) {
+    screenStreamSent = false;
+    if (connectedNow()) send("screen stream off");
+  }
+  updateMirrorUi();
+}
+if (document.addEventListener)
+  document.addEventListener("visibilitychange", updateScreenStream);
+$("screenToggle").onclick = () => {
+  screenOn = !screenOn;
+  updateScreenStream();
+  if (screenOn && connectedNow()) send("screen get");
+};
+function renderScreenOps(ops) {
+  const cv = $("screenCanvas");
+  if (!cv.getContext) return;
+  const ctx = cv.getContext("2d");
+  if (!ctx) return;
+  const roundRectPath = o => {
+    const r = Math.max(0, Math.min(o.r || 0, o.w / 2, o.h / 2));
+    ctx.beginPath();
+    ctx.moveTo(o.x + r, o.y);
+    ctx.arcTo(o.x + o.w, o.y, o.x + o.w, o.y + o.h, r);
+    ctx.arcTo(o.x + o.w, o.y + o.h, o.x, o.y + o.h, r);
+    ctx.arcTo(o.x, o.y + o.h, o.x, o.y, r);
+    ctx.arcTo(o.x, o.y, o.x + o.w, o.y, r);
+    ctx.closePath();
+  };
+  const texts = [];
+  for (const o of ops) {
+    ctx.lineWidth = 1;
+    switch (o.fn) {
+      case 99:  // SCREEN_INFO: size the canvas (CSS scales to phone width)
+        if (o.w > 0 && o.h > 0) {
+          screenState.w = o.w; screenState.h = o.h;
+          if (cv.width !== o.w) cv.width = o.w;
+          if (cv.height !== o.h) cv.height = o.h;
+        }
+        ctx.fillStyle = "#000"; ctx.fillRect(0, 0, cv.width, cv.height);
+        break;
+      case 0:
+        ctx.fillStyle = color565css(o.fg); ctx.fillRect(0, 0, cv.width, cv.height);
+        break;
+      case 1: ctx.strokeStyle = color565css(o.fg); ctx.strokeRect(o.x, o.y, o.w, o.h); break;
+      case 2: ctx.fillStyle = color565css(o.fg); ctx.fillRect(o.x, o.y, o.w, o.h); break;
+      case 3: ctx.strokeStyle = color565css(o.fg); roundRectPath(o); ctx.stroke(); break;
+      case 4: ctx.fillStyle = color565css(o.fg); roundRectPath(o); ctx.fill(); break;
+      case 5: case 6:
+        ctx.beginPath(); ctx.arc(o.x, o.y, Math.max(0, o.r), 0, Math.PI * 2);
+        if (o.fn === 5) { ctx.strokeStyle = color565css(o.fg); ctx.stroke(); }
+        else { ctx.fillStyle = color565css(o.fg); ctx.fill(); }
+        break;
+      case 7: case 8:
+        ctx.beginPath(); ctx.moveTo(o.x, o.y); ctx.lineTo(o.x2, o.y2);
+        ctx.lineTo(o.x3, o.y3); ctx.closePath();
+        if (o.fn === 7) { ctx.strokeStyle = color565css(o.fg); ctx.stroke(); }
+        else { ctx.fillStyle = color565css(o.fg); ctx.fill(); }
+        break;
+      case 9: case 10:
+        ctx.beginPath();
+        if (ctx.ellipse) ctx.ellipse(o.x, o.y, Math.max(0, o.rx), Math.max(0, o.ry), 0, 0, Math.PI * 2);
+        else ctx.arc(o.x, o.y, Math.max(0, o.rx), 0, Math.PI * 2);
+        if (o.fn === 9) { ctx.strokeStyle = color565css(o.fg); ctx.stroke(); }
+        else { ctx.fillStyle = color565css(o.fg); ctx.fill(); }
+        break;
+      case 11:
+        ctx.strokeStyle = color565css(o.fg); ctx.beginPath();
+        ctx.moveTo(o.x, o.y); ctx.lineTo(o.x1, o.y1); ctx.stroke();
+        break;
+      case 12: {  // DRAWARC
+        ctx.strokeStyle = color565css(o.fg);
+        ctx.lineWidth = Math.max(1, o.r - o.ir);
+        ctx.beginPath();
+        ctx.arc(o.x, o.y, Math.max(0, (o.r + o.ir) / 2),
+          (o.startAngle + 90) * Math.PI / 180, (o.endAngle + 90) * Math.PI / 180);
+        ctx.stroke(); ctx.lineWidth = 1;
+        break;
+      }
+      case 13:
+        ctx.strokeStyle = color565css(o.fg); ctx.lineWidth = Math.max(1, o.wd);
+        ctx.beginPath(); ctx.moveTo(o.x, o.y); ctx.lineTo(o.bx, o.by); ctx.stroke();
+        ctx.lineWidth = 1;
+        break;
+      case 14: case 15: case 16: case 17: {  // centre/right/left/print text
+        const txt = String(o.txt || "").replaceAll("\\n", "").replace(/[\r\n]/g, "");
+        if (txt) texts.push(txt);
+        const size = Math.max(1, o.size || 1);
+        const fw = size === 3 ? 13.5 : size === 2 ? 9 : 4.5 * size;
+        const bg = o.bg === o.fg ? 0 : o.bg;
+        ctx.fillStyle = color565css(bg);
+        const ox = o.fn === 15 ? txt.length * fw : o.fn === 14 ? txt.length * fw / 2 : 0;
+        ctx.fillRect(o.x - ox, o.y, txt.length * fw, size * 8);
+        ctx.fillStyle = color565css(o.fg);
+        ctx.font = (size * 8) + "px monospace";
+        ctx.textBaseline = "top";
+        ctx.textAlign = o.fn === 14 ? "center" : o.fn === 15 ? "right" : "left";
+        ctx.fillText(txt, o.x, o.y);
+        break;
+      }
+      case 18: {  // DRAWIMAGE: placeholder, never fetched over USB
+        const name = String(o.file || "image").split("/").pop() || "image";
+        const w = Math.min(cv.width, Math.max(64, name.length * 7 + 16)), h = 30;
+        const x = o.center === 1 ? Math.max(0, (cv.width - w) / 2) : o.x;
+        const y = o.center === 1 ? Math.max(0, (cv.height - h) / 2) : o.y;
+        ctx.strokeStyle = "#22c55e"; ctx.fillStyle = "#0e1620";
+        ctx.fillRect(x, y, w, h); ctx.strokeRect(x, y, w, h);
+        ctx.fillStyle = "#9fb0c0"; ctx.font = "10px monospace";
+        ctx.textBaseline = "top"; ctx.textAlign = "left";
+        ctx.fillText("🖼 " + name, x + 6, y + 9);
+        texts.push("[image " + name + "]");
+        break;
+      }
+      case 19: ctx.fillStyle = color565css(o.fg); ctx.fillRect(o.x, o.y, 1, 1); break;
+      case 20: ctx.fillStyle = color565css(o.fg); ctx.fillRect(o.x, o.y, 1, o.h); break;
+      case 21: ctx.fillStyle = color565css(o.fg); ctx.fillRect(o.x, o.y, o.w, 1); break;
+    }
+  }
+  screenState.texts = texts;
+}
+function handleScreen(j, force) {
+  if (!j || j.ok === false) {
+    if (j && j.error) $("screenState").textContent = "screen: " + j.error;
+    return;
+  }
+  const seq = typeof j.seq === "number" ? j.seq : null;
+  if (!force && seq !== null && screenState.seq >= 0 && seq <= screenState.seq)
+    return;  // stale/duplicate streamed frame
+  let bytes;
+  try { bytes = b64decodeBytes(j.data || ""); }
+  catch { $("screenState").textContent = "screen: bad base64 frame"; return; }
+  const cv = $("screenCanvas");
+  if (j.w > 0 && j.h > 0) {
+    screenState.w = j.w; screenState.h = j.h;
+    if (cv.width !== j.w) cv.width = j.w;
+    if (cv.height !== j.h) cv.height = j.h;
+  }
+  const { ops, errors } = parseBinlog(bytes);
+  renderScreenOps(ops);
+  if (seq !== null) screenState.seq = Math.max(screenState.seq, seq);
+  screenState.frames++;
+  screenState.errors += errors;
+  $("screenState").textContent = "seq " + (seq === null ? "?" : seq) + " · " +
+    screenState.w + "×" + screenState.h + " · frame " + screenState.frames +
+    (demoBoard ? " · DEMO" : "");
+  updateMirrorUi();
+}
+
+// ---- dedicated tool panels ----
+// `tool status|start <sdr|channel|sniffer|evilportal|ble>|stop|
+//  set <key> <value>`; panel data arrives as {ev:"tool",tool,running,...}.
+const TOOLS = {
+  sdr:        { label: "SDR Spectrum",     btn: "toolSdr",        panel: "toolPanelSdr" },
+  channel:    { label: "Channel Analyzer", btn: "toolChannel",    panel: "toolPanelChannel" },
+  sniffer:    { label: "Sniffer",          btn: "toolSniffer",    panel: "toolPanelSniffer" },
+  evilportal: { label: "Evil Portal",      btn: "toolEvilportal", panel: "toolPanelEvilportal" },
+  ble:        { label: "BLE Scan",         btn: "toolBle",        panel: "toolPanelBle" },
+};
+// Menu labels that map onto a dedicated panel (auto-show on menu launch,
+// even before the first panel event arrives).
+const MENU_TOOL_PANELS = { "Sniffer": "sniffer", "Evil Portal": "evilportal",
+  "BLE Scan": "ble", "SDR Spectrum": "sdr", "Channel Analyzer": "channel" };
+const toolState = { tool: "", running: false, hint: "", data: {} };
+let waterfallRows = 0;
+function effectiveTool() {
+  if (toolState.running && TOOLS[toolState.tool]) return toolState.tool;
+  return MENU_TOOL_PANELS[menuRunning] || "";
+}
+function updateToolUi() {
+  const eff = effectiveTool();
+  for (const [name, t] of Object.entries(TOOLS)) {
+    setPressed($(t.btn), eff === name && connectedNow());
+    $(t.panel).style.display = eff === name && connectedNow() ? "block" : "none";
+  }
+  setPressed($("toolStop"), connectedNow() && !eff);
+  const hint = toolState.hint ? " " + toolState.hint : "";
+  $("toolState").textContent = !connectedNow()
+    ? "Not connected."
+    : eff
+      ? "▶ " + TOOLS[eff].label + " running — detector stopped (radio has one owner)." + hint
+      : menuRunning
+        ? "▶ " + menuRunning + " running (no dedicated panel — use the screen mirror)." + hint
+        : "No tool running. Starting a panel stops the detector — the radio has one owner at a time." + hint;
+}
+function resetScreenToolUi() {
+  screenStreamSent = false;
+  screenState.seq = -1; screenState.frames = 0; screenState.texts = [];
+  toolState.tool = ""; toolState.running = false; toolState.hint = "";
+  toolState.data = {}; waterfallRows = 0; menuRunning = "";
+}
+function startTool(name) { send("tool start " + name); }
+for (const [name, t] of Object.entries(TOOLS))
+  $(t.btn).onclick = () => startTool(name);
+$("toolStop").onclick = () => send("tool stop");
+$("sdrFreqDown").onclick = () => send("tool set freq_down 1");
+$("sdrFreqUp").onclick = () => send("tool set freq_up 1");
+
+const clamp100 = v => Math.max(0, Math.min(100, Number(v) || 0));
+function renderSdr(j) {
+  const bins = (Array.isArray(j.bins) ? j.bins : []).map(clamp100);
+  if (typeof j.freqMHz === "number")
+    $("sdrFreq").textContent = j.freqMHz.toFixed(2) + " MHz";
+  const cv = $("sdrSpectrum");
+  if (cv.getContext) {
+    const ctx = cv.getContext("2d");
+    if (ctx) {
+      const W = cv.width, H = cv.height;
+      ctx.fillStyle = "#070b10"; ctx.fillRect(0, 0, W, H);
+      ctx.strokeStyle = "#1f2937";
+      for (const pct of [25, 50, 75]) {
+        const y = H - pct / 100 * H;
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+      }
+      if (bins.length) {
+        ctx.strokeStyle = "#22c55e"; ctx.lineWidth = 2; ctx.beginPath();
+        bins.forEach((v, i) => {
+          const x = bins.length > 1 ? i / (bins.length - 1) * W : 0;
+          const y = H - v / 100 * H;
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke(); ctx.lineWidth = 1;
+      }
+    }
+  }
+  const wf = $("sdrWaterfall");
+  if (wf.getContext && bins.length) {
+    const ctx = wf.getContext("2d");
+    if (ctx) {
+      if (ctx.drawImage) ctx.drawImage(wf, 0, 1);  // scroll history down
+      const bw = wf.width / bins.length;
+      bins.forEach((v, i) => {
+        ctx.fillStyle = "hsl(" + Math.round(240 - v * 2.4) + ",90%," +
+          Math.round(6 + v * 0.5) + "%)";
+        ctx.fillRect(i * bw, 0, Math.ceil(bw), 1);
+      });
+      waterfallRows++;
+    }
+  }
+  const peak = bins.length ? Math.max(...bins) : 0;
+  $("sdrStatus").textContent = bins.length + " bins · peak " + Math.round(peak) +
+    "% · waterfall " + waterfallRows + " rows" + (demoBoard ? " · DEMO data" : "");
+}
+function renderChannel(j) {
+  const load = Array.isArray(j.load) ? j.load : [];
+  const peak = Array.isArray(j.peak) ? j.peak : [];
+  const rssi = Array.isArray(j.rssi) ? j.rssi : [];
+  const box = $("channelBars");
+  box.innerHTML = "";
+  for (let i = 0; i < 11; i++) {
+    const row = document.createElement("div");
+    row.className = "chanrow";
+    const lab = document.createElement("span");
+    lab.textContent = "ch " + (i + 1) + (j.ch === i + 1 ? " ▶" : "");
+    const bar = document.createElement("div");
+    bar.className = "chanbar";
+    const fill = document.createElement("div");
+    fill.className = "chanload";
+    fill.style.width = clamp100(load[i]) + "%";
+    const tick = document.createElement("div");
+    tick.className = "chanpeak";
+    tick.style.left = clamp100(peak[i]) + "%";
+    bar.appendChild(fill); bar.appendChild(tick);
+    const val = document.createElement("span");
+    val.textContent = Math.round(clamp100(load[i])) + "% · pk " +
+      Math.round(clamp100(peak[i])) + "% · " + (Number(rssi[i]) || 0) + " dBm";
+    row.appendChild(lab); row.appendChild(bar); row.appendChild(val);
+    box.appendChild(row);
+  }
+  $("channelStatus").textContent = "scanning ch " + (j.ch || "?") +
+    " · bar = load, yellow tick = peak" + (demoBoard ? " · DEMO data" : "");
+}
+function renderSniffer(j) {
+  const stats = [["Packets", j.packets], ["EAPOL", j.eapol],
+    ["Handshakes", j.handshakes], ["Deauth", j.deauth],
+    ["Beacons", j.beacons], ["Channel", j.channel], ["Mode", j.mode]];
+  const box = $("snifferStats");
+  box.innerHTML = "";
+  for (const [label, value] of stats) {
+    const div = document.createElement("div");
+    div.className = "stat";
+    const b = document.createElement("b");
+    b.textContent = value === undefined || value === null ? "—" : String(value);
+    const span = document.createElement("span");
+    span.textContent = label;
+    div.appendChild(b); div.appendChild(span);
+    box.appendChild(div);
+  }
+  $("snifferStatus").textContent = "ch " + (j.channel ?? "?") + " · mode " +
+    (j.mode || "?") + (demoBoard ? " · DEMO data" : "");
+}
+function renderEvilportal(j) {
+  $("evilTitle").textContent = "Evil Portal" + (j.ssid ? " · " + j.ssid : "");
+  $("evilStatus").textContent = "SSID " + (j.ssid || "—") + " · clients " +
+    (j.clients ?? 0) + " · victims " + (j.victims ?? 0) +
+    (demoBoard ? " · DEMO data" : "");
+  const box = $("evilCreds");
+  box.innerHTML = "";
+  const creds = Array.isArray(j.creds) ? j.creds : [];
+  if (!creds.length) {
+    const div = document.createElement("div");
+    div.className = "status"; div.textContent = "None yet.";
+    box.appendChild(div);
+    return;
+  }
+  for (const c of creds) {
+    const row = document.createElement("div");
+    row.className = "listrow";
+    const a = document.createElement("span"); a.textContent = c.ssid || "";
+    const b = document.createElement("span"); b.className = "mac";
+    b.textContent = c.password || "";
+    row.appendChild(a); row.appendChild(b);
+    box.appendChild(row);
+  }
+}
+function renderBle(j) {
+  const devices = (Array.isArray(j.devices) ? [...j.devices] : [])
+    .sort((a, b) => (Number(b.rssi) || 0) - (Number(a.rssi) || 0));
+  const box = $("bleList");
+  box.innerHTML = "";
+  if (!devices.length) {
+    const div = document.createElement("div");
+    div.className = "status"; div.textContent = "No devices heard yet.";
+    box.appendChild(div);
+  }
+  for (const d of devices) {
+    const row = document.createElement("div");
+    row.className = "listrow";
+    const a = document.createElement("span");
+    a.textContent = d.name || "(unnamed)";
+    const b = document.createElement("span"); b.className = "mac";
+    b.textContent = (d.mac || "") + "  " + (Number(d.rssi) || 0) + " dBm";
+    row.appendChild(a); row.appendChild(b);
+    box.appendChild(row);
+  }
+  $("bleStatus").textContent = devices.length + " devices, strongest first" +
+    (demoBoard ? " · DEMO data" : "");
+}
+const TOOL_RENDERERS = { sdr: renderSdr, channel: renderChannel,
+  sniffer: renderSniffer, evilportal: renderEvilportal, ble: renderBle };
+function handleToolEvent(j) {
+  if (!TOOLS[j.tool]) return;
+  toolState.tool = j.tool;
+  toolState.running = !!j.running;
+  if (j.hint) toolState.hint = j.hint;
+  if (j.running) {
+    toolState.data[j.tool] = j;
+    scanRunning = false; updateScanUi();   // arbitration: detector stopped
+    TOOL_RENDERERS[j.tool](j);
+  }
+  updateToolUi(); updateMirrorUi();
+}
+function handleToolReply(j) {
+  resolvePending(j);
+  if (!j.ok) {
+    toolState.hint = j.error || j.hint || "";
+    log("error: " + (j.error || "tool command failed"), "err");
+    updateToolUi();
+    return;
+  }
+  if (j.hint) toolState.hint = j.hint;
+  if (TOOLS[j.tool]) toolState.tool = j.tool;
+  if (typeof j.running === "boolean") {
+    toolState.running = j.running;
+    if (j.running) { scanRunning = false; updateScanUi(); }
+  }
+  if (j.tool === "sdr" && typeof j.freqMHz === "number")
+    $("sdrFreq").textContent = j.freqMHz.toFixed(2) + " MHz";
+  updateToolUi(); updateMirrorUi();
+}
 
 // ---- Files ----
 let fsCwd = "/";
@@ -950,9 +1506,15 @@ $("termClear").onclick = () => { logEl.innerHTML = ""; };
 
 // ---- incoming line routing ----
 function handleLine(line) {
-  log(line);
   let j;
-  try { j = JSON.parse(line); } catch { return; }
+  try { j = JSON.parse(line); } catch { log(line); return; }
+  // Screen frames / panel events are big; log a summary, not the payload.
+  if (j.ev === "screen" || j.cmd === "screen.get")
+    log("[screen seq=" + j.seq + " " + j.w + "x" + j.h + " b64 " +
+        String(j.data || "").length + " chars]");
+  else if (j.ev === "tool")
+    log("[tool " + j.tool + (j.running ? " running" : " stopped") + "]");
+  else log(line);
   if (j.ev === "detect" || j.ev === "lost") {
     const key = j.mac + "|" + j.type;
     if (j.ev === "detect") { j._t = Date.now(); detections.set(key, j); }
@@ -970,6 +1532,18 @@ function handleLine(line) {
     drawHuntGraph();
   } else if (j.ev === "menu") {
     renderMenu(j);
+  } else if (j.ev === "screen") {
+    handleScreen(j, false);
+  } else if (j.ev === "tool") {
+    handleToolEvent(j);
+  } else if (j.cmd === "screen.get") {
+    resolvePending(j);
+    handleScreen(j, true);   // explicit request: render even if seq repeats
+  } else if (j.cmd && j.cmd.startsWith("screen.")) {
+    resolvePending(j);
+    if (!j.ok) { log("error: " + j.error, "err"); $("screenState").textContent = "screen: " + j.error; }
+  } else if (j.cmd && j.cmd.startsWith("tool.")) {
+    handleToolReply(j);
   } else if (Array.isArray(j.detections)) {
     detections.clear();
     for (const d of j.detections) { d._t = Date.now() - (d.ageMs||0); detections.set(d.mac+"|"+d.type, d); }
@@ -1026,9 +1600,9 @@ const DEMO_SCENARIO = [
 ];
 const DEMO_MENUS = {
   "Main Menu": { type: 0, items: ["WiFi", "Bluetooth", "RF", "Files", "Config"] },
-  "WiFi": { type: 1, items: ["Detector", "Sniffer", "Evil Portal", "Config", "Main Menu"] },
+  "WiFi": { type: 1, items: ["Detector", "Sniffer", "Evil Portal", "Channel Analyzer", "Config", "Main Menu"] },
   "Bluetooth": { type: 1, items: ["BLE Scan", "BLE Spam", "Main Menu"] },
-  "RF": { type: 1, items: ["SubGHz RX", "SubGHz TX", "Main Menu"] },
+  "RF": { type: 1, items: ["SDR Spectrum", "SubGHz RX", "SubGHz TX", "Main Menu"] },
   "Files": { type: 1, items: ["LittleFS", "SD Card", "Main Menu"] },
   "Config": { type: 1, items: ["Display & UI", "WiFi Config", "Power Menu", "Back"] },
 };
@@ -1062,10 +1636,13 @@ function demoMenuObj(ev) {
 }
 function demoMenuChanged() {
   demoBoard.menuSeq++;
+  demoBoard.screenDirty = true;
   if (demoBoard.menuStream) demoEmit(demoMenuObj(true));
+  demoMaybeScreen();
 }
 function demoSelect(n) {
   const b = demoBoard, label = DEMO_MENUS[b.menuTitle].items[n];
+  if (MENU_TOOL_PANELS[label]) { demoStartTool(MENU_TOOL_PANELS[label]); return; }
   if (label === "Main Menu" || label === "Back") {
     b.menuTitle = "Main Menu"; b.menuIndex = 0; b.menuActive = true; b.menuRunning = "";
   } else if (DEMO_MENUS[label]) {
@@ -1076,6 +1653,157 @@ function demoSelect(n) {
     b.menuActive = false; b.menuRunning = label;
     if (label === "Detector") b.running = true;
   }
+  demoMenuChanged();
+}
+
+// ---- demo screen mirror + tool panels (simulated, clearly fake) ----
+function demoPkt(fn, fields, extra) {
+  const tail = extra ? (typeof extra === "string"
+    ? new TextEncoder().encode(extra) : extra) : new Uint8Array(0);
+  const out = new Uint8Array(3 + fields.length * 2 + tail.length);
+  out[0] = 0xAA; out[1] = out.length; out[2] = fn;
+  fields.forEach((v, i) => { out[3 + i * 2] = (v >> 8) & 255; out[4 + i * 2] = v & 255; });
+  out.set(tail, 3 + fields.length * 2);
+  return out;
+}
+function demoToolData(name) {
+  const b = demoBoard, t = b.toolTick;
+  if (name === "sdr") {
+    const bins = [];
+    for (let i = 0; i < 128; i++) {
+      const peak1 = 82 * Math.exp(-Math.pow(i - (42 + 12 * Math.sin(t / 6)), 2) / 30);
+      const peak2 = 52 * Math.exp(-Math.pow(i - 96, 2) / 18);
+      bins.push(Math.max(0, Math.min(100, Math.round(
+        9 + 5 * Math.sin(i / 5 + t) + peak1 + peak2))));
+    }
+    return { freqMHz: b.sdrFreq, bins };
+  }
+  if (name === "channel") {
+    const load = [], rssi = [];
+    for (let i = 0; i < 11; i++) {
+      const v = Math.max(2, Math.min(98, Math.round(
+        14 + 68 * Math.exp(-Math.pow(i - 5, 2) / 7) * (0.72 + 0.28 * Math.sin(t / 4)) +
+        22 * Math.exp(-Math.pow(i - 0, 2) / 3) + 6 * Math.sin(i * 2 + t))));
+      load.push(v);
+      b.channelPeak[i] = Math.max(v, Math.round(b.channelPeak[i] * 0.96));
+      rssi.push(-96 + Math.round(v * 0.52));
+    }
+    return { ch: (t % 11) + 1, load, peak: [...b.channelPeak], rssi };
+  }
+  if (name === "sniffer") {
+    const c = b.sniffer;
+    return { packets: c.packets, eapol: c.eapol, handshakes: c.handshakes,
+      deauth: c.deauth, channel: (t % 13) + 1, mode: "hop", beacons: c.beacons };
+  }
+  if (name === "evilportal") {
+    const creds = [];
+    if (t >= 8) creds.push({ ssid: "HomeWiFi", password: "demo-password-1" });
+    if (t >= 16) creds.push({ ssid: "CoffeeShop", password: "demo-password-2" });
+    return { ssid: "FreeWiFi", clients: Math.min(5, Math.floor(t / 3)),
+      victims: Math.min(3, Math.floor(t / 6)), creds };
+  }
+  if (name === "ble") {
+    const base = [
+      ["Demo AirTag", "7C:2F:80:44:55:66", -58], ["Demo Watch", "38:47:12:AA:10:01", -66],
+      ["", "C8:5B:76:20:30:40", -74], ["Demo Speaker", "00:25:DF:AA:BB:CC", -81],
+      ["Demo Tag", "9C:8E:CD:12:34:56", -88],
+    ];
+    const devices = base.slice(0, t >= 6 ? 5 : 3).map(([name, mac, r], i) =>
+      ({ name, mac, rssi: r + Math.round(4 * Math.sin(t / 3 + i * 2)) }));
+    return { devices };
+  }
+  return {};
+}
+function demoEmitTool() {
+  const b = demoBoard;
+  if (!b.toolRunning) return;
+  demoEmit({ ev: "tool", tool: b.tool, running: true, ...demoToolData(b.tool) });
+}
+function demoScreenBytes() {
+  const b = demoBoard, pkts = [];
+  const GREEN = 0x07E0, WHITE = 0xFFFF, BLACK = 0, YELLOW = 0xFFE0, CYAN = 0x07FF;
+  const text = (x, y, txt, fg, bg, fn) =>
+    pkts.push(demoPkt(fn || 16, [x, y, 1, fg === undefined ? WHITE : fg,
+      bg === undefined ? BLACK : bg], txt));
+  pkts.push(demoPkt(99, [240, 135], new Uint8Array([0])));  // SCREEN_INFO
+  pkts.push(demoPkt(0, [BLACK]));                            // fill screen
+  pkts.push(demoPkt(2, [0, 0, 240, 18, GREEN]));             // header bar
+  if (b.toolRunning) {
+    const label = TOOLS[b.tool].label;
+    text(6, 5, label + " (demo)", BLACK, GREEN);
+    const d = demoToolData(b.tool);
+    if (b.tool === "sdr") {
+      text(6, 26, d.freqMHz.toFixed(2) + " MHz", YELLOW);
+      d.bins.forEach((v, i) => {
+        if (i % 2) return;
+        const h = Math.round(v / 100 * 62);
+        pkts.push(demoPkt(2, [8 + i * 1.75, 118 - h, 2, h, GREEN]));
+      });
+    } else if (b.tool === "channel") {
+      text(6, 26, "scanning ch " + d.ch, YELLOW);
+      d.load.forEach((v, i) => {
+        const h = Math.round(v / 100 * 62);
+        pkts.push(demoPkt(2, [14 + i * 19, 118 - h, 12, h, CYAN]));
+        text(16 + i * 19, 121, String(i + 1), WHITE);
+      });
+    } else if (b.tool === "sniffer") {
+      text(6, 28, "packets " + d.packets + "  eapol " + d.eapol, WHITE);
+      text(6, 46, "handshakes " + d.handshakes + "  deauth " + d.deauth, WHITE);
+      text(6, 64, "beacons " + d.beacons + "  ch " + d.channel + " " + d.mode, CYAN);
+    } else if (b.tool === "evilportal") {
+      text(6, 28, "SSID " + d.ssid, YELLOW);
+      text(6, 46, "clients " + d.clients + "  victims " + d.victims, WHITE);
+      text(6, 64, "creds captured " + d.creds.length, CYAN);
+    } else if (b.tool === "ble") {
+      d.devices.slice(0, 5).forEach((dev, i) =>
+        text(6, 28 + i * 17, (dev.name || dev.mac) + " " + dev.rssi + "dBm", WHITE));
+    }
+    // fn18 image: page must show a placeholder, not fetch it.
+    pkts.push(demoPkt(18, [188, 22, 0, 0], new Uint8Array([1, ...new TextEncoder().encode("/img/logo.png")])));
+  } else if (!b.menuActive && b.menuRunning) {
+    text(6, 5, b.menuRunning + " (demo)", BLACK, GREEN);
+    text(6, 34, "running...", WHITE);
+    text(6, 54, "Back/Home to leave", CYAN);
+  } else {
+    text(6, 5, b.menuTitle + " (demo)", BLACK, GREEN);
+    DEMO_MENUS[b.menuTitle].items.forEach((label, i) => {
+      const y = 28 + i * 17;
+      if (i === b.menuIndex) pkts.push(demoPkt(2, [4, y - 2, 180, 15, GREEN]));
+      text(10, y, label, i === b.menuIndex ? BLACK : WHITE,
+        i === b.menuIndex ? GREEN : BLACK);
+    });
+  }
+  text(234, 122, "DEMO", YELLOW, BLACK, 15);
+  const total = pkts.reduce((a, p) => a + p.length, 0);
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const p of pkts) { out.set(p, pos); pos += p.length; }
+  return out;
+}
+function demoMaybeScreen() {
+  const b = demoBoard;
+  if (!b || !b.screenStream || !b.screenDirty) return;
+  b.screenDirty = false;
+  b.screenSeq++;
+  demoEmit({ ev: "screen", seq: b.screenSeq, w: 240, h: 135,
+    data: b64encodeBytes(demoScreenBytes()) });
+}
+function demoStartTool(name) {
+  const b = demoBoard;
+  b.running = false;                 // arbitration: detector stops
+  b.tool = name; b.toolRunning = true; b.toolTick = 0;
+  b.channelPeak = Array(11).fill(0);
+  b.sniffer = { packets: 0, eapol: 0, handshakes: 0, deauth: 0, beacons: 0 };
+  b.menuActive = false; b.menuRunning = TOOLS[name].label;
+  demoEmitTool();
+  demoMenuChanged();                 // also marks screen dirty + emits
+}
+function demoStopTool() {
+  const b = demoBoard;
+  if (b.toolRunning) demoEmit({ ev: "tool", tool: b.tool, running: false });
+  b.toolRunning = false;
+  b.menuTitle = "Main Menu"; b.menuIndex = 0;
+  b.menuActive = true; b.menuRunning = "";
   demoMenuChanged();
 }
 function demoNormalize(p) {
@@ -1158,6 +1886,7 @@ function demoCommand(line) {
       reply({ ok:true, cmd:"sys.reboot" });
       b.running = false; b.menuTitle = "Main Menu"; b.menuIndex = 0;
       b.menuActive = true; b.menuRunning = ""; b.bootMs = b.elapsed;
+      b.toolRunning = false; b.screenDirty = true;
       demoMenuChanged();
       return;
     }
@@ -1193,8 +1922,11 @@ function demoCommand(line) {
     }
     if (sub === "back" || sub === "home") {
       if (b.menuRunning === "Detector") b.running = false;
-      b.menuTitle = "Main Menu"; b.menuIndex = 0; b.menuActive = true; b.menuRunning = "";
-      demoMenuChanged();
+      if (b.toolRunning) demoStopTool();
+      else {
+        b.menuTitle = "Main Menu"; b.menuIndex = 0; b.menuActive = true; b.menuRunning = "";
+        demoMenuChanged();
+      }
       return reply({ ok:true, cmd:"menu." + sub });
     }
     if (sub === "goto" || sub === "select") {
@@ -1388,13 +2120,73 @@ function demoCommand(line) {
     return err("cfg", "cfg get [full]|set <key> <b64>|wifi_list [full]|wifi_add|wifi_remove|ap|webui|colors");
   }
 
+  if (head === "screen") {
+    if (sub === "stream") {
+      const a = (t[2] || "").toLowerCase();
+      if (a !== "on" && a !== "off") return err("screen.stream", "screen stream on|off");
+      b.screenStream = a === "on";
+      if (b.screenStream) { b.screenDirty = true; queueMicrotask(() => { if (demoBoard === b) demoMaybeScreen(); }); }
+      return reply({ ok:true, cmd:"screen.stream", stream:b.screenStream });
+    }
+    if (sub === "get" || sub === "") {
+      b.screenSeq++; b.screenDirty = false;
+      return reply({ ok:true, cmd:"screen.get", seq:b.screenSeq, w:240, h:135,
+        data:b64encodeBytes(demoScreenBytes()) });
+    }
+    return err("screen", "screen stream on|off|get");
+  }
+
+  if (head === "tool") {
+    const hint = () => b.toolRunning
+      ? "detector stopped (demo); radio owned by " + TOOLS[b.tool].label
+      : "no tool running (demo)";
+    if (sub === "status" || sub === "")
+      return reply({ ok:true, cmd:"tool.status", tool:b.tool,
+        running:b.toolRunning, hint:hint() });
+    if (sub === "start") {
+      const name = (t[2] || "").toLowerCase();
+      if (!TOOLS[name])
+        return err("tool.start", "tool start <sdr|channel|sniffer|evilportal|ble>");
+      reply({ ok:true, cmd:"tool.start", tool:name, running:true,
+        hint:"detector stopped (demo); radio owned by " + TOOLS[name].label });
+      demoStartTool(name);
+      return;
+    }
+    if (sub === "stop") {
+      const was = b.tool, wasRunning = b.toolRunning || (!b.menuActive && !!b.menuRunning);
+      reply({ ok:true, cmd:"tool.stop", tool:was, running:false,
+        hint:wasRunning ? "tool stopped (demo)" : "no tool running (demo)" });
+      if (b.toolRunning) demoStopTool();
+      else if (!b.menuActive && b.menuRunning) {
+        b.menuTitle = "Main Menu"; b.menuIndex = 0; b.menuActive = true; b.menuRunning = "";
+        demoMenuChanged();
+      }
+      return;
+    }
+    if (sub === "set") {
+      const key = (t[2] || "").toLowerCase();
+      const val = parseFloat(t[3] || "1");
+      if (!b.toolRunning || b.tool !== "sdr" || !["freq_up","freq_down"].includes(key) ||
+          !(val > 0))
+        return err("tool.set", "tool set <freq_up|freq_down> <steps> (sdr panel only, demo)");
+      b.sdrFreq = Math.max(300, Math.min(928,
+        Math.round((b.sdrFreq + (key === "freq_up" ? 0.1 : -0.1) * val) * 100) / 100));
+      reply({ ok:true, cmd:"tool.set", tool:"sdr", running:true, freqMHz:b.sdrFreq });
+      demoEmitTool();
+      b.screenDirty = true; demoMaybeScreen();
+      return;
+    }
+    return err("tool", "tool status|start <sdr|channel|sniffer|evilportal|ble>|stop|set <key> <value>");
+  }
+
   // Unknown command: SimpleCLI error line (non-JSON), like firmware.
   queueMicrotask(() => { if (demoBoard === b) log('ERROR: unknown command "' + t[0] + '"'); });
 }
 function demoTick(ms) {
   const b = demoBoard;
-  if (!b || !b.running) return;
+  if (!b) return;
   for (let step = 0; step < ms; step += 250) {
+   if (b.running) {
     b.elapsed += 250;
     b.channel = (b.channel % 13) + 1;
     for (const s of b.script) {
@@ -1424,6 +2216,21 @@ function demoTick(ms) {
       const sim = [...b.store.values()].find(x => x.mac === b.huntMac);
       if (sim) demoEmit({ ev:"hunt", mac:b.huntMac, rssi:Math.round(sim.rssi) });
     }
+   }
+   if (b.toolRunning) {
+     b.toolTick++;
+     if (b.tool === "sniffer") {
+       const c = b.sniffer;
+       c.packets += 37 + (b.toolTick % 5) * 3;
+       c.beacons += 12;
+       if (b.toolTick % 3 === 0) c.eapol++;
+       if (b.toolTick % 7 === 0) c.deauth++;
+       c.handshakes = Math.floor(c.packets / 900);
+     }
+     demoEmitTool();
+     b.screenDirty = true;
+   }
+   demoMaybeScreen();
   }
 }
 async function startDemo() {
@@ -1431,6 +2238,10 @@ async function startDemo() {
   demoBoard = { running:false, elapsed:0, bootMs:0, channel:1, filter:"med", stream:true,
     huntMac:null, store:new Map(),
     menuTitle:"Main Menu", menuIndex:0, menuActive:true, menuRunning:"", menuSeq:1, menuStream:false,
+    tool:"", toolRunning:false, toolTick:0, sdrFreq:433.92,
+    channelPeak:Array(11).fill(0),
+    sniffer:{ packets:0, eapol:0, handshakes:0, deauth:0, beacons:0 },
+    screenStream:false, screenSeq:0, screenDirty:true,
     writeSession:null,
     files:{ "/bruce.conf":{ data:new TextEncoder().encode('{\n  "wifiAp": {"ssid":"BruceNet"}\n}\n') },
             "/notes.txt":{ data:new TextEncoder().encode("demo notes\nplug in the real board for real files\n") },
@@ -1455,6 +2266,8 @@ async function startDemo() {
   await send("sys info");
   await send("detector start");
   await send("detector list");
+  updateScreenStream();
+  if (currentTab === "Navigator" && screenOn) await send("screen get");
 }
 function stopDemo() {
   if (!demoBoard) return;
@@ -1510,7 +2323,9 @@ let rxBuf = "";
 const rxDecoder = new TextDecoder();
 function ingestBytes(bytes) {
   rxBuf += rxDecoder.decode(bytes, { stream: true });
-  if (rxBuf.length > 65536) rxBuf = rxBuf.slice(-4096);
+  // Screen frames are the biggest lines (binlog b64); keep plenty of
+  // headroom so a fragmented frame is never truncated mid-line.
+  if (rxBuf.length > 1048576) rxBuf = rxBuf.slice(-65536);
   let idx;
   while ((idx = rxBuf.indexOf("\n")) >= 0) {
     const line = rxBuf.slice(0, idx).trim();
@@ -1580,6 +2395,8 @@ async function postConnect(label) {
   await send("menu stream on");
   await send("menu get");
   await send("sys info");
+  updateScreenStream();
+  if (currentTab === "Navigator" && screenOn) await send("screen get");
 }
 
 async function connectWebUsb(useFilter) {

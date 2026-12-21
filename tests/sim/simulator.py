@@ -25,6 +25,7 @@ import argparse
 import base64
 import binascii
 import json
+import math
 import os
 import re
 import select
@@ -133,6 +134,19 @@ class BoardSimulator:
         self.menu_seq = 1
         self.menu_stream = False
         self._menu_events = []         # pending {"ev":"menu"} lines
+        # screen mirror + tool panel state
+        self.tool = ""
+        self.tool_running = False
+        self.tool_tick = 0
+        self.sdr_freq = 433.92
+        self._channel_peak = [0] * 11
+        self._sniffer = {"packets": 0, "eapol": 0, "handshakes": 0,
+                         "deauth": 0, "beacons": 0}
+        self._last_tool_emit = 0
+        self.screen_stream = False
+        self.screen_seq = 0
+        self._screen_dirty = True
+        self._extra_events = []        # pending tool/screen event lines
         self.files = {
             "/bruce.conf": {"data": b'{\n  "wifiAp": {"ssid":"BruceNet"}\n}\n'},
             "/notes.txt": {"data": b"demo notes\n"},
@@ -231,6 +245,22 @@ class BoardSimulator:
         # Step in 10 ms slices like detectorTaskFn's vTaskDelay(10).
         while self.now_ms < target:
             self.now_ms = min(target, self.now_ms + 10)
+            if (self.tool_running
+                    and self.now_ms - self._last_tool_emit >= 250):
+                self._last_tool_emit = self.now_ms
+                self.tool_tick += 1
+                if self.tool == "sniffer":
+                    c = self._sniffer
+                    c["packets"] += 37 + (self.tool_tick % 5) * 3
+                    c["beacons"] += 12
+                    if self.tool_tick % 3 == 0:
+                        c["eapol"] += 1
+                    if self.tool_tick % 7 == 0:
+                        c["deauth"] += 1
+                    c["handshakes"] = c["packets"] // 900
+                lines.append(self._tool_event_line())
+                self._screen_dirty = True
+            lines += self._maybe_screen()
             if not self.running:
                 continue
             if self.now_ms - self._last_hop >= DWELL_MS:
@@ -297,9 +327,9 @@ class BoardSimulator:
     # ---- phone-page API (sys/menu/files/cfg), mirrors phone_commands.cpp ----
     MENUS = {
         "Main Menu": (0, ["WiFi", "Bluetooth", "RF", "Files", "Config"]),
-        "WiFi": (1, ["Detector", "Sniffer", "Evil Portal", "Config", "Main Menu"]),
+        "WiFi": (1, ["Detector", "Sniffer", "Evil Portal", "Channel Analyzer", "Config", "Main Menu"]),
         "Bluetooth": (1, ["BLE Scan", "BLE Spam", "Main Menu"]),
-        "RF": (1, ["SubGHz RX", "SubGHz TX", "Main Menu"]),
+        "RF": (1, ["SDR Spectrum", "SubGHz RX", "SubGHz TX", "Main Menu"]),
         "Files": (1, ["LittleFS", "SD Card", "Main Menu"]),
         "Config": (1, ["Display & UI", "WiFi Config", "Power Menu", "Back"]),
     }
@@ -320,11 +350,15 @@ class BoardSimulator:
 
     def _menu_changed(self):
         self.menu_seq += 1
+        self._screen_dirty = True
         if self.menu_stream:
             self._menu_events.append(_dumps(self._menu_obj(ev=True)))
 
     def _menu_select(self, n):
         label = self.MENUS[self.menu_title][1][n]
+        if label in self.MENU_TOOL_PANELS:
+            self._start_tool(self.MENU_TOOL_PANELS[label])
+            return label
         if label in ("Main Menu", "Back"):
             self.menu_title, self.menu_index = "Main Menu", 0
             self.menu_active, self.menu_running = True, ""
@@ -392,6 +426,7 @@ class BoardSimulator:
             self.running, self.mode, self.channel = False, "stopped", 0
             self.menu_title, self.menu_index = "Main Menu", 0
             self.menu_active, self.menu_running = True, ""
+            self.tool_running = False
             self._menu_changed()
             return ['{"ok":true,"cmd":"sys.reboot"}'] + self._drain_menu_events()
         if sub not in ("info", ""):
@@ -440,9 +475,12 @@ class BoardSimulator:
         if sub in ("back", "home"):
             if self.menu_running == "Detector":
                 self.running, self.mode, self.channel = False, "stopped", 0
-            self.menu_title, self.menu_index = "Main Menu", 0
-            self.menu_active, self.menu_running = True, ""
-            self._menu_changed()
+            if self.tool_running:
+                self._stop_tool()
+            else:
+                self.menu_title, self.menu_index = "Main Menu", 0
+                self.menu_active, self.menu_running = True, ""
+                self._menu_changed()
             return [_dumps({"ok": True, "cmd": "menu." + sub})] + \
                 self._drain_menu_events()
         if sub in ("goto", "select"):
@@ -746,14 +784,282 @@ class BoardSimulator:
         return self._err("cfg", "cfg get [full]|set <key> <b64>|wifi_list "
                          "[full]|wifi_add|wifi_remove|ap|webui|colors")
 
+
+    # ---- screen mirror + dedicated tool panels ----
+    # Contract: `screen stream on|off`, `screen get` ->
+    # {ok,cmd:"screen.get",seq,w,h,data:<b64 tft_logger binlog>};
+    # unsolicited {ev:"screen",seq,w,h,data} <=4Hz when changed.
+    # `tool status|start <sdr|channel|sniffer|evilportal|ble>|stop|
+    #  set <key> <value>`; panel data as {ev:"tool",tool,running,...}.
+    TOOLS = {
+        "sdr": "SDR Spectrum", "channel": "Channel Analyzer",
+        "sniffer": "Sniffer", "evilportal": "Evil Portal", "ble": "BLE Scan",
+    }
+    MENU_TOOL_PANELS = {v: k for k, v in TOOLS.items()}
+    SCREEN_W, SCREEN_H = 240, 135
+
+    @staticmethod
+    def _pkt(fn, fields, extra=b""):
+        out = bytearray([0xAA, 0, fn])
+        for v in fields:
+            out += bytes([(v >> 8) & 0xFF, v & 0xFF])
+        out += extra
+        out[1] = len(out)
+        return bytes(out)
+
+    def _screen_bytes(self):
+        green, white, black, yellow, cyan = 0x07E0, 0xFFFF, 0, 0xFFE0, 0x07FF
+        pkts = [self._pkt(99, [self.SCREEN_W, self.SCREEN_H], b"\x00"),
+                self._pkt(0, [black]),
+                self._pkt(2, [0, 0, self.SCREEN_W, 18, green])]
+
+        def text(x, y, txt, fg=white, bg=black, fn=16):
+            pkts.append(self._pkt(fn, [x, y, 1, fg, bg], txt.encode()))
+
+        if self.tool_running:
+            text(6, 5, self.TOOLS[self.tool] + " (sim)", black, green)
+            d = self._tool_data(self.tool)
+            if self.tool == "sdr":
+                text(6, 26, "%.2f MHz" % d["freqMHz"], yellow)
+                for i, v in enumerate(d["bins"]):
+                    if i % 2:
+                        continue
+                    h = round(v / 100 * 62)
+                    pkts.append(self._pkt(
+                        2, [8 + round(i * 1.75), 118 - h, 2, h, green]))
+            elif self.tool == "channel":
+                text(6, 26, "scanning ch %d" % d["ch"], yellow)
+                for i, v in enumerate(d["load"]):
+                    h = round(v / 100 * 62)
+                    pkts.append(self._pkt(2, [14 + i * 19, 118 - h, 12, h, cyan]))
+                    text(16 + i * 19, 121, str(i + 1))
+            elif self.tool == "sniffer":
+                text(6, 28, "packets %d  eapol %d" % (d["packets"], d["eapol"]))
+                text(6, 46, "handshakes %d  deauth %d"
+                     % (d["handshakes"], d["deauth"]))
+                text(6, 64, "beacons %d  ch %d %s"
+                     % (d["beacons"], d["channel"], d["mode"]), cyan)
+            elif self.tool == "evilportal":
+                text(6, 28, "SSID " + d["ssid"], yellow)
+                text(6, 46, "clients %d  victims %d"
+                     % (d["clients"], d["victims"]))
+                text(6, 64, "creds captured %d" % len(d["creds"]), cyan)
+            elif self.tool == "ble":
+                for i, dev in enumerate(d["devices"][:5]):
+                    text(6, 28 + i * 17, "%s %ddBm"
+                         % (dev["name"] or dev["mac"], dev["rssi"]))
+            # fn18 image packet: page shows a placeholder, never fetches.
+            pkts.append(self._pkt(18, [188, 22, 0, 0],
+                                  b"\x01" + b"/img/logo.png"))
+        elif not self.menu_active and self.menu_running:
+            text(6, 5, self.menu_running + " (sim)", black, green)
+            text(6, 34, "running...")
+            text(6, 54, "Back/Home to leave", cyan)
+        else:
+            text(6, 5, self.menu_title + " (sim)", black, green)
+            items = self.MENUS[self.menu_title][1]
+            for i, label in enumerate(items):
+                y = 28 + i * 17
+                if i == self.menu_index:
+                    pkts.append(self._pkt(2, [4, y - 2, 180, 15, green]))
+                    text(10, y, label, black, green)
+                else:
+                    text(10, y, label)
+        text(234, 122, "SIM", yellow, black, fn=15)
+        return b"".join(pkts)
+
+    def _maybe_screen(self):
+        if not self.screen_stream or not self._screen_dirty:
+            return []
+        self._screen_dirty = False
+        self.screen_seq += 1
+        return [_dumps({"ev": "screen", "seq": self.screen_seq,
+                        "w": self.SCREEN_W, "h": self.SCREEN_H,
+                        "data": base64.b64encode(
+                            self._screen_bytes()).decode()})]
+
+    def _tool_data(self, name):
+        t = self.tool_tick
+        if name == "sdr":
+            bins = []
+            for i in range(128):
+                peak1 = 82 * math.exp(
+                    -((i - (42 + 12 * math.sin(t / 6))) ** 2) / 30)
+                peak2 = 52 * math.exp(-((i - 96) ** 2) / 18)
+                bins.append(max(0, min(100, round(
+                    9 + 5 * math.sin(i / 5 + t) + peak1 + peak2))))
+            return {"freqMHz": self.sdr_freq, "bins": bins}
+        if name == "channel":
+            load, rssi = [], []
+            for i in range(11):
+                v = max(2, min(98, round(
+                    14 + 68 * math.exp(-((i - 5) ** 2) / 7)
+                    * (0.72 + 0.28 * math.sin(t / 4))
+                    + 22 * math.exp(-(i ** 2) / 3)
+                    + 6 * math.sin(i * 2 + t))))
+                load.append(v)
+                self._channel_peak[i] = max(
+                    v, round(self._channel_peak[i] * 0.96))
+                rssi.append(-96 + round(v * 0.52))
+            return {"ch": t % 11 + 1, "load": load,
+                    "peak": list(self._channel_peak), "rssi": rssi}
+        if name == "sniffer":
+            c = self._sniffer
+            return {"packets": c["packets"], "eapol": c["eapol"],
+                    "handshakes": c["handshakes"], "deauth": c["deauth"],
+                    "channel": t % 13 + 1, "mode": "hop",
+                    "beacons": c["beacons"]}
+        if name == "evilportal":
+            creds = []
+            if t >= 8:
+                creds.append({"ssid": "HomeWiFi",
+                              "password": "demo-password-1"})
+            if t >= 16:
+                creds.append({"ssid": "CoffeeShop",
+                              "password": "demo-password-2"})
+            return {"ssid": "FreeWiFi",
+                    "clients": min(5, t // 3), "victims": min(3, t // 6),
+                    "creds": creds}
+        if name == "ble":
+            base = [("Demo AirTag", "7C:2F:80:44:55:66", -58),
+                    ("Demo Watch", "38:47:12:AA:10:01", -66),
+                    ("", "C8:5B:76:20:30:40", -74),
+                    ("Demo Speaker", "00:25:DF:AA:BB:CC", -81),
+                    ("Demo Tag", "9C:8E:CD:12:34:56", -88)]
+            return {"devices": [
+                {"name": n, "mac": m,
+                 "rssi": r + round(4 * math.sin(t / 3 + i * 2))}
+                for i, (n, m, r) in enumerate(base[:5 if t >= 6 else 3])]}
+        return {}
+
+    def _tool_event_line(self):
+        obj = {"ev": "tool", "tool": self.tool, "running": True}
+        obj.update(self._tool_data(self.tool))
+        return _dumps(obj)
+
+    def _start_tool(self, name):
+        # Arbitration: detector stops, radio owned by the panel tool.
+        self.running, self.mode, self.channel = False, "stopped", 0
+        self.tool, self.tool_running, self.tool_tick = name, True, 0
+        self._channel_peak = [0] * 11
+        self._sniffer = {"packets": 0, "eapol": 0, "handshakes": 0,
+                         "deauth": 0, "beacons": 0}
+        self._last_tool_emit = self.now_ms
+        self.menu_active, self.menu_running = False, self.TOOLS[name]
+        self._extra_events.append(self._tool_event_line())
+        self._menu_changed()
+
+    def _stop_tool(self):
+        if self.tool_running:
+            self._extra_events.append(_dumps(
+                {"ev": "tool", "tool": self.tool, "running": False}))
+        self.tool_running = False
+        self.menu_title, self.menu_index = "Main Menu", 0
+        self.menu_active, self.menu_running = True, ""
+        self._menu_changed()
+
+    def _tool_hint(self):
+        if self.tool_running:
+            return ("detector stopped; radio owned by "
+                    + self.TOOLS[self.tool])
+        return "no tool running"
+
+    def _screen(self, tokens):
+        sub = tokens[1].lower() if len(tokens) > 1 else "get"
+        if sub == "stream":
+            a = tokens[2].lower() if len(tokens) > 2 else ""
+            if a not in ("on", "off"):
+                return self._err("screen.stream", "screen stream on|off")
+            self.screen_stream = a == "on"
+            if self.screen_stream:
+                self._screen_dirty = True
+            return [_dumps({"ok": True, "cmd": "screen.stream",
+                            "stream": self.screen_stream})]
+        if sub in ("get", ""):
+            self.screen_seq += 1
+            self._screen_dirty = False
+            return [_dumps({"ok": True, "cmd": "screen.get",
+                            "seq": self.screen_seq, "w": self.SCREEN_W,
+                            "h": self.SCREEN_H,
+                            "data": base64.b64encode(
+                                self._screen_bytes()).decode()})]
+        return self._err("screen", "screen stream on|off|get")
+
+    def _tool(self, tokens):
+        sub = tokens[1].lower() if len(tokens) > 1 else "status"
+        if sub in ("status", ""):
+            return [_dumps({"ok": True, "cmd": "tool.status",
+                            "tool": self.tool,
+                            "running": self.tool_running,
+                            "hint": self._tool_hint()})]
+        if sub == "start":
+            name = tokens[2].lower() if len(tokens) > 2 else ""
+            if name not in self.TOOLS:
+                return self._err(
+                    "tool.start",
+                    "tool start <sdr|channel|sniffer|evilportal|ble>")
+            self._start_tool(name)
+            return [_dumps({"ok": True, "cmd": "tool.start", "tool": name,
+                            "running": True, "hint": self._tool_hint()})]
+        if sub == "stop":
+            was = self.tool
+            was_running = self.tool_running or (
+                not self.menu_active and bool(self.menu_running))
+            if self.tool_running:
+                self._stop_tool()
+            elif not self.menu_active and self.menu_running:
+                self.menu_title, self.menu_index = "Main Menu", 0
+                self.menu_active, self.menu_running = True, ""
+                self._menu_changed()
+            return [_dumps({"ok": True, "cmd": "tool.stop", "tool": was,
+                            "running": False,
+                            "hint": "tool stopped" if was_running
+                            else "no tool running"})]
+        if sub == "set":
+            key = tokens[2].lower() if len(tokens) > 2 else ""
+            try:
+                val = float(tokens[3]) if len(tokens) > 3 else 1
+            except ValueError:
+                val = 0
+            if (not self.tool_running or self.tool != "sdr"
+                    or key not in ("freq_up", "freq_down") or val <= 0):
+                return self._err(
+                    "tool.set",
+                    "tool set <freq_up|freq_down> <steps> (sdr panel only)")
+            step = 0.1 * val if key == "freq_up" else -0.1 * val
+            self.sdr_freq = max(300, min(928,
+                                        round(self.sdr_freq + step, 2)))
+            self._extra_events.append(self._tool_event_line())
+            self._screen_dirty = True
+            return [_dumps({"ok": True, "cmd": "tool.set", "tool": "sdr",
+                            "running": True, "freqMHz": self.sdr_freq})]
+        return self._err("tool", "tool status|start "
+                         "<sdr|channel|sniffer|evilportal|ble>|stop|"
+                         "set <key> <value>")
+
+    def _drain_extra(self):
+        out, self._extra_events = self._extra_events, []
+        return out
+
     # ---- command handling (detector_commands.cpp detectorCallback) ----
     def handle_line(self, line):
-        """One command line in -> list of reply lines (no terminators)."""
+        """One command line in -> reply lines + any pending tool/screen
+        event lines (no terminators)."""
+        lines = self._dispatch(line)
+        lines += self._drain_extra()
+        lines += self._maybe_screen()
+        return lines
+
+    def _dispatch(self, line):
         line = line.strip("\r\n")
         if not line.strip():
             return []   # assumption: blank line, no reply (see README)
         tokens = line.split()
         head = tokens[0].lower()
+        if head == "screen":
+            return self._screen(tokens)
+        if head == "tool":
+            return self._tool(tokens)
         if head == "sys":
             return self._sys(tokens)
         if head == "menu":
@@ -829,7 +1135,7 @@ class BoardSimulator:
             self.hunt_mac = mac
             self._hunt_seen = False  # set by the next observation (noteHunt)
             if not self.running:    # hunt auto-starts the detector
-                self.handle_line("detector start")
+                self._dispatch("detector start")
             return [self.status_json()]
         if sub == "stream":
             a = arg.lower()

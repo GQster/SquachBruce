@@ -542,3 +542,196 @@ class TestPhoneApi(unittest.TestCase):
         self.assertTrue(j["ok"])
         j = json.loads(s.handle_line("cfg colors 99999 0 0")[0])
         self.assertFalse(j["ok"])
+
+
+def parse_binlog(data):
+    """Minimal tft_logger packet walk for assertions."""
+    ops, off = [], 0
+    while off < len(data):
+        assert data[off] == 0xAA, "packet header at %d" % off
+        size, fn = data[off + 1], data[off + 2]
+        assert 3 <= size <= len(data) - off, "packet size at %d" % off
+        ops.append((fn, data[off + 3:off + size]))
+        off += size
+    return ops
+
+
+class TestScreenAndTools(unittest.TestCase):
+    """screen stream/get + tool panels (protocol contract)."""
+
+    def test_screen_get_shape_and_binlog(self):
+        import base64
+        s = sim()
+        j = json.loads(s.handle_line("screen get")[0])
+        self.assertEqual(list(j.keys()),
+                         ["ok", "cmd", "seq", "w", "h", "data"])
+        self.assertTrue(j["ok"])
+        self.assertEqual(j["cmd"], "screen.get")
+        self.assertEqual((j["w"], j["h"]), (240, 135))
+        ops = parse_binlog(base64.b64decode(j["data"]))
+        self.assertEqual(ops[0][0], 99)                    # SCREEN_INFO
+        self.assertEqual(ops[0][1][:4], bytes([0, 240, 0, 135]))
+        self.assertEqual(ops[1][0], 0)                     # fill screen
+        texts = [body[10:].decode() for fn, body in ops if fn == 16]
+        self.assertTrue(any("Main Menu" in t for t in texts), texts)
+        self.assertTrue(any(t == "WiFi" for t in texts), texts)
+        j2 = json.loads(s.handle_line("screen get")[0])
+        self.assertGreater(j2["seq"], j["seq"])            # seq monotonic
+        bad = json.loads(s.handle_line("screen bogus")[0])
+        self.assertFalse(bad["ok"])
+
+    def test_screen_stream_events_only_when_on_and_changed(self):
+        s = sim()
+        self.assertEqual(s.advance(2000), [])              # stream off
+        out = jlines(s.handle_line("screen stream on"))
+        self.assertEqual(out[0]["cmd"], "screen.stream")
+        self.assertTrue(out[0]["stream"])
+        self.assertEqual(out[1]["ev"], "screen")           # first frame
+        self.assertEqual(s.advance(2000), [])              # unchanged menu
+        s.handle_line("menu down")                         # screen changes
+        evs = [j for j in jlines(s.advance(10)) if j.get("ev") == "screen"]
+        # (event may already ride the menu reply; either way exactly one)
+        out = jlines(s.handle_line("screen stream off"))
+        self.assertFalse(out[0]["stream"])
+        s.handle_line("menu down")
+        self.assertEqual(
+            [j for j in jlines(s.advance(1000)) if j.get("ev") == "screen"],
+            [])
+        bad = json.loads(s.handle_line("screen stream maybe")[0])
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["cmd"], "screen.stream")
+
+    def test_tool_start_status_stop_arbitration(self):
+        s = sim()
+        st = json.loads(s.handle_line("tool status")[0])
+        self.assertEqual((st["cmd"], st["running"]), ("tool.status", False))
+        s.handle_line("detector start")
+        out = jlines(s.handle_line("tool start sniffer"))
+        self.assertEqual(out[0]["cmd"], "tool.start")
+        self.assertTrue(out[0]["running"])
+        self.assertIn("detector stopped", out[0]["hint"])
+        ev = [j for j in out if j.get("ev") == "tool"]
+        self.assertEqual(len(ev), 1)
+        self.assertEqual((ev[0]["tool"], ev[0]["running"]),
+                         ("sniffer", True))
+        det = json.loads(s.handle_line("detector status")[0])
+        self.assertFalse(det["running"])                   # arbitration
+        bad = json.loads(s.handle_line("detector start")[0])
+        self.assertIn("tool running: Sniffer", bad["error"])
+        m = json.loads(s.handle_line("menu get")[0])
+        self.assertEqual((m["active"], m["running"]), (False, "Sniffer"))
+        out = jlines(s.handle_line("tool stop"))
+        self.assertEqual((out[0]["cmd"], out[0]["running"]),
+                         ("tool.stop", False))
+        self.assertTrue(any(j.get("ev") == "tool" and not j["running"]
+                            for j in out))
+        m = json.loads(s.handle_line("menu get")[0])
+        self.assertEqual((m["title"], m["active"]), ("Main Menu", True))
+        # stop is idempotent; unknown tool rejected
+        self.assertTrue(json.loads(s.handle_line("tool stop")[0])["ok"])
+        bad = json.loads(s.handle_line("tool start bogus")[0])
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["cmd"], "tool.start")
+
+    def test_panel_event_shapes_and_streams(self):
+        s = sim()
+        shapes = {
+            "sdr": lambda j: (len(j["bins"]) == 128
+                              and all(0 <= b <= 100 for b in j["bins"])
+                              and isinstance(j["freqMHz"], float)),
+            "channel": lambda j: (len(j["load"]) == len(j["peak"])
+                                  == len(j["rssi"]) == 11
+                                  and 1 <= j["ch"] <= 11),
+            "sniffer": lambda j: all(k in j for k in (
+                "packets", "eapol", "handshakes", "deauth", "channel",
+                "mode", "beacons")),
+            "evilportal": lambda j: (j["ssid"] and isinstance(j["clients"], int)
+                                     and isinstance(j["victims"], int)
+                                     and isinstance(j["creds"], list)),
+            "ble": lambda j: (len(j["devices"]) >= 3 and all(
+                set(d) == {"name", "mac", "rssi"} for d in j["devices"])),
+        }
+        for name, shape in shapes.items():
+            out = jlines(s.handle_line("tool start " + name))
+            ev = [j for j in out if j.get("ev") == "tool"][0]
+            self.assertEqual(ev["tool"], name)
+            self.assertTrue(shape(ev), name)
+            # ~4 Hz stream while running, even with detector stopped
+            evs = [j for j in jlines(s.advance(1000))
+                   if j.get("ev") == "tool"]
+            self.assertEqual(len(evs), 4, name)
+            self.assertTrue(all(shape(j) for j in evs), name)
+            s.handle_line("tool stop")
+            self.assertEqual(
+                [j for j in jlines(s.advance(1000))
+                 if j.get("ev") == "tool"], [], name)
+
+    def test_sniffer_counters_rise_evil_creds_appear(self):
+        s = sim()
+        s.handle_line("tool start sniffer")
+        evs = [j for j in jlines(s.advance(2000)) if j.get("ev") == "tool"]
+        self.assertGreater(evs[-1]["packets"], evs[0]["packets"])
+        self.assertGreater(evs[-1]["beacons"], evs[0]["beacons"])
+        s.handle_line("tool start evilportal")
+        evs = [j for j in jlines(s.advance(5000)) if j.get("ev") == "tool"]
+        self.assertEqual(evs[0]["creds"], [])
+        self.assertTrue(evs[-1]["creds"])
+        self.assertIn("password", evs[-1]["creds"][0])
+        self.assertGreater(evs[-1]["clients"], 0)
+
+    def test_tool_set_freq_only_sdr(self):
+        s = sim()
+        bad = json.loads(s.handle_line("tool set freq_up 1")[0])
+        self.assertFalse(bad["ok"])                        # nothing running
+        s.handle_line("tool start sdr")
+        j = json.loads(s.handle_line("tool set freq_up 1")[0])
+        self.assertEqual((j["cmd"], j["freqMHz"]), ("tool.set", 434.02))
+        j = json.loads(s.handle_line("tool set freq_down 2")[0])
+        self.assertEqual(j["freqMHz"], 433.82)
+        ev = [x for x in jlines(s.handle_line("tool set freq_up 1"))
+              if x.get("ev") == "tool"]
+        self.assertEqual(ev[0]["freqMHz"], 433.92)
+        bad = json.loads(s.handle_line("tool set volume 3")[0])
+        self.assertFalse(bad["ok"])
+        s.handle_line("tool start ble")
+        bad = json.loads(s.handle_line("tool set freq_up 1")[0])
+        self.assertFalse(bad["ok"])                        # not sdr panel
+
+    def test_menu_launch_panel_and_back_stops_it(self):
+        s = sim()
+        s.handle_line("menu stream on")
+        m = json.loads(s.handle_line("menu get")[0])
+        s.handle_line("menu select 0 %d" % m["seq"])       # WiFi
+        m = json.loads(s.handle_line("menu get")[0])
+        labels = [o["label"] for o in m["options"]]
+        self.assertIn("Main Menu", labels)                 # firmware data
+        out = jlines(s.handle_line(
+            "menu select %d %d" % (labels.index("Evil Portal"), m["seq"])))
+        self.assertTrue(any(j.get("ev") == "tool"
+                            and j["tool"] == "evilportal" for j in out))
+        st = json.loads(s.handle_line("tool status")[0])
+        self.assertEqual((st["tool"], st["running"]),
+                         ("evilportal", True))
+        out = jlines(s.handle_line("menu back"))
+        self.assertTrue(any(j.get("ev") == "tool" and not j["running"]
+                            for j in out))
+        st = json.loads(s.handle_line("tool status")[0])
+        self.assertFalse(st["running"])
+
+    def test_screen_mirror_shows_tool_and_image_packet(self):
+        import base64
+        s = sim()
+        s.handle_line("screen stream on")
+        out = jlines(s.handle_line("tool start ble"))
+        frames = [j for j in out if j.get("ev") == "screen"]
+        self.assertEqual(len(frames), 1)
+        ops = parse_binlog(base64.b64decode(frames[0]["data"]))
+        fns = [fn for fn, _ in ops]
+        self.assertIn(18, fns)                             # image packet
+        texts = [body[10:].decode() for fn, body in ops if fn == 16]
+        self.assertTrue(any("BLE Scan" in t for t in texts), texts)
+        # streamed frames keep coming while the tool screen changes
+        evs = [j for j in jlines(s.advance(1000)) if j.get("ev") == "screen"]
+        self.assertEqual(len(evs), 4)
+        seqs = [j["seq"] for j in evs]
+        self.assertEqual(seqs, sorted(seqs))

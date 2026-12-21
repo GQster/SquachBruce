@@ -243,6 +243,14 @@ class TestCommandSurface(unittest.TestCase):
                     "DetectorEngine::listJson"):
             produced |= set(json_keys_in_order(function_body(DET_CPP, sig)))
         produced |= {"ev"}                     # spliced by serial callback
+        # Screen/tool protocol contract (firmware built to this exactly;
+        # fields below are the contract, not yet extracted from C++):
+        # screen.get/{ev:screen} seq/w/h/data; tool replies/events
+        # tool/running/hint + per-panel payload fields.
+        produced |= {"seq", "w", "h", "data", "tool", "hint", "freqMHz",
+                     "bins", "load", "packets", "eapol", "handshakes",
+                     "deauth", "beacons", "clients", "victims", "creds",
+                     "devices"}
         # Phone API fields, extracted from the firmware sources.
         for src in (PHONE_CPP, SNAP_CPP):
             produced |= set(json_keys_in_order(src))
@@ -315,13 +323,15 @@ class TestPhoneApiConformance(unittest.TestCase):
     def test_page_sends_only_firmware_prefixes_and_tabs_exist(self):
         sent = set(re.findall(r'send\("(\w+) ', PAGE))
         sent |= set(re.findall(r'request\("(\w+) ', PAGE))
-        self.assertLessEqual(sent, {"detector", "sys", "menu", "files", "cfg"})
+        self.assertLessEqual(sent, {"detector", "sys", "menu", "files",
+                                    "cfg", "screen", "tool"})
         for tab in ("Detector", "Navigator", "Files", "System", "Terminal"):
             self.assertIn('id="tab%s"' % tab, PAGE)
             self.assertIn('id="panel%s"' % tab, PAGE)
         # demo board answers the same prefixes
         for head in ('head === "sys"', 'head === "menu"', 'head === "files"',
-                     'head === "cfg"'):
+                     'head === "cfg"', 'head === "screen"',
+                     'head === "tool"'):
             self.assertIn(head, PAGE, head)
 
     def test_menu_snapshot_not_global_options(self):
@@ -337,3 +347,90 @@ class TestPhoneApiConformance(unittest.TestCase):
         self.assertEqual(snap_keys[-4:], ["n", "label", "enabled", "selected"])
         self.assertEqual(list(m["options"][0].keys()),
                          ["n", "label", "enabled", "selected"])
+
+
+class TestScreenToolContract(unittest.TestCase):
+    """Screen mirror + tool panels: contract vs simulator vs page.
+
+    The firmware side is built to the same contract separately, so these
+    pin the exact shapes the page consumes and the simulator emits; a
+    firmware deviation should fail here loudly once its source lands
+    and this class is pointed at it.
+    """
+
+    def test_simulator_screen_tool_shapes(self):
+        s = BoardSimulator({"detections": []})
+        j = json.loads(s.handle_line("screen get")[0])
+        self.assertEqual(list(j.keys()),
+                         ["ok", "cmd", "seq", "w", "h", "data"])
+        out = [json.loads(x) for x in s.handle_line("screen stream on")]
+        self.assertEqual(out[0]["cmd"], "screen.stream")
+        ev = [x for x in out if x.get("ev") == "screen"][0]
+        self.assertEqual(list(ev.keys()), ["ev", "seq", "w", "h", "data"])
+        panel_keys = {
+            "sdr": {"ev", "tool", "running", "freqMHz", "bins"},
+            "channel": {"ev", "tool", "running", "ch", "load", "peak",
+                        "rssi"},
+            "sniffer": {"ev", "tool", "running", "packets", "eapol",
+                        "handshakes", "deauth", "channel", "mode",
+                        "beacons"},
+            "evilportal": {"ev", "tool", "running", "ssid", "clients",
+                           "victims", "creds"},
+            "ble": {"ev", "tool", "running", "devices"},
+        }
+        for name, keys in panel_keys.items():
+            out = [json.loads(x)
+                   for x in s.handle_line("tool start " + name)]
+            self.assertEqual(out[0]["cmd"], "tool.start")
+            self.assertIn("hint", out[0])
+            ev = [x for x in out if x.get("ev") == "tool"][0]
+            self.assertEqual(set(ev.keys()), keys, name)
+            st = json.loads(s.handle_line("tool status")[0])
+            self.assertEqual((st["tool"], st["running"]), (name, True))
+        j = json.loads(s.handle_line("tool stop")[0])
+        self.assertEqual(j["cmd"], "tool.stop")
+        self.assertFalse(j["running"])
+
+    def test_page_speaks_screen_tool_contract(self):
+        for lit in ('send("screen stream on")', 'send("screen stream off")',
+                    'send("screen get")', 'send("tool status")',
+                    'send("tool stop")', '"tool start " + name',
+                    'send("tool set freq_up 1")',
+                    'send("tool set freq_down 1")',
+                    'j.ev === "screen"', 'j.ev === "tool"',
+                    'j.cmd === "screen.get"'):
+            self.assertIn(lit, PAGE, lit)
+        for name in ("sdr", "channel", "sniffer", "evilportal", "ble"):
+            self.assertRegex(PAGE, r"\b%s:\s*\{ label:" % name, name)
+        # Stream is tab-scoped: on in Navigator, off elsewhere.
+        self.assertIn('currentTab === "Navigator"', PAGE)
+        self.assertIn("updateScreenStream", PAGE)
+
+    def test_page_filters_main_menu_keeps_firmware_index(self):
+        self.assertIn("isMainMenuLabel", PAGE)
+        self.assertIn(".filter(o => !isMainMenuLabel(o.label))", PAGE)
+        self.assertIn('send("menu select " + o.n + " " + j.seq)', PAGE)
+
+    def test_binlog_fn_codes_cover_reference_parser(self):
+        ref = read("embedded_resources/web_interface/index.js")
+        keys_map = re.search(r"let keysMap = \{(.*?)\n    \};", ref, re.S)
+        ref_fns = {int(x) for x in
+                   re.findall(r"^\s*(\d+): \[", keys_map.group(1), re.M)}
+        page_map = re.search(r"const BINLOG_KEYS = \{(.*?)\n\};", PAGE, re.S)
+        page_fns = {int(x) for x in
+                    re.findall(r"(\d+): \[", page_map.group(1))}
+        self.assertLessEqual(ref_fns, page_fns,
+                             "page parser missing fn codes %s"
+                             % (ref_fns - page_fns))
+        # fn19 DRAWPIXEL: reference switch handles it but its keysMap
+        # omits it (would throw); page handles it explicitly.
+        self.assertNotIn(19, ref_fns)
+        self.assertIn(19, page_fns)
+        self.assertEqual(page_fns, set(range(22)) | {99})
+
+    def test_sw_cache_bumped_and_copies_in_sync(self):
+        webui_sw = read("webui-usb/sw.js")
+        self.assertEqual(webui_sw, read("docs/sw.js"))
+        m = re.search(r'bruce-detector-v(\d+)', webui_sw)
+        self.assertIsNotNone(m)
+        self.assertGreaterEqual(int(m.group(1)), 6)
