@@ -61,9 +61,9 @@ void SerialCli::setup() {
 #ifndef LITE_VERSION
     createInterpreterCommands(&_cli);
 #endif
-#ifndef USE_DUMMY_TFT
+    // Not gated on a real panel: `screen get|stream` is the phone
+    // mirror, which matters most on headless dummy-TFT builds.
     createScreenCommands(&_cli);
-#endif
 #ifdef HAS_RGB_LED
     createLedCommands(&_cli);
 #endif

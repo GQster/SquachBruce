@@ -21,6 +21,7 @@
 #include "detector_commands.h"
 #include "core/menu_snapshot.h"
 #include "core/serial_json.h"
+#include "core/tool_stream.h"
 #include "modules/detector/detector.h"
 #include <globals.h>
 
@@ -49,6 +50,14 @@ static void installCallback() {
 // Refuse to seize the radio while a menu tool is running (the reverse
 // direction -- menu dispatch stopping the detector -- is in loopOptions).
 static bool toolBlocksDetector() {
+    // One radio owner: a tool panel (armed or active) blocks the detector.
+    if (toolPanelArmed()) {
+        serialJsonPrintln(
+            "{\"ok\":false,\"error\":\"tool panel active: " + toolPanelName() +
+            " (tool stop first)\"}"
+        );
+        return true;
+    }
     MenuSnapshot s = menuSnapshotGet();
     if (!s.active && s.runningLabel.length() && s.runningLabel != "Detector") {
         serialJsonPrintln(

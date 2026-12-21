@@ -15,6 +15,10 @@
 //   cfg wifi_list [full] | wifi_add <b64ssid> <b64pwd> | wifi_remove <b64ssid>
 //   cfg ap <b64ssid> <b64pwd> | webui <b64user> <b64pwd>
 //   cfg colors <pri565> <sec565> <bg565>
+//   tool status|start <sdr|channel|sniffer|evilportal|ble>|stop|
+//        set <key> <value>          (panels: core/tool_stream.h)
+//   screen get|stream on|off      (registered in screen_commands.cpp,
+//                                  sharing the legacy `screen` composite)
 //
 // Threading: callbacks run on the serial task. Menu/tool actions are
 // NEVER called directly from here -- presses are injected (held ~180 ms,
@@ -26,6 +30,7 @@
 #include "core/radio_mem.h"
 #include "core/sd_functions.h"
 #include "core/serial_json.h"
+#include "core/tool_stream.h"
 #include "hal/power/gauge.h"
 #include "modules/detector/detector.h"
 #include <SD.h>
@@ -163,6 +168,7 @@ static uint32_t menuCallback(cmd *c) {
             // Bare select: menu -> force current item (bypasses the 600 ms
             // SEL grace); tool running -> inject Sel for its own UI.
             if (snap.active && snap.index >= 0) {
+                toolPanelOnMenuSelect(snap.labels[snap.index]);
                 forceMenuOption = snap.index;
                 return okCmd("menu.select", ",\"n\":" + String(snap.index));
             }
@@ -179,6 +185,7 @@ static uint32_t menuCallback(cmd *c) {
             forceMenuIndex = n; // consumed by loopOptions, moves highlight
             return okCmd("menu.goto", ",\"n\":" + String(n));
         }
+        toolPanelOnMenuSelect(snap.labels[n]);
         forceMenuOption = n; // dispatch on loopTask, with arbitration
         return okCmd("menu.select", ",\"n\":" + String(n) + ",\"label\":" + jsonStr(snap.labels[n]));
     }
@@ -591,6 +598,49 @@ static uint32_t cfgCallback(cmd *c) {
     );
 }
 
+// ---------------------------------------------------------------- tool
+static uint32_t toolCallback(cmd *c) {
+    Command cmd(c);
+    String sub = cmd.getArgument("sub").getValue();
+    String a1 = cmd.getArgument("a1").getValue();
+    String a2 = cmd.getArgument("a2").getValue();
+    sub.trim();
+    sub.toLowerCase();
+    a1.trim();
+    a2.trim();
+    if (sub == "status" || sub == "") {
+        reply(toolStatusJson());
+        return true;
+    }
+    if (sub == "start") {
+        String err, hint;
+        bool running = false;
+        if (!toolPanelStart(a1, err, hint, running)) return fail("tool.start", err);
+        String extra = ",\"tool\":" + jsonStr(toolPanelName()) +
+                       ",\"running\":" + String(running ? "true" : "false");
+        if (hint.length()) extra += ",\"hint\":" + jsonStr(hint);
+        return okCmd("tool.start", extra);
+    }
+    if (sub == "stop") {
+        String stopped = toolPanelName();
+        toolPanelStop();
+        return okCmd(
+            "tool.stop",
+            ",\"tool\":\"none\",\"running\":false,\"stopped\":" + jsonStr(stopped)
+        );
+    }
+    if (sub == "set") {
+        String err;
+        if (!toolPanelSet(a1, a2, err)) return fail("tool.set", err);
+        return okCmd(
+            "tool.set",
+            ",\"tool\":" + jsonStr(toolPanelName()) + ",\"key\":" + jsonStr(a1) +
+                ",\"value\":" + jsonStr(a2)
+        );
+    }
+    return fail("tool", "tool status|start <sdr|channel|sniffer|evilportal|ble>|stop|set <key> <value>");
+}
+
 void createPhoneCommands(SimpleCLI *cli) {
     Command sys = cli->addCommand("sys", sysCallback);
     sys.addPosArg("sub", "info");
@@ -606,6 +656,11 @@ void createPhoneCommands(SimpleCLI *cli) {
     files.addPosArg("a2", "");
     files.addPosArg("a3", "");
     files.addPosArg("a4", "");
+
+    Command tool = cli->addCommand("tool", toolCallback);
+    tool.addPosArg("sub", "status");
+    tool.addPosArg("a1", "");
+    tool.addPosArg("a2", "");
 
     Command cfg = cli->addCommand("cfg", cfgCallback);
     cfg.addPosArg("sub", "get");

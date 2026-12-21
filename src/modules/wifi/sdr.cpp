@@ -69,6 +69,7 @@
 #include "core/display.h"
 #include "core/mykeyboard.h"
 #include "core/sd_functions.h"
+#include "core/tool_stream.h"
 #include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h"
 
@@ -902,6 +903,7 @@ static void run_iq_spectrum(void) {
     tft.drawRect(PLOT_X - 2, PLOT_Y - 2, PLOT_W + 4, PLOT_H + 4, bruceConfig.priColor);
 
     int64_t last_draw = 0;
+    int64_t last_publish = 0;
     uint32_t captures = 0, timeouts = 0, failStreak = 0;
     String lastInfo; // redraw the freq/rate line only when it changes (no flicker)
     while (!returnToMenu && !check(EscPress)) {
@@ -928,6 +930,29 @@ static void run_iq_spectrum(void) {
             plan->input[2 * j + 1] = (float)rx_word_q(s_bank[j]);
         }
         fft_execute(plan);
+
+        // Phone tool panel feed (core/tool_stream.h): 256 FFT bins ->
+        // 128, DC centered like the plot, max of each pair so narrow
+        // peaks survive, same -60..0 dB window scaled to 0..100.
+        // Throttled to 10 Hz; the panel stream emits at 5 Hz.
+        if (esp_timer_get_time() - last_publish >= 100000) {
+            last_publish = esp_timer_get_time();
+            uint8_t bins[128];
+            for (uint32_t i = 0; i < 128; i++) {
+                float peakDb = -60.0f;
+                for (uint32_t k = 0; k < 2; k++) {
+                    uint32_t bin = ((i * 2 + k) + N / 2) % N;
+                    float re = plan->output[2 * bin];
+                    float im = plan->output[2 * bin + 1];
+                    float mag = sqrtf(re * re + im * im) / (float)N;
+                    float db = 20.0f * log10f(mag + 1e-6f);
+                    if (db > peakDb) peakDb = db;
+                }
+                int v = (int)((peakDb + 60.0f) * 100.0f / 60.0f);
+                bins[i] = (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v);
+            }
+            toolPublishSdr((float)s_freq_mhz, bins);
+        }
 
         // FFT shift: bins wrap around DC; plot the full span with DC centered.
         // Repaint each column in place -- bar in priColor, the space above it in
@@ -956,6 +981,7 @@ static void run_iq_spectrum(void) {
         }
     }
 
+    toolPublishSdrEnded();
     fft_destroy(plan);
 
     jammer_status(String(captures) + " captures", String(timeouts) + " timeouts");

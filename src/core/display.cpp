@@ -1,5 +1,6 @@
 #include "display.h"
 #include "core/menu_snapshot.h"
+#include "core/tool_stream.h"
 #include "modules/detector/detector.h"
 #include "hal/power/gauge.h"
 #include "core/wifi/webInterface.h" // for server
@@ -922,6 +923,9 @@ int loopOptions(
                     lbl != "Main Menu" && lbl != "Back") {
                     DetectorEngine::instance().stop();
                 }
+                // Same arbitration for tool panels (exemptions for
+                // navigation and the armed sdr/evilportal path inside).
+                toolPanelOnMenuSelect(lbl);
             }
             menuSnapshotSetRunning(options[chosen].label);
             options[chosen].operation();

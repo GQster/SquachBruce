@@ -1,5 +1,7 @@
 #include "screen_commands.h"
+#include "core/serial_json.h"
 #include "core/settings.h"
+#include "core/tool_stream.h"
 #include "core/utils.h" // time
 #include <globals.h>
 
@@ -93,6 +95,34 @@ uint32_t clockCallback(cmd *c) {
     return true;
 }
 
+// Phone screen mirror (core/tool_stream.h). These share the legacy
+// `screen` composite command: a second top-level "screen" command
+// would shadow/be shadowed by br/color in SimpleCLI's list.
+static uint32_t screenGetCallback(cmd *c) {
+    serialJsonPrintln(screenGetJson());
+    return true;
+}
+
+static uint32_t screenStreamCallback(cmd *c) {
+    Command cmd(c);
+    String arg = cmd.getArgument("value").getValue();
+    arg.trim();
+    arg.toLowerCase();
+    if (arg != "on" && arg != "off") {
+        serialJsonPrintln("{\"ok\":false,\"cmd\":\"screen.stream\",\"error\":\"screen stream on|off\"}");
+        return false;
+    }
+    if (!screenStreamSet(arg == "on")) {
+        serialJsonPrintln("{\"ok\":false,\"cmd\":\"screen.stream\",\"error\":\"screen buffer OOM\"}");
+        return false;
+    }
+    serialJsonPrintln(
+        String("{\"ok\":true,\"cmd\":\"screen.stream\",\"on\":") +
+        (screenStreamGet() ? "true" : "false") + "}"
+    );
+    return true;
+}
+
 void createScreenCommands(SimpleCLI *cli) {
     Command clockCmd = cli->addCommand("clock", clockCallback);
 
@@ -108,4 +138,8 @@ void createScreenCommands(SimpleCLI *cli) {
     rgbColorCmd.addPosArg("blue");
     Command hexColorCmd = colorCmd.addCommand("hex", hexColorCallback);
     hexColorCmd.addPosArg("value");
+
+    screenCmd.addCommand("get", screenGetCallback);
+    Command streamCmd = screenCmd.addCommand("stream", screenStreamCallback);
+    streamCmd.addPosArg("value", "");
 }

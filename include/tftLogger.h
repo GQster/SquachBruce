@@ -69,7 +69,9 @@ public:
     tft_logger(int16_t w = TFT_WIDTH, int16_t h = TFT_HEIGHT);
     virtual ~tft_logger();
     void setLogging(bool _log = true);
-    bool inline getLogging(void) { return logging; };
+    // Intended state (_logging), not the transient `logging` flag that
+    // draw calls clear/restore around themselves.
+    bool inline getLogging(void) { return _logging; };
 
     // Disables tft writings on the display,
     // Commands wont be passed to the display if isSleeping==true

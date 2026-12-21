@@ -1,6 +1,7 @@
 #include <cstddef>
 #include <esp32-hal-psram.h>
-#include <globals.h>
+#include <globals.h> // Arduino/FreeRTOS first: semphr.h alone does not compile
+#include <freertos/semphr.h>
 #include <tftLogger.h>
 
 /*
@@ -8,6 +9,21 @@ AUXILIARY FUNCTIONS TO CREATE THE JSONS
 */
 
 /* TFT LOGGER FUNCTIONS */
+
+// The draw log is written from loopTask (every draw call) and read from
+// the WebUI / phone screen-mirror tasks (getBinLog). One recursive mutex
+// serializes log mutation vs snapshot; recursion covers setLogging ->
+// clearLog and imageToBin -> removeOverlappedImages/pushLogIfUnique.
+static SemaphoreHandle_t logMx = nullptr;
+struct LogLock {
+    LogLock() {
+        if (!logMx) logMx = xSemaphoreCreateRecursiveMutex();
+        if (logMx) xSemaphoreTakeRecursive(logMx, portMAX_DELAY);
+    }
+    ~LogLock() {
+        if (logMx) xSemaphoreGiveRecursive(logMx);
+    }
+};
 tft_logger::tft_logger(int16_t w, int16_t h) : BRUCE_TFT_DRIVER(w, h) {}
 tft_logger::~tft_logger() {
     clearLog();
@@ -18,6 +34,7 @@ tft_logger::~tft_logger() {
 }
 
 void tft_logger::clearLog() {
+    LogLock lock;
     if (log) memset(log, 0, sizeof(tftLog) * MAX_LOG_ENTRIES);
     if (images) memset(images, 0, MAX_LOG_IMAGES * MAX_LOG_IMG_PATH);
     logWriteIndex = 0;
@@ -43,6 +60,15 @@ void tft_logger::writeUint16(uint8_t *buffer, uint8_t &pos, uint16_t value) {
 }
 
 void tft_logger::setLogging(bool _log) {
+    LogLock lock;
+    // Idempotent: callers re-assert logging defensively (headless loop()
+    // every menu return, screen mirror after stopWebUi). Re-allocating
+    // here leaked the old buffers and wiped the captured frame.
+    if (_log == _logging && (!_log || (log && images))) return;
+    if (_log && log && images) { // buffers already allocated, just re-arm
+        logging = _logging = true;
+        return;
+    }
     clearLog();
     if (_log) {
         size_t logBytes = sizeof(tftLog) * MAX_LOG_ENTRIES;
@@ -92,6 +118,7 @@ void tft_logger::asyncSerialTaskFunc(void *pv) {
                     continue;
                 }
                 uint8_t imageSlot = entry[12];
+                if (imageSlot >= MAX_LOG_IMAGES) continue;
                 const char *imgPath = logger->images[imageSlot];
                 size_t baseLen = 12; // AA SS FN XX XX YY YY Ce Ce Ms Ms FS
                 size_t imgLen = strlen(imgPath);
@@ -146,6 +173,7 @@ void tft_logger::getTftInfo() {
     pushLogIfUnique(l);
 }
 void tft_logger::getBinLog(uint8_t *outBuffer, size_t &outSize) {
+    LogLock lock;
     outSize = 0;
     // add Screen Info at the beginning of the Bin packet
     uint8_t buffer[16];
@@ -162,14 +190,20 @@ void tft_logger::getBinLog(uint8_t *outBuffer, size_t &outSize) {
     outSize += pos;
 
     if (!log) return;
-    for (int i = 0; i < logCount; i++) {
+    // Chronological ring order (oldest first): draw order matters for
+    // overdraw, and plain 0..logCount scrambles it once the ring wraps.
+    int start = (logWriteIndex - logCount + MAX_LOG_ENTRIES) % MAX_LOG_ENTRIES;
+    for (int n = 0; n < logCount; n++) {
+        int i = (start + n) % MAX_LOG_ENTRIES;
         if (log[i].data[0] != LOG_PACKET_HEADER) continue;
         uint8_t *entry = log[i].data;
+        if (entry[1] < 3 || entry[1] > MAX_LOG_SIZE) continue;
         uint8_t fn = entry[2];
 
         if (fn == DRAWIMAGE) {
-            if (!images) continue;
+            if (!images || entry[1] < 13) continue;
             uint8_t imageSlot = entry[12]; // AA SS FN XX XX YY YY Ce Ce Ms Ms FS SLOT
+            if (imageSlot >= MAX_LOG_IMAGES) continue;
                                            // 0  1  2  3  4  5  6  7  8  9  10 11 12
             const char *imgPath = images[imageSlot];
             size_t baseLen = 12; // AA SS FN XX XX YY YY Ce Ce Ms Ms FS + PATH
@@ -203,6 +237,7 @@ bool tft_logger::isLogEqual(const tftLog &a, const tftLog &b) {
 }
 
 void tft_logger::pushLogIfUnique(const tftLog &l) {
+    LogLock lock;
     if (!log) return;
     for (int i = 0; i < logCount; i++) {
         if (isLogEqual(log[i], l)) {
@@ -216,6 +251,7 @@ void tft_logger::pushLogIfUnique(const tftLog &l) {
 }
 
 bool tft_logger::removeLogEntriesInsideRect(int rx, int ry, int rw, int rh) {
+    LogLock lock;
     bool r = false;
     int rx1 = rx;
     int ry1 = ry;
@@ -237,6 +273,7 @@ bool tft_logger::removeLogEntriesInsideRect(int rx, int ry, int rw, int rh) {
 }
 
 void tft_logger::removeOverlappedImages(int x, int y, int center, int ms) {
+    LogLock lock;
     if (!log) return;
     for (int i = 0; i < logCount; i++) {
         uint8_t *data = log[i].data;
@@ -263,6 +300,7 @@ void tft_logger::fillScreen(int32_t color) {
 }
 
 void tft_logger::imageToBin(uint8_t fs, String file, int x, int y, bool center, int Ms) {
+    LogLock lock;
     if (!logging) return;
     if (!log || !images) return;
 
@@ -286,6 +324,8 @@ void tft_logger::imageToBin(uint8_t fs, String file, int x, int y, bool center, 
             }
         }
     }
+
+    if (imageSlot == 0xFF) return; // no free image slot; 0xFF would read OOB in getBinLog
 
     // Use image path as identifier in log.data
     uint8_t buffer[MAX_LOG_SIZE];

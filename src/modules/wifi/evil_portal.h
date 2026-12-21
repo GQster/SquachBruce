@@ -5,6 +5,7 @@
 #include <ESPAsyncWebServer.h>
 #include <globals.h>
 #include <WiFiType.h>
+#include "core/tool_stream.h" // ToolCred for the phone panel feed
 
 class EvilPortal {
     class CaptiveRequestHandler : public AsyncWebHandler {
@@ -75,6 +76,13 @@ private:
     FS *fsHtmlFile;
 
     String lastCred;
+    // Phone tool-panel feed: this session's captures (password masked
+    // per evilPortalPasswordMode, as saved to CSV). Published from
+    // loop() via toolPublishEvilPortal(); foreground portal only, so
+    // Karma background portals never hijack the panel.
+    std::vector<ToolCred> _panelCreds;
+    uint32_t _lastPanelPublishMs = 0;
+    void publishPanel(bool force = false);
     int totalCapturedCredentials = 0;
     int previousTotalCapturedCredentials = -1;
     String capturedCredentialsHtml = "";

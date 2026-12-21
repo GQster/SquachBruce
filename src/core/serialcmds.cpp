@@ -60,7 +60,8 @@ void handleSerialCommands(SerialCli &serialCli) {
     // menu after every command (that killed running tools / the detector
     // mirror). Legacy text commands keep the old return-to-menu behavior.
     static const char *exempt[] = {"nav",    "option", "detector", "sys",
-                                   "menu",   "files",  "cfg",      "settings get",
+                                   "menu",   "files",  "cfg",      "screen",
+                                   "tool",   "settings get",
                                    "settings set", "settings wifi", "settings ap",
                                    "settings webui", "settings colors"};
     bool isExempt = false;
