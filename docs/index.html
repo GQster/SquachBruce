@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0f14">
+<title>Bruce Detector — USB</title>
+<link rel="manifest" href="manifest.webmanifest">
+<!--
+  Single-file WebUSB UI for the Bruce detector module. No external deps.
+
+  Why WebUSB and not Web Serial: Chrome on Android supports WebUSB but its
+  Web Serial only lists Bluetooth serial devices, so a USB CDC board never
+  appears there. This page therefore speaks CDC-ACM itself over WebUSB bulk
+  endpoints.
+
+  Hosting: WebUSB needs a secure context. Host this file over HTTPS
+  (e.g. GitHub Pages) — opening it from the board's HTTP AP page or file://
+  will not expose navigator.usb. Once loaded over HTTPS it can be cached /
+  added to the home screen; the board link itself is the USB cable, the
+  radio never serves the phone.
+
+  Device assumptions (UNTESTED on Grant's phone/board at time of writing):
+  - Native USB port of an ESP32-S3 running this Bruce fork, enumerating as
+    USB CDC-ACM (ARDUINO_USB_CDC_ON_BOOT in the devkit env).
+  - Espressif VID 0x303A. PID varies by USB mode, so the picker filters on
+    VID only; "Show all devices" is the fallback if yours differs.
+  - DTR/RTS: we assert DTR+RTS via SET_CONTROL_LINE_STATE after setting
+    line coding. On the S3's native USB this does not pulse EN/BOOT the
+    way a UART bridge (CP2102/CH340) board does; if a board resets on
+    connect, that is the first thing to check.
+-->
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, sans-serif; background:#0b0f14; color:#e6edf3; }
+  header { padding:14px 16px; border-bottom:1px solid #1f2937; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  h1 { font-size:18px; margin:0; flex:1; }
+  main { padding:14px 16px; max-width:900px; margin:0 auto; }
+  button, select, input { font:inherit; background:#16202b; color:#e6edf3; border:1px solid #2b3a4a; border-radius:8px; padding:8px 12px; }
+  button:active { background:#1e2c3d; }
+  button:disabled { opacity:.45; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin:10px 0; align-items:center; }
+  .status { color:#8b98a5; font-size:13px; }
+  table { width:100%; border-collapse:collapse; margin-top:8px; }
+  th, td { text-align:left; padding:7px 6px; border-bottom:1px solid #1a2431; font-size:14px; vertical-align:top; }
+  th { color:#8b98a5; font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .badge { display:inline-block; padding:1px 7px; border-radius:99px; font-size:11px; font-weight:700; }
+  .high { background:#5b1a1a; color:#ffb4a2; }
+  .med  { background:#5b431a; color:#ffd9a2; }
+  .low  { background:#243447; color:#a9c6e8; }
+  .mac { font-family:ui-monospace, monospace; font-size:12px; color:#8b98a5; }
+  #huntbar { height:18px; background:#16202b; border:1px solid #2b3a4a; border-radius:6px; overflow:hidden; flex:1; min-width:140px; }
+  #huntfill { height:100%; width:0%; background:linear-gradient(90deg,#2563eb,#22c55e,#eab308,#ef4444); transition:width .2s; }
+  #log { background:#070b10; border:1px solid #1a2431; border-radius:8px; padding:10px; height:180px; overflow:auto; font:12px ui-monospace, monospace; white-space:pre-wrap; word-break:break-all; }
+  .err { color:#ff9d8a; }
+  #demobanner { display:none; background:#5b431a; color:#ffd9a2; border-bottom:1px solid #8a6a2a;
+    padding:8px 16px; font-weight:700; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🦈 Bruce Detector</h1>
+  <span class="status" id="conn">not connected</span>
+  <button id="connect">Connect USB</button>
+  <button id="connectAll" title="Picker without VID filter">Show all devices</button>
+  <button id="demo" title="Simulated board, no hardware needed">Demo (simulated board)</button>
+</header>
+<div id="demobanner">⚠ DEMO MODE — simulated board, detections are fake</div>
+<main>
+  <div class="row">
+    <button id="start" disabled>▶ Start scan</button>
+    <button id="stop" disabled>■ Stop</button>
+    <button id="refresh" disabled>↻ List</button>
+    <button id="clear" disabled>Clear</button>
+    <label>Filter
+      <select id="filter" disabled>
+        <option value="high">High only</option>
+        <option value="med" selected>Med + High</option>
+        <option value="low">All (incl. low)</option>
+      </select>
+    </label>
+    <span class="status" id="devstatus"></span>
+  </div>
+
+  <div class="row">
+    <input id="huntmac" placeholder="Hunt MAC AA:BB:CC:DD:EE:FF" size="24" disabled>
+    <button id="hunt" disabled>Hunt</button>
+    <button id="huntoff" disabled>Hunt off</button>
+    <div id="huntbar"><div id="huntfill"></div></div>
+    <span class="status" id="huntval">—</span>
+  </div>
+
+  <table>
+    <thead><tr><th>Type</th><th>Conf</th><th>RSSI</th><th>Name / Vendor</th><th>MAC</th><th>Seen</th></tr></thead>
+    <tbody id="rows"><tr><td colspan="6" class="status">No detections yet. Connect, then Start scan.</td></tr></tbody>
+  </table>
+
+  <h3>Raw log</h3>
+  <div id="log"></div>
+  <p class="status">Chrome on Android + USB-C cable to the board's <b>native USB</b> port.
+  The radio only scans; all data here arrived over the cable.</p>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const logEl = $("log");
+function log(line, cls) {
+  const div = document.createElement("div");
+  if (cls) div.className = cls;
+  div.textContent = line;
+  logEl.appendChild(div);
+  while (logEl.childNodes.length > 300) logEl.removeChild(logEl.firstChild);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+let device = null, epIn = null, epOut = null, reading = false, lastHuntMs = 0;
+setInterval(() => { if (lastHuntMs && Date.now() - lastHuntMs > 3000) { $("huntfill").style.width = "0%"; $("huntval").textContent = "— (no signal)"; lastHuntMs = 0; } }, 1000);
+const detections = new Map(); // mac+type -> detection
+
+function setUi(connected) {
+  for (const id of ["start","stop","refresh","clear","filter","huntmac","hunt","huntoff"])
+    $(id).disabled = !connected;
+  $("connect").disabled = connected;
+  $("connectAll").disabled = connected;
+  $("demo").disabled = connected && !demoBoard;
+  $("conn").textContent = demoBoard ? "DEMO MODE — simulated board"
+    : connected ? "connected" : "not connected";
+}
+
+async function send(line) {
+  if (demoBoard) { log("> " + line); demoCommand(line); return; }
+  if (!device || epOut == null) return;
+  log("> " + line);
+  await device.transferOut(epOut, new TextEncoder().encode(line + "\n"));
+}
+
+function render() {
+  const rows = [...detections.values()].sort((a,b) => (b._t||0) - (a._t||0));
+  const tb = $("rows");
+  tb.innerHTML = "";
+  if (!rows.length) {
+    tb.innerHTML = '<tr><td colspan="6" class="status">No detections yet.</td></tr>';
+    return;
+  }
+  for (const d of rows) {
+    const tr = document.createElement("tr");
+    const name = [d.name, d.vendor].filter(Boolean).join(" · ");
+    tr.innerHTML =
+      `<td><b></b>${d.ble ? ' <span class="status">BLE</span>' : ' <span class="status">ch' + (Number(d.ch)||0) + '</span>'}</td>` +
+      `<td><span class="badge ${["high","med","low"].includes(d.conf)?d.conf:"low"}">${["high","med","low"].includes(d.conf)?d.conf:"?"}</span></td>` +
+      `<td>${Number(d.rssi)||0} dBm</td><td></td>` +
+      `<td class="mac"></td><td>${Number(d.seen)||1}×</td>`;
+    tr.children[0].querySelector("b").textContent = d.type;
+    tr.children[3].textContent = name || "—";
+    tr.children[4].textContent = d.mac;
+    tr.title = "Tap to hunt";
+    tr.onclick = () => { $("huntmac").value = d.mac; $("hunt").click(); };
+    tb.appendChild(tr);
+  }
+}
+
+function handleLine(line) {
+  log(line);
+  let j;
+  try { j = JSON.parse(line); } catch { return; }
+  if (j.ev === "detect" || j.ev === "lost") {
+    const key = j.mac + "|" + j.type;
+    if (j.ev === "detect") { j._t = Date.now(); detections.set(key, j); }
+    else detections.delete(key);
+    render();
+  } else if (Array.isArray(j.detections)) {
+    detections.clear();
+    for (const d of j.detections) { d._t = Date.now() - (d.ageMs||0); detections.set(d.mac+"|"+d.type, d); }
+    render();
+  } else if (j.ev === "hunt") {
+    // -100 dBm = 0%, -30 dBm = 100%
+    const pct = Math.max(0, Math.min(100, (j.rssi + 100) / 70 * 100));
+    $("huntfill").style.width = pct + "%";
+    $("huntval").textContent = j.mac + "  " + j.rssi + " dBm";
+    lastHuntMs = Date.now();
+  } else if ("ok" in j) {
+    // ok replies carry no state; refresh status so UI never goes stale.
+    send("detector status");
+  } else if ("running" in j) {
+    if (["high","med","low"].includes(j.filter)) $("filter").value = j.filter;
+    $("devstatus").textContent =
+      (j.running ? "scanning (" + j.mode + ", ch " + j.channel + ")" : "stopped") +
+      " · filter " + j.filter + " · " + j.count + " found" +
+      (j.hunting ? " · hunting " + j.huntMac : "");
+  }
+}
+
+// ---------- Demo mode: in-page simulated board ----------
+// Speaks the exact firmware JSON-lines protocol (same shapes/field order as
+// detector.cpp + detector_commands.cpp, mirrored by tests/sim/simulator.py)
+// and feeds every line through handleLine(), so the parser/render path is
+// identical to USB data. Lets the page be tested on a phone with no board:
+// tap Demo, or open the page with ?demo=1.
+let demoBoard = null, demoTimer = null;
+const DEMO_CONF = { low: 0, med: 1, high: 2 };
+// at/life/gap in ms from scan start; rssi wanders around base.
+const DEMO_SCENARIO = [
+  { at:0,     life:90000, gap:30000, mac:"B8:27:EB:11:22:33", type:"FLOCK",     conf:"high", rssi:-58, ch:6,  ble:false, name:"Flock-1234",   vendor:"Flock Safety" },
+  { at:800,   life:60000, gap:25000, mac:"7C:2F:80:44:55:66", type:"AIRTAG",    conf:"med",  rssi:-71, ch:0,  ble:true,  name:"",             vendor:"Apple" },
+  { at:1600,  life:75000, gap:20000, mac:"38:47:12:AA:10:01", type:"META",      conf:"med",  rssi:-66, ch:0,  ble:true,  name:"",             vendor:"Luxottica" },
+  { at:2400,  life:50000, gap:30000, mac:"C8:5B:76:20:30:40", type:"TILE",      conf:"med",  rssi:-78, ch:0,  ble:true,  name:"Tile",         vendor:"Tile" },
+  { at:3200,  life:80000, gap:35000, mac:"00:25:DF:AA:BB:CC", type:"AXON",      conf:"high", rssi:-64, ch:0,  ble:true,  name:"Axon Body 3",  vendor:"Axon" },
+  { at:4500,  life:40000, gap:25000, mac:"98:D3:31:55:66:77", type:"SKIMMER",   conf:"low",  rssi:-83, ch:0,  ble:true,  name:"HC-05",        vendor:"Skim-HC05" },
+  { at:6000,  life:70000, gap:30000, mac:"00:11:22:77:88:99", type:"CAMERA",    conf:"low",  rssi:-80, ch:11, ble:false, name:"cam-front",    vendor:"Generic OUI" },
+  { at:7500,  life:30000, gap:40000, mac:"DE:AD:BE:EF:00:02", type:"DEAUTH",    conf:"high", rssi:-69, ch:6,  ble:false, name:"",             vendor:"Deauth flood" },
+  { at:9000,  life:65000, gap:30000, mac:"02:11:22:33:44:55", type:"EVIL TWIN", conf:"high", rssi:-62, ch:1,  ble:false, name:"HomeWiFi",     vendor:"Evil twin?" },
+  { at:11000, life:55000, gap:28000, mac:"9C:8E:CD:12:34:56", type:"RING",      conf:"med",  rssi:-74, ch:0,  ble:true,  name:"",             vendor:"Ring" },
+  { at:13000, life:45000, gap:35000, mac:"60:60:1F:0A:0B:0C", type:"DRONE",     conf:"med",  rssi:-76, ch:0,  ble:true,  name:"",             vendor:"DJI" },
+];
+function demoObj(sim) {
+  return { mac:sim.mac, type:sim.type, conf:sim.conf, rssi:Math.round(sim.rssi),
+    peak:Math.round(sim.peak), ch:sim.ch, ble:sim.ble, name:sim.name, vendor:sim.vendor,
+    seen:sim.seen, ageMs:Math.max(0, demoBoard.elapsed - sim.lastSeen) };
+}
+function demoVisible(sim) { return DEMO_CONF[sim.conf] >= DEMO_CONF[demoBoard.filter]; }
+function demoEmit(obj) { handleLine(JSON.stringify(obj)); }
+function demoEvent(ev, sim) {
+  if (demoBoard.stream && demoVisible(sim)) demoEmit({ ev, ...demoObj(sim) });
+}
+function demoStatus() {
+  const b = demoBoard;
+  const s = { running:b.running, mode:b.running ? "full" : "stopped",
+    channel:b.running ? b.channel : 0, filter:b.filter,
+    count:[...b.store.values()].filter(demoVisible).length, hunting:!!b.huntMac };
+  if (b.huntMac) s.huntMac = b.huntMac;
+  return s;
+}
+function demoCommand(line) {
+  const b = demoBoard, t = line.trim().split(/\s+/);
+  const reply = obj => queueMicrotask(() => { if (demoBoard === b) demoEmit(obj); });
+  if (t[0] !== "detector") return;
+  const sub = (t[1] || "status").toLowerCase(), arg = t[2] || "";
+  if (sub === "start") {
+    b.running = true;
+    reply({ ok:true, cmd:"start" }); reply(demoStatus());
+  } else if (sub === "stop") {
+    b.running = false; reply({ ok:true, cmd:"stop" });
+  } else if (sub === "status") reply(demoStatus());
+  else if (sub === "list") {
+    const snap = [...b.store.values()].filter(demoVisible)
+      .sort((a, c) => c.lastSeen - a.lastSeen).map(demoObj);
+    reply({ detections: snap });
+  } else if (sub === "clear") {
+    b.store.clear();
+    for (const s of b.script) if (s.present) { s.present = false; s.nextAt = b.elapsed + 600; }
+    reply({ ok:true, cmd:"clear" });
+  } else if (sub === "filter") {
+    const a = arg.toLowerCase();
+    if (a === "high") b.filter = "high";
+    else if (a === "med" || a === "medium") b.filter = "med";
+    else if (a === "low" || a === "all") b.filter = "low";
+    else { reply({ ok:false, error:"filter high|med|low" }); return; }
+    reply(demoStatus());
+  } else if (sub === "hunt") {
+    if (arg === "off" || arg === "") {
+      b.huntMac = null; reply({ ok:true, cmd:"hunt", hunting:false }); return;
+    }
+    if (!/^([0-9a-fA-F]{1,2}:){5}[0-9a-fA-F]{1,2}$/.test(arg)) {
+      reply({ ok:false, error:"hunt AA:BB:CC:DD:EE:FF|off" }); return;
+    }
+    b.huntMac = arg.toUpperCase();
+    if (!b.running) b.running = true;   // hunt auto-starts, like firmware
+    reply(demoStatus());
+  } else if (sub === "stream") {
+    const a = arg.toLowerCase();
+    if (a !== "on" && a !== "off") { reply({ ok:false, error:"stream on|off" }); return; }
+    b.stream = a === "on";
+    reply({ ok:true, cmd:"stream", stream:b.stream });
+  } else reply({ ok:false, error:"detector start|stop|status|list|clear|filter <high|med|low>|hunt <mac|off>|stream <on|off>" });
+}
+function demoTick(ms) {
+  const b = demoBoard;
+  if (!b || !b.running) return;
+  for (let step = 0; step < ms; step += 250) {
+    b.elapsed += 250;
+    b.channel = (b.channel % 13) + 1;
+    for (const s of b.script) {
+      const key = s.mac + "|" + s.type;
+      if (!s.present && b.elapsed >= s.nextAt) {
+        s.present = true; s.lostAt = b.elapsed + s.life;
+        const sim = { ...s, peak:s.rssi, seen:1, lastSeen:b.elapsed };
+        b.store.set(key, sim);
+        demoEvent("detect", sim);
+      } else if (s.present && b.elapsed >= s.lostAt) {
+        s.present = false; s.nextAt = b.elapsed + s.gap;
+        const sim = b.store.get(key);
+        b.store.delete(key);
+        if (sim) demoEvent("lost", sim);
+      } else if (s.present) {
+        const sim = b.store.get(key);
+        if (sim) {  // RSSI wander (deterministic), silent refresh like firmware
+          sim.rssi = s.rssi + 6 * Math.sin(b.elapsed / 3000 + s.phase)
+                 + 2 * Math.sin(b.elapsed / 700 + s.phase * 3);
+          sim.peak = Math.max(sim.peak, sim.rssi);
+          sim.lastSeen = b.elapsed;
+          if (b.elapsed % 2000 < 250) sim.seen++;
+        }
+      }
+    }
+    if (b.huntMac && b.stream) {  // ~4 Hz hunt RSSI while target present
+      const sim = [...b.store.values()].find(x => x.mac === b.huntMac);
+      if (sim) demoEmit({ ev:"hunt", mac:b.huntMac, rssi:Math.round(sim.rssi) });
+    }
+  }
+}
+async function startDemo() {
+  if (demoBoard || device) return;
+  demoBoard = { running:false, elapsed:0, channel:1, filter:"med", stream:true,
+    huntMac:null, store:new Map(),
+    script:DEMO_SCENARIO.map((s, i) => ({ ...s, phase:i * 1.7, present:false, nextAt:s.at, lostAt:0 })) };
+  detections.clear(); render();
+  $("demobanner").style.display = "block";
+  $("demo").textContent = "Exit demo";
+  setUi(true);
+  log("DEMO MODE: simulated board connected (no hardware)");
+  demoTimer = setInterval(() => demoTick(250), 250);
+  await send("detector stream on");
+  await send("detector status");
+  await send("detector start");
+  await send("detector list");
+}
+function stopDemo() {
+  if (!demoBoard) return;
+  clearInterval(demoTimer); demoTimer = null; demoBoard = null;
+  detections.clear(); render();
+  $("demobanner").style.display = "none";
+  $("demo").textContent = "Demo (simulated board)";
+  $("devstatus").textContent = "";
+  $("huntfill").style.width = "0%"; $("huntval").textContent = "—";
+  setUi(false);
+  log("demo mode ended");
+}
+
+async function readLoop() {
+  const dec = new TextDecoder();
+  let buf = "";
+  reading = true;
+  while (reading && device) {
+    let result;
+    try { result = await device.transferIn(epIn, 4096); }
+    catch (e) { log("read error: " + e.message, "err"); device = null; epIn = epOut = null; break; }
+    if (!result.data || result.data.byteLength === 0) continue;
+    buf += dec.decode(result.data, { stream: true });
+    if (buf.length > 65536) buf = buf.slice(-4096); // drop runaway no-newline data
+    let idx;
+    while ((idx = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (line) handleLine(line);
+    }
+  }
+  setUi(false);
+}
+
+async function connect(useFilter) {
+  if (!navigator.usb) {
+    log("WebUSB unavailable — need Chrome on Android over HTTPS.", "err");
+    return;
+  }
+  try {
+    device = await navigator.usb.requestDevice(
+      useFilter ? { filters: [{ vendorId: 0x303A }] } : { filters: [] });
+    await device.open();
+    if (device.configuration === null) await device.selectConfiguration(1);
+
+    // Find CDC-ACM control (class 2) + data (class 10) interfaces.
+    let ctrlIface = null, dataIface = null;
+    for (const iface of device.configuration.interfaces) {
+      for (const alt of iface.alternates) {
+        if (alt.interfaceClass === 0x02) ctrlIface = iface.interfaceNumber;
+        if (alt.interfaceClass === 0x0A) {
+          dataIface = iface.interfaceNumber;
+          for (const ep of alt.endpoints) {
+            if (ep.type === "bulk" && ep.direction === "in") epIn = ep.endpointNumber;
+            if (ep.type === "bulk" && ep.direction === "out") epOut = ep.endpointNumber;
+          }
+        }
+      }
+    }
+    if (dataIface === null || epIn === null || epOut === null)
+      throw new Error("No CDC-ACM data interface found — is this the native USB port?");
+    if (ctrlIface !== null) await device.claimInterface(ctrlIface);
+    await device.claimInterface(dataIface);
+
+    if (ctrlIface !== null) {
+      // SET_LINE_CODING: 115200 8N1 (baud is nominal on native USB CDC).
+      const coding = new DataView(new ArrayBuffer(7));
+      coding.setUint32(0, 115200, true);
+      coding.setUint8(4, 0); coding.setUint8(5, 0); coding.setUint8(6, 8);
+      await device.controlTransferOut({
+        requestType: "class", recipient: "interface",
+        request: 0x20, value: 0, index: ctrlIface }, coding);
+      // SET_CONTROL_LINE_STATE: DTR | RTS.
+      await device.controlTransferOut({
+        requestType: "class", recipient: "interface",
+        request: 0x22, value: 0x03, index: ctrlIface });
+    }
+    setUi(true);
+    log("connected: " + (device.productName || "ESP32-S3") +
+        " VID=" + device.vendorId.toString(16) + " PID=" + device.productId.toString(16));
+    readLoop();
+    await send("detector stream on");
+    await send("detector status");
+  } catch (e) {
+    log("connect failed: " + e.message, "err");
+    if (device) { try { await device.close(); } catch {} }
+    device = null; epIn = epOut = null;
+    setUi(false);
+  }
+}
+
+$("connect").onclick = () => connect(true);
+$("connectAll").onclick = () => connect(false);
+$("demo").onclick = () => demoBoard ? stopDemo() : startDemo();
+$("start").onclick = async () => { await send("detector start"); await send("detector list"); };
+$("stop").onclick = () => send("detector stop");
+$("refresh").onclick = async () => { await send("detector list"); await send("detector status"); };
+$("clear").onclick = async () => { detections.clear(); render(); await send("detector clear"); };
+$("filter").onchange = async e => { await send("detector filter " + e.target.value); await send("detector list"); };
+$("hunt").onclick = () => {
+  const mac = $("huntmac").value.trim();
+  if (mac) send("detector hunt " + mac);
+};
+$("huntoff").onclick = () => {
+  $("huntfill").style.width = "0%"; $("huntval").textContent = "—";
+  send("detector hunt off");
+};
+navigator.usb && navigator.usb.addEventListener("disconnect", e => {
+  if (e.device === device) { reading = false; device = null; setUi(false); log("device disconnected", "err"); }
+});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});
+if (new URLSearchParams(location.search).get("demo") === "1") startDemo();
+</script>
+</body>
+</html>

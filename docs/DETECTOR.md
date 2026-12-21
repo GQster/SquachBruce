@@ -46,10 +46,14 @@ so it can channel-hop and scan full-time.
    ```
    Output is JSON lines; while running you get unsolicited
    `{"ev":"detect",…}`, `{"ev":"lost",…}`, `{"ev":"hunt","mac":…,"rssi":…}`.
-   Starting the detector stops the WebUI/AP if they were up — the radio
-   belongs to the scan. Bruce's existing WebUI is otherwise untouched
-   (config only; it is *not* the detector data path).
-4. **WebUSB phone page** (`webui-usb/index.html`) — single self-contained
+   The phone UI talks to the board over the USB wire, so it works
+   while the detector scans full-time — the radio is never used to
+   serve the phone. What starting the detector *does* stop, deliberately,
+   is Bruce's built-in AP config page (the WiFi access point + config
+   WebUI Bruce normally serves over the radio), so the radio is free
+   for channel-hopping scans. That AP config page is config only and
+   is *not* the detector data path; the phone page (USB) below is.
+4. **Phone page (USB)** (`webui-usb/index.html`) — single self-contained
    file, no CDN deps. Chrome on Android supports WebUSB (its Web Serial
    only lists Bluetooth devices, so CDC boards never appear there); the
    page implements a small CDC-ACM driver over WebUSB bulk endpoints:
@@ -58,16 +62,20 @@ so it can channel-hop and scan full-time.
    badges, start/stop, filter, tap-a-row-to-hunt RSSI meter, raw log.
    - **Must be HTTPS-hosted** (secure context) — e.g. GitHub Pages.
      `file://` or the board's HTTP AP page won't expose `navigator.usb`.
-     Grant publishes it himself: see `webui-usb/PUBLISH.md` (public repo
-     `bruce-detector`, Pages from `main` root). Target URL:
-     https://gqster.github.io/bruce-detector/ — nothing published yet.
+     Grant publishes it himself from this same repo (SquachBruce is
+     public): see `webui-usb/PUBLISH.md` (Pages from branch
+     `squach-detector`, folder `/docs`). Target URL:
+     https://gqster.github.io/SquachBruce/ — nothing published yet.
+     `webui-usb/` is the canonical page source; `docs/` holds the
+     published copies (index.html, manifest, sw.js) and a sim test
+     fails if they drift apart.
    - PWA manifest + service worker included; works offline after first load.
 6. **WebUSB landing page (option 2, implemented).** The psram env builds
    with `ARDUINO_USB_MODE=0` (USB-OTG TinyUSB CDC-ACM — note the base
    env's `=1` is actually Hardware CDC/JTAG per arduino-esp32 boards.txt,
    despite Bruce's comment; HWCDC has no BOS descriptors and no BadUSB)
    plus `USB_WEBUSB_ENABLED=true` and
-   `USB_WEBUSB_URL="https://gqster.github.io/bruce-detector/"`, using
+   `USB_WEBUSB_URL="https://gqster.github.io/SquachBruce/"`, using
    arduino-esp32's built-in BOS/WebUSB descriptor support
    (`cores/esp32/esp32-hal-tinyusb.c`, `USB.webUSB()/webUSBURL()`).
    Chrome should offer to open the page on plug-in. Verified: URL string
@@ -129,7 +137,7 @@ venv's (and `~/.platformio/penv`'s) `certifi/cacert.pem`.
 ## Usage
 
 1. Flash, plug board into phone (USB-C, native USB port).
-2. Chrome should offer to open https://gqster.github.io/bruce-detector/
+2. Chrome should offer to open https://gqster.github.io/SquachBruce/
    (landing page); or open it manually. Tap **Connect USB**, pick the
    board, **Start scan**. Detections stream in; tap a row to hunt it.
 3. Or from any computer terminal: open the CDC port at 115200 and type
@@ -163,7 +171,7 @@ venv's (and `~/.platformio/penv`'s) `certifi/cacert.pem`.
   OTG mode + two build flags. No vendor interface needed — Chrome on
   Android can claim the CDC interfaces (same approach as ESP Web Tools).
 - **v2 alternative (documented only): USB CDC-ECM ethernet gadget**
-  serving the WebUI over the cable. Android needs ethernet tethering
+  serving a web page over the cable. Android needs ethernet tethering
   toggled per connection, and Bruce's Arduino TinyUSB lacks the network
   class — it would need an ESP-IDF hybrid build. Higher risk, no v1 need.
 
