@@ -407,9 +407,26 @@ class TestScreenToolContract(unittest.TestCase):
         self.assertIn("updateScreenStream", PAGE)
 
     def test_page_filters_main_menu_keeps_firmware_index(self):
+        # "Main Menu" and "Back" entries hidden display-only; the
+        # original firmware index o.n is sent verbatim on select.
         self.assertIn("isMainMenuLabel", PAGE)
-        self.assertIn(".filter(o => !isMainMenuLabel(o.label))", PAGE)
+        self.assertIn("isBackLabel", PAGE)
+        self.assertIn("isNavHiddenLabel", PAGE)
+        self.assertIn(".filter(o => !isNavHiddenLabel(o.label))", PAGE)
         self.assertIn('send("menu select " + o.n + " " + j.seq)', PAGE)
+
+    def test_page_branding_and_collapsed_screen_settings(self):
+        self.assertIn("<title>SquachBruce", PAGE)
+        self.assertIn("<h1>🦈 SquachBruce</h1>", PAGE)
+        self.assertNotIn("<title>Bruce", PAGE)
+        manifest = read("webui-usb/manifest.webmanifest")
+        self.assertIn('"name": "SquachBruce Phone Page"', manifest)
+        self.assertIn('"short_name": "SquachBruce"', manifest)
+        # Screen settings collapsed by default (details, no open attr)
+        self.assertIn('<details class="screen-settings" '
+                      'id="screenSettings">', PAGE)
+        self.assertNotRegex(PAGE, r"<details[^>]*\bopen\b")
+        self.assertIn("Screen settings (no display on this device)", PAGE)
 
     def test_binlog_fn_codes_cover_reference_parser(self):
         ref = read("embedded_resources/web_interface/index.js")
@@ -433,4 +450,4 @@ class TestScreenToolContract(unittest.TestCase):
         self.assertEqual(webui_sw, read("docs/sw.js"))
         m = re.search(r'bruce-detector-v(\d+)', webui_sw)
         self.assertIsNotNone(m)
-        self.assertGreaterEqual(int(m.group(1)), 6)
+        self.assertGreaterEqual(int(m.group(1)), 7)

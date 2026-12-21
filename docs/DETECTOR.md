@@ -1,6 +1,8 @@
-# Detector fork — ESP32-S3 + phone tool (full phone page)
+# SquachBruce — ESP32-S3 + phone tool (full phone page)
 
-Branch `squach-detector`, based on Bruce v1.17 (`2b6ba4d`). Goal: a bare
+SquachBruce is Grant's fork: branch `squach-detector`, based on Bruce
+v1.17 (`2b6ba4d`) with the SquachWatch detector ported in (upstream
+attribution under Licensing below). Goal: a bare
 ESP32-S3 devkit (assumed N16R8: 16 MB flash / 8 MB octal PSRAM, native
 USB) plugged into a phone becomes a Flipper-class WiFi/BLE tool, with the
 phone as screen over the **USB cable** — the radio never serves the phone,
@@ -73,8 +75,10 @@ so it can channel-hop and scan full-time.
      as-is. Connect picker is filtered to Espressif VID `0x303A`,
      plus a show-all-devices/ports fallback. Firefox/Safari support
      neither API and are unsupported.
-   Live detection list with confidence badges, start/stop, filter,
-   tap-a-row-to-hunt RSSI meter, raw log — identical on both.
+   Live detection list with confidence badges, a single Start/Stop
+   toggle, filter, tap-a-row-to-hunt RSSI meter, raw log — identical on
+   both transports. Tooltips cover every control: hover on desktop,
+   long-press (~0.5 s) or **? Tips** tap on touch screens.
    - **Must be HTTPS-hosted** (secure context) — e.g. GitHub Pages.
      `file://` or the board's HTTP AP page won't expose `navigator.usb`
      or `navigator.serial`.
@@ -90,9 +94,13 @@ so it can channel-hop and scan full-time.
    controls everything over USB; compute-heavy work is offloaded to the
    phone. Tabs: **Detector** (scan/hunt + history/stats/export, GPS
    tagging, HIGH alerts, hunt RSSI graph), **Navigator** (live menu
-   mirror, tap to launch), **Files** (LittleFS/SD browse, edit,
-   upload/download, rename/delete/mkdir), **System** (sys info,
-   settings, saved WiFi, AP + AP-login creds, theme colors, reboot),
+   mirror, tap to launch, live device-screen mirror, dedicated
+   SDR/Channel/Sniffer/Evil Portal/BLE tool panels), **Files**
+   (LittleFS/SD browse, edit, upload/download, rename/delete/mkdir),
+   **System** (sys info, settings — screen-related ones in a collapsed
+   "Screen settings (no display on this device)" section, since this
+   board has no display; theme colors there still drive the screen
+   mirror — saved WiFi, AP + AP-login creds, reboot),
    **Terminal** (raw CLI + history). Demo mode simulates the whole
    board (menus/files/settings/sys), so every tab is testable with no
    hardware: `?demo=1`.
@@ -110,10 +118,17 @@ so it can channel-hop and scan full-time.
      explicit:** selecting anything except Detector/Back/Main Menu
      stops the detector first; `detector start`/hunt is refused while
      a menu tool is running (`tool running: X`). The UI shows the
-     running tool. **Headless limits:** tools with their own screens,
-     on-screen keyboard, or file picker show as *running* with
-     Back/Home; only the detector has a dedicated phone panel so far.
-     Text entry inside tools is not mirrored yet.
+     running tool. "Main Menu" and "Back" entries are hidden in the
+     page's menu list (display-only — firmware indices are kept
+     verbatim for `menu select`), because the page has its own
+     **Back**/**Home** buttons: Back goes up exactly one menu level
+     (or exits a running tool to its parent menu); Home unwinds
+     straight to the main menu. Firmware-side, Back is a single Esc
+     consumption (`injectPress` stops when `check()` clears the flag)
+     and Home is `returnToMenu` + repeated single Esc presses until
+     the main-menu snapshot shows — holding Esc for a fixed window
+     cascaded through every parent menu to home, which was the
+     "Back takes me home" bug.
    - **Phone-compute offload (done):** detection history log with
      JSON/CSV export, opt-in GPS tagging (lat/lon/acc attached to
      detections), stats (counts by type/confidence, unique devices,
@@ -121,6 +136,39 @@ so it can channel-hop and scan full-time.
      graph over the last 60 s. **Future candidates:** raw scan
      streaming with phone-side signature matching, SDR FFT waterfall
      rendering, pcap analysis on the phone.
+   - **Screen mirror + tool panels (Navigator):** the board display
+     is mirrored live under the menu: `screen stream on|off` /
+     `screen get` stream the tft_logger draw-call binlog (same bytes
+     the WebUI `/getscreen` serves), base64 in
+     `{"ev":"screen","seq":n,"w":W,"h":H,"data":"<b64 binlog>"}`,
+     ≤4 Hz and only when the frame changed; the page renders it to a
+     canvas (Navigator tab only, pauses when the tab is hidden).
+     Dedicated panels (`tool start <sdr|channel|sniffer|evilportal|ble>`,
+     `tool stop`, `tool status`, `tool set freq_up|freq_down <steps>`
+     for SDR; unsolicited `{"ev":"tool",...}` ~2 Hz, SDR up to 5 Hz)
+     auto-show when their tool is launched from the menu. Channel /
+     Sniffer / BLE are direct engines owned by `tool_stream.cpp`;
+     SDR and Evil Portal publish from inside the running Bruce tool,
+     so `tool start` only *arms* those panels — data flows once the
+     tool is launched via the Navigator (the reply hint says so).
+     **Arbitration:** one radio owner at a time — `tool start` stops
+     the detector, `detector start` is refused while a panel is
+     armed/active, `tool start` is refused while a menu tool runs
+     (except sdr/evilportal arming against their running tool), and
+     selecting a menu tool stops any panel except navigation / the
+     path into the armed sdr/evilportal tool. Stop tool / Back
+     returns to the parent menu.
+   - **Mirror/panel limits (honest):** the mirror is draw calls, not
+     pixels — images drawn on-device (binlog fn18) show as
+     placeholders (not fetched over USB), and if tft logging was off
+     the log holds only SCREEN_INFO until the next redraw. Text
+     entry inside tools (on-screen keyboard, file picker) is visible
+     in the mirror but not typeable from the page yet. The Sniffer
+     panel is counters only (packets/EAPOL/handshakes/deauth/
+     beacons) — **no pcap**; pcap capture stays with the Bruce
+     Sniffer tool. Evil Portal captured credentials are masked per
+     `bruceConfig.evilPortalPasswordMode`, exactly as saved to CSV,
+     and only ever travel over the USB cable.
    - **Security:** USB physical access = full control — files,
      settings including passwords (`cfg get full`), reboot, raw CLI.
      No login on the phone page because the cable is the trust
@@ -132,7 +180,9 @@ so it can channel-hop and scan full-time.
    | Capability | Phone page (USB) | AP config page (radio) |
    |---|---|---|
    | Detector live data/hunt | yes, while scanning full-time | no (starting detector stops it) |
-   | Menu navigation / launch tools | yes (mirror + inject) | partial remote |
+   | Menu navigation / launch tools | yes (mirror + inject, Back = one level, Home = main) | partial remote |
+   | Device-screen mirror | yes (binlog, ≤4 Hz, Navigator tab) | yes (`/getscreen`) |
+   | Tool panels (SDR/Channel/Sniffer/Evil Portal/BLE) | yes (see limits) | no |
    | Files browse/edit/upload | yes | yes |
    | Settings / WiFi / AP creds | yes | yes |
    | System info / reboot | yes | partial |
@@ -199,7 +249,11 @@ sys info                       version/commit/device/chip/flash/heap+PSRAM
                                webui/ble/menu state
 sys reboot                     replies, then restarts
 menu get                       snapshot {seq,type,title,index,active,running,options[]}
-menu up|down|back|home         injected presses (held ~180 ms)
+menu up|down                   single injected press (one step)
+menu back                      one level up / tool -> parent menu
+                               (single Esc consumption, no cascade)
+menu home                      unwind to main menu (returnToMenu +
+                               repeated single Esc until main shows)
 menu goto <n> [seq]            move highlight only (seq = stale guard)
 menu select [n [seq]]          launch item n (or highlighted; Sel press if tool running)
 menu stream on|off             unsolicited {"ev":"menu",...} on seq change
@@ -224,6 +278,17 @@ cfg webui <b64user> <b64pwd>   AP config page login
 cfg colors <pri565> <sec565> <bg565>
 settings get|set|wifi_list|wifi_add|wifi_remove|ap|webui|colors ...
                                same JSON API via the legacy command name
+screen get                     {seq,w,h,data:b64 binlog} one frame
+screen stream on|off           unsolicited {"ev":"screen",...} <=4 Hz,
+                               changed frames only (Navigator tab)
+tool status                    {tool,running,detector,menuRunning}
+tool start <sdr|channel|sniffer|evilportal|ble>
+                               arm/start panel (stops detector;
+                               sdr/evilportal arm, then launch via
+                               Navigator; hint explains)
+tool stop                      stop panel, return to parent menu
+tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
+                               unsolicited {"ev":"tool",...} ~2 Hz
 ```
 
 ## Tests (host-side, all passing at last run)
@@ -233,12 +298,17 @@ settings get|set|wifi_list|wifi_add|wifi_remove|ap|webui|colors ...
   nothing replicated. Covers signature tables (all 338 OUI rows
   reachable), dedupe/expiry/filter/eviction, deauth, evil-twin, BLE/WiFi
   callback matching, JSON/parseMac.
-- `tests/sim/run.sh` — 116 tests (60 python + 56 node): python board
-  simulator speaking the exact JSON protocol incl. sys/menu/files/cfg
-  (stdio/pty), page logic extracted unmodified into Node with mock
-  `navigator.usb` + mock `navigator.serial` (transport selection
-  Android vs desktop, fallback, picker-cancel, connect flows,
-  fragmented packets, filter, hunt,
+- `tests/sim/run.sh` — 147 tests (75 python + 72 node): python board
+  simulator speaking the exact JSON protocol incl. sys/menu/files/cfg/
+  screen/tool (stdio/pty; menu stack: Back pops one level, Home goes
+  straight to main, tool exit returns to parent menu), page logic
+  extracted unmodified into Node with mock `navigator.usb` + mock
+  `navigator.serial` (transport selection Android vs desktop,
+  fallback, picker-cancel, connect flows, fragmented packets, filter,
+  hunt, combined Start/Stop toggle, tooltips on hover/touch/`? Tips`,
+  Main Menu + Back display filtering with firmware-index mapping,
+  demo Back/Home one-level semantics, SquachBruce branding, collapsed
+  screen settings, screen mirror + tool panels,
   tabs/navigator/files/system/terminal against the demo board, history
   export, byte-exact commands), and protocol conformance extracted
   from the C++ source at test time.
@@ -259,7 +329,9 @@ settings get|set|wifi_list|wifi_add|wifi_remove|ap|webui|colors ...
 2. **Android:** Chrome should offer to open
    https://gqster.github.io/SquachBruce/ (landing page); or open it
    manually. Tap **Connect USB** (Transport: Auto → WebUSB), pick the
-   board, **Start scan**.
+   board, then **Start scan** (the button becomes **Stop** while
+   scanning; on touch long-press any control or tap **? Tips** first for
+   its tooltip).
    **PC:** open https://gqster.github.io/SquachBruce/ in Chrome/Edge,
    click **Connect USB** (Transport: Auto → Web Serial), pick the
    board's COM/serial port, **Start scan**. If the port doesn't appear,
@@ -267,9 +339,11 @@ settings get|set|wifi_list|wifi_add|wifi_remove|ap|webui|colors ...
    to WebUSB (or force either in the Transport selector).
    Detections stream in; tap a row to hunt it.
    Or try every tab first with no board: open `?demo=1` / tap **Demo**.
-   Tabs: Detector / Navigator (tap WiFi, then Sniffer, watch arbitration,
-   Back) / Files (edit notes.txt, save) / System (load settings, save)
-   / Terminal (`sys info`, `menu get`).
+   Tabs: Detector / Navigator (tap items directly — no Up/Down/Select
+   buttons needed; e.g. tap WiFi, then Sniffer, and watch arbitration;
+   Back returns one level, Home to main; screen mirror + tool panels
+   below the menu) / Files (edit notes.txt, save) / System (load settings,
+   save) / Terminal (`sys info`, `menu get`).
 3. Or from any computer terminal: open the CDC port at 115200 and type
    `detector start`, then watch JSON events; `detector list` any time.
 
@@ -292,9 +366,13 @@ settings get|set|wifi_list|wifi_add|wifi_remove|ap|webui|colors ...
   stops it automatically (arbitration above), and `detector start` is
   refused while a menu tool runs. Back/Home from the Navigator, or
   `detector stop`, hands the radio back.
-- Navigator mirrors menus, not tool screens: a tool's own display,
-  keyboard text entry, and file picker are not on the phone yet —
-  it shows as running with Back/Home.
+- Navigator mirrors menus *and* the device screen (binlog draw
+  calls, ≤4 Hz; on-device images are placeholders), and five tools
+  have dedicated panels — but text entry inside tools (on-screen
+  keyboard, file picker) is visible, not typeable from the page yet.
+  Sniffer panel has no pcap; Evil Portal creds are masked per
+  `evilPortalPasswordMode`; sdr/evilportal panels arm via `tool
+  start` and flow once launched through the Navigator (see 4b).
 
 ## Transport options considered
 

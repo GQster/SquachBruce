@@ -129,6 +129,7 @@ class BoardSimulator:
         # phone-page API state (menu mirror / files / cfg)
         self.menu_title = "Main Menu"
         self.menu_index = 0
+        self.menu_stack = []           # [(title, index)] parents, for Back
         self.menu_active = True
         self.menu_running = ""
         self.menu_seq = 1
@@ -354,17 +355,47 @@ class BoardSimulator:
         if self.menu_stream:
             self._menu_events.append(_dumps(self._menu_obj(ev=True)))
 
+    def _menu_back(self):
+        """Back: exactly one level up, or tool -> its parent menu."""
+        if self.tool_running:
+            self._stop_tool()          # parent menu = menu_title
+            return
+        if not self.menu_active and self.menu_running:
+            self.menu_active, self.menu_running = True, ""
+        elif self.menu_stack:
+            self.menu_title, self.menu_index = self.menu_stack.pop()
+            self.menu_active, self.menu_running = True, ""
+        else:
+            self.menu_title, self.menu_index = "Main Menu", 0
+            self.menu_active, self.menu_running = True, ""
+        self._menu_changed()
+
+    def _menu_home(self):
+        """Home: straight to the Main Menu, stack cleared."""
+        if self.tool_running:
+            self._extra_events.append(_dumps(
+                {"ev": "tool", "tool": self.tool, "running": False}))
+            self.tool_running = False
+        self.menu_stack = []
+        self.menu_title, self.menu_index = "Main Menu", 0
+        self.menu_active, self.menu_running = True, ""
+        self._menu_changed()
+
     def _menu_select(self, n):
         label = self.MENUS[self.menu_title][1][n]
         if label in self.MENU_TOOL_PANELS:
             self._start_tool(self.MENU_TOOL_PANELS[label])
             return label
-        if label in ("Main Menu", "Back"):
-            self.menu_title, self.menu_index = "Main Menu", 0
-            self.menu_active, self.menu_running = True, ""
-        elif label in self.MENUS:
+        if label == "Main Menu":
+            self._menu_home()
+            return label
+        if label == "Back":
+            self._menu_back()
+            return label
+        if label in self.MENUS:
             if self.running:
                 self.running, self.mode, self.channel = False, "stopped", 0
+            self.menu_stack.append((self.menu_title, n))
             self.menu_title, self.menu_index = label, 0
             self.menu_active, self.menu_running = True, ""
         else:
@@ -425,6 +456,7 @@ class BoardSimulator:
         if sub == "reboot":
             self.running, self.mode, self.channel = False, "stopped", 0
             self.menu_title, self.menu_index = "Main Menu", 0
+            self.menu_stack = []
             self.menu_active, self.menu_running = True, ""
             self.tool_running = False
             self._menu_changed()
@@ -475,12 +507,10 @@ class BoardSimulator:
         if sub in ("back", "home"):
             if self.menu_running == "Detector":
                 self.running, self.mode, self.channel = False, "stopped", 0
-            if self.tool_running:
-                self._stop_tool()
+            if sub == "back":
+                self._menu_back()      # one level / tool -> parent
             else:
-                self.menu_title, self.menu_index = "Main Menu", 0
-                self.menu_active, self.menu_running = True, ""
-                self._menu_changed()
+                self._menu_home()      # straight to Main Menu
             return [_dumps({"ok": True, "cmd": "menu." + sub})] + \
                 self._drain_menu_events()
         if sub in ("goto", "select"):
@@ -950,11 +980,11 @@ class BoardSimulator:
         self._menu_changed()
 
     def _stop_tool(self):
+        # Returns to the tool's parent menu (menu_title), not home.
         if self.tool_running:
             self._extra_events.append(_dumps(
                 {"ev": "tool", "tool": self.tool, "running": False}))
         self.tool_running = False
-        self.menu_title, self.menu_index = "Main Menu", 0
         self.menu_active, self.menu_running = True, ""
         self._menu_changed()
 
@@ -1008,9 +1038,7 @@ class BoardSimulator:
             if self.tool_running:
                 self._stop_tool()
             elif not self.menu_active and self.menu_running:
-                self.menu_title, self.menu_index = "Main Menu", 0
-                self.menu_active, self.menu_running = True, ""
-                self._menu_changed()
+                self._menu_back()
             return [_dumps({"ok": True, "cmd": "tool.stop", "tool": was,
                             "running": False,
                             "hint": "tool stopped" if was_running

@@ -1,4 +1,4 @@
-# Publish the Bruce phone page (Grant does this himself)
+# Publish the SquachBruce phone page (Grant does this himself)
 
 The page is served from this same repo (SquachBruce is public) — no
 separate repo needed. The firmware's WebUSB landing page points at
@@ -18,7 +18,7 @@ Publish steps (one time):
    Source = "Deploy from a branch", Branch = `squach-detector`,
    folder = `/docs`. Save.
 3. Wait ~1 minute, open https://gqster.github.io/SquachBruce/ on the
-   phone or PC. You should see the Bruce page (Detector/Navigator/Files/System/Terminal tabs) with a Transport selector and a Connect button.
+   phone or PC. You should see the SquachBruce page (Detector/Navigator/Files/System/Terminal tabs) with a Transport selector and a Connect button.
    (DETECTOR.md in `docs/` is published alongside it — harmless, the
    repo is public anyway.)
 4. Plug the board in (native USB port). The page talks over the USB
@@ -39,7 +39,7 @@ Publish steps (one time):
 
 Updating later: edit `webui-usb/index.html`, copy it (and `sw.js` /
 `manifest.webmanifest` if changed) into `docs/`, bump the cache name in
-`sw.js` (e.g. `bruce-detector-v4` → `v5`) so devices pick up the new
+`sw.js` (e.g. `bruce-detector-v7` → `v8`) so devices pick up the new
 version, commit, push. If this branch ever merges to `main`, flip the
 Pages branch setting to `main` once.
 
@@ -51,17 +51,23 @@ The page has a built-in simulated board. After publishing:
    — or open the plain URL and tap **Demo (simulated board)**.
 2. A yellow **DEMO MODE** banner shows; fake detections (Flock, AirTag,
    Meta glasses, deauth alarm, evil twin, …) stream in over ~15 seconds.
-3. Everything works against the sim, all tabs: Detector (Start/Stop,
-   Filter "All" reveals low-confidence skimmer/camera, tap a row to hunt,
-   history export), Navigator (menu mirror with "Main Menu" entries
-   hidden — Home covers it; live device-screen mirror under it; tool
-   panels: tap SDR Spectrum / Channel Analyzer / Sniffer / Evil Portal /
-   BLE Scan and watch the fake data stream, SDR −/+ Freq, detector stops
-   — arbitration; Stop tool or Back returns; launching Sniffer/Evil
-   Portal from the WiFi menu auto-shows its panel), Files (edit
-   notes.txt and Save, mkdir,
-   rename, delete; SD shows not mounted), System (sys info, Load/Save
-   settings, WiFi/AP creds), Terminal (`sys info`, `menu get`, ↑ history).
-4. Tap **Exit demo** to return to the real Connect USB flow.
+3. Everything works against the sim, all tabs: Detector (single Start/Stop
+   toggle, Filter "All" reveals low-confidence skimmer/camera, tap a row
+   to hunt, history export), Navigator (menu mirror with "Main Menu" and
+   "Back" entries hidden — the Back/Home buttons cover them; tap WiFi →
+   Sniffer directly, the Up/Down/Select buttons are gone; live
+   device-screen mirror under it; tool panels: tap SDR Spectrum /
+   Channel Analyzer / Sniffer / Evil Portal / BLE Scan and watch the fake
+   data stream, SDR −/+ Freq, detector stops — arbitration; Stop tool or
+   Back returns one level, Home returns to the Main Menu; launching
+   Sniffer/Evil Portal from the WiFi menu auto-shows its panel), Files
+   (edit notes.txt and Save, mkdir, rename, delete; SD shows not
+   mounted), System (sys info, Load/Save settings, WiFi/AP creds;
+   screen-related settings are in a collapsed section), Terminal
+   (`sys info`, `menu get`, ↑ history).
+4. Tooltips work on touch too: on desktop hover any control; on a phone
+   long-press a control (~0.5 s), or tap **? Tips** then tap any control
+   to see what it does without activating it. Tap **? Tips** again to exit.
+5. Tap **Exit demo** to return to the real Connect USB flow.
 
 Demo data is fake and labeled as such; nothing leaves the device.

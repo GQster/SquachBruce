@@ -21,10 +21,19 @@
 //                                  sharing the legacy `screen` composite)
 //
 // Threading: callbacks run on the serial task. Menu/tool actions are
-// NEVER called directly from here -- presses are injected (held ~180 ms,
-// taskInputHandler clears stale flags after 75 ms) so tools run on
-// loopTask exactly as if a physical button was pressed. File writes are
-// refused while a menu tool is running (FS races with the tool).
+// NEVER called directly from here -- presses are injected as single
+// consumptions (see injectPress) so tools run on loopTask exactly as
+// if a physical button was pressed once. File writes are refused
+// while a menu tool is running (FS races with the tool).
+//
+// Back vs Home: `menu back` is exactly ONE Esc consumption -- up one
+// menu level, or out of a running tool to its parent menu. `menu
+// home` unwinds to the main menu (returnToMenu + repeated single Esc
+// presses until the main-menu snapshot shows). Holding/re-asserting
+// Esc for a fixed window (the old injectPress) cascaded: loopOptions
+// consumed it, popped one level, the parent menu re-entered and
+// consumed the still-asserted flag again, all the way home -- that
+// was the "Back takes me home" bug.
 #include "phone_commands.h"
 #include "core/menu_snapshot.h"
 #include "core/radio_mem.h"
@@ -47,15 +56,56 @@ static bool okCmd(const String &cmd, const String &extra = "") {
     return true;
 }
 
-// Hold a press flag long enough for loopTask to consume it. The input
-// task clears all flags when AnyKeyPress is stale >75 ms, so re-assert.
+// Inject exactly one press: assert the flag and stop as soon as the
+// consumer's check() clears it, so one `menu back` pops exactly one
+// menu level (or exits one tool) instead of cascading to the main
+// menu while the flag is held. Same semantics as tool_stream's
+// singlePress. The input task clears stale flags after ~75 ms, so
+// re-assert a few times if nobody consumed it yet (menu/tool loop
+// busy drawing); if still unconsumed (e.g. Esc at the main menu,
+// which ignores it) give up and clear the flag.
 static void injectPress(volatile bool &flag) {
-    unsigned long t0 = millis();
-    while (millis() - t0 < 180) {
+    for (int attempt = 0; attempt < 4; attempt++) {
         AnyKeyPress = true;
         SerialCmdPress = true;
         flag = true;
-        vTaskDelay(pdMS_TO_TICKS(10));
+        unsigned long t0 = millis();
+        while (millis() - t0 < 60) {
+            if (!flag) return; // consumed exactly once
+            vTaskDelay(pdMS_TO_TICKS(2));
+        }
+    }
+    flag = false;
+    AnyKeyPress = false;
+    SerialCmdPress = false;
+}
+
+// Home: unwind all the way to the main menu. returnToMenu breaks the
+// menu/tool loops that check it; repeated single Esc presses pop the
+// ones that only listen for Esc. Stop as soon as the snapshot shows
+// the main menu active; bounded so a tool that ignores both cannot
+// wedge the serial task. Evil Portal's Esc opens an Exit/View/Resume
+// menu instead of exiting -- drive it to "Exit Portal" (same as
+// tool_stream's evilExitSequence).
+static void injectHome() {
+    unsigned long deadline = millis() + 3000;
+    for (int i = 0; i < 16 && millis() < deadline; i++) {
+        MenuSnapshot snap = menuSnapshotGet();
+        if (snap.active && snap.type == 0) return; // main menu shown
+        if (snap.active && !snap.labels.empty() && snap.labels[0] == "Exit Portal") {
+            forceMenuOption = 0;
+        } else {
+            returnToMenu = true; // unwind loops that check it
+            injectPress(EscPress);
+        }
+        // Let loopTask finish the transition before deciding again.
+        unsigned long t0 = millis();
+        while (millis() - t0 < 120 && millis() < deadline) {
+            MenuSnapshot now = menuSnapshotGet();
+            if (now.active && now.type == 0) return;
+            if (now.seq != snap.seq) break;
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
     }
 }
 
@@ -158,8 +208,7 @@ static uint32_t menuCallback(cmd *c) {
     }
     if (sub == "home") {
         if (snap.active && snap.type == 0) return okCmd("menu.home"); // already home
-        returnToMenu = true; // unwind tool loops that check it
-        injectPress(EscPress);
+        injectHome();
         return okCmd("menu.home");
     }
     if (sub == "goto" || sub == "select") {

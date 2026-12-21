@@ -302,6 +302,8 @@ class TestScriptedScenario(unittest.TestCase):
 class TestCliTransports(unittest.TestCase):
     here = os.path.dirname(os.path.abspath(__file__))
 
+    @unittest.skipUnless(os.name == "posix",
+                         "simulator stdio/pty transports need POSIX select/pty")
     def test_stdio_crlf_and_scripted_event(self):
         p = subprocess.Popen(
             [sys.executable, os.path.join(self.here, "simulator.py")],
@@ -324,6 +326,7 @@ class TestCliTransports(unittest.TestCase):
             if line:
                 json.loads(line)                 # every line is JSON
 
+    @unittest.skipUnless(os.name == "posix", "simulator --pty needs POSIX pty/termios")
     def test_pty(self):
         import pty as pty_mod
         p = subprocess.Popen(
@@ -406,10 +409,14 @@ class TestPhoneApi(unittest.TestCase):
         self.assertEqual((m["active"], m["running"]), (False, "Sniffer"))
         st = json.loads(s.handle_line("detector status")[0])
         self.assertFalse(st["running"])          # arbitration
-        # detector start refused while tool running; back clears it
+        # detector start refused while tool running; back exits the
+        # tool to its parent menu (WiFi), NOT home
         bad = json.loads(s.handle_line("detector start")[0])
         self.assertIn("tool running: Sniffer", bad["error"])
         s.handle_line("menu back")
+        m = json.loads(s.handle_line("menu get")[0])
+        self.assertEqual((m["title"], m["active"]), ("WiFi", True))
+        s.handle_line("menu back")          # one more level up
         m = json.loads(s.handle_line("menu get")[0])
         self.assertEqual((m["title"], m["active"]), ("Main Menu", True))
         self.assertTrue(json.loads(
@@ -426,6 +433,52 @@ class TestPhoneApi(unittest.TestCase):
         s.handle_line("menu home")
         m = json.loads(s.handle_line("menu get")[0])
         self.assertEqual(m["title"], "Main Menu")
+
+    def test_menu_back_one_level_home_straight_to_main(self):
+        s = sim()
+        def menu():
+            return json.loads(s.handle_line("menu get")[0])
+        def select(label):
+            m = menu()
+            labels = [o["label"] for o in m["options"]]
+            s.handle_line("menu select %d %d" % (labels.index(label),
+                                                 m["seq"]))
+            return menu()
+        # 3 levels deep: Main -> WiFi -> Config -> Display & UI
+        self.assertEqual(select("WiFi")["title"], "WiFi")
+        self.assertEqual(select("Config")["title"], "Config")
+        m = select("Display & UI")
+        self.assertEqual((m["active"], m["running"]),
+                         (False, "Display & UI"))
+        s.handle_line("menu back")          # tool -> parent menu
+        self.assertEqual(menu()["title"], "Config")
+        s.handle_line("menu back")          # parent
+        self.assertEqual(menu()["title"], "WiFi")
+        s.handle_line("menu back")          # grandparent
+        self.assertEqual(menu()["title"], "Main Menu")
+        s.handle_line("menu back")          # at main: stays
+        self.assertEqual(menu()["title"], "Main Menu")
+        # Home from deep in one press, stack cleared
+        select("WiFi"); select("Config"); select("Power Menu")
+        s.handle_line("menu home")
+        self.assertEqual((menu()["title"], menu()["active"]),
+                         ("Main Menu", True))
+        self.assertEqual(s.menu_stack, [])
+        # Selecting the firmware "Back" entry pops one level too
+        select("WiFi"); select("Config")
+        self.assertEqual(select("Back")["title"], "WiFi")
+        # Panel tool from submenu: back exits to that submenu
+        select("Config")
+        s.handle_line("menu back")
+        self.assertEqual(menu()["title"], "WiFi")
+        m = select("Evil Portal")
+        self.assertEqual((m["active"], m["running"]),
+                         (False, "Evil Portal"))
+        s.handle_line("menu back")
+        self.assertEqual((menu()["title"], menu()["active"]),
+                         ("WiFi", True))
+        s.handle_line("menu home")
+        self.assertEqual(menu()["title"], "Main Menu")
 
     def test_files_crud_and_chunked_write(self):
         s = sim()

@@ -35,14 +35,16 @@ const HOOK = `
 
 class El {
   constructor(tag, id = "") {
-    this.tagName = tag; this.id = id; this.children = [];
+    this.tagName = tag; this.id = id; this.children = []; this.parent = null;
     this.style = {}; this.disabled = false; this.value = "";
     this.textContent = ""; this.className = ""; this.title = "";
-    this.onclick = null; this.onchange = null;
+    this.onclick = null; this.onchange = null; this.attrs = {};
     this.scrollTop = 0; this.scrollHeight = 999; this._html = ""; this._b = null;
     this.checked = false; this.files = []; this.width = 800; this.height = 180;
     this.href = ""; this.download = "";
   }
+  getAttribute(n) { return Object.prototype.hasOwnProperty.call(this.attrs, n) ? this.attrs[n] : null; }
+  setAttribute(n, v) { this.attrs[n] = String(v); }
   get childNodes() { return this.children; }
   get firstChild() { return this.children[0] ?? null; }
   set innerHTML(v) {
@@ -51,12 +53,23 @@ class El {
     this.children = Array.from({ length: tds }, () => new El("td"));
   }
   get innerHTML() { return this._html; }
-  appendChild(c) { this.children.push(c); return c; }
+  appendChild(c) { c.parent = this; this.children.push(c); return c; }
   removeChild(c) { this.children = this.children.filter(x => x !== c); return c; }
   querySelector(sel) {
     if (sel === "b") return (this._b ??= new El("b"));
     throw new Error("fake DOM: querySelector " + sel);
   }
+  closest(sel) {
+    if (sel === "button") {
+      for (let n = this; n; n = n.parent) if (n.tagName === "button") return n;
+      return null;
+    }
+    if (sel !== "[data-tip]") throw new Error("fake DOM: closest " + sel);
+    for (let n = this; n; n = n.parent)
+      if (n.attrs && n.attrs["data-tip"]) return n;
+    return null;
+  }
+  getBoundingClientRect() { return { left: 10, top: 20, right: 110, bottom: 50, width: 100, height: 30 }; }
   click() { if (!this.disabled && this.onclick) return this.onclick({ target: this }); }
   getContext() {
     if (this._ctx) return this._ctx;
@@ -174,13 +187,23 @@ function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = nul
                        port = new MockSerialPort(), serial = false,
                        rejectSerialPicker = null, userAgent = "", transport = "auto" } = {}) {
   const els = {};
-  for (const m of html.matchAll(/ id="(\w+)"/g)) els[m[1]] = new El("div", m[1]);
+  for (const m of html.matchAll(/<([a-z]+)([^>]*\bid="(\w+)"[^>]*)>/gi)) {
+    const el = new El(m[1].toLowerCase(), m[3]);
+    const tip = m[0].match(/data-tip="([^"]*)"/);
+    if (tip) el.attrs["data-tip"] = tip[1];
+    els[m[3]] = el;
+  }
   els.filter.value = "med";           // <option selected> in the page
   els.fsSelect.value = "littlefs";
   els.transport.value = transport;     // <option selected> in the page
+  const docListeners = {};
+  const body = new El("body");
   const document = { hidden: false, listeners: {},
     getElementById: id => els[id], createElement: tag => new El(tag),
-    addEventListener: (type, fn) => { document.listeners[type] = fn; } };
+    body, addEventListener: (type, fn) => {
+      document.listeners[type] = fn;
+      (docListeners[type] ||= []).push(fn);
+    } };
   const listeners = {};
   const serialListeners = {};
   const pickerCalls = [];
@@ -206,15 +229,26 @@ function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = nul
   class Blob { constructor(parts) { this.parts = parts; } }
   const URL = { createObjectURL: b => { downloads.push(b); return "blob:x"; },
                 revokeObjectURL: () => {} };
+  const window = { innerWidth: 412, innerHeight: 915, addEventListener: () => {} };
   const ctx = vm.createContext({ document, navigator, console, TextEncoder, TextDecoder,
-    URLSearchParams, location: { search }, queueMicrotask, Blob, URL,
+    URLSearchParams, location: { search }, queueMicrotask, Blob, URL, window,
     prompt: () => "renamed.txt", confirm: () => true,
     setInterval: () => 0, clearInterval: () => {}, setTimeout, clearTimeout });
   vm.runInContext(scriptSrc + HOOK, ctx);
   const api = ctx.__test;
   t.after(async () => { api.stopReading(); device.push(Buffer.alloc(0)); await tick(); });
+  const fire = (type, init = {}) => {
+    const e = Object.assign({ target: null, pointerType: "",
+      relatedTarget: null, clientX: 0, clientY: 0, key: "",
+      _prevented: false, _stopped: false,
+      preventDefault() { this._prevented = true; },
+      stopPropagation() { this._stopped = true; } }, init);
+    for (const fn of docListeners[type] || []) fn(e);
+    return e;
+  };
+  const tipEl = () => body.children.find(c => c.id === "tipbubble");
   return { els, device, port, api, document, pickerCalls, serialPickerCalls,
-           listeners, serialListeners, downloads,
+           listeners, serialListeners, downloads, body, fire, tipEl,
            feed: async chunk => { device.push(chunk); await tick(); },
            feedSerial: async chunk => { port.push(chunk); await tick(); },
            logText: () => els.log.children.map(c => c.textContent).join("\n") };
@@ -236,6 +270,76 @@ async function connected(t, opts) {
   return p;
 }
 
+// ---------- tooltips: hover on desktop; long-press or ? Tips tap on touch ----------
+test("tooltips: every control has data-tip (no hover-only title attributes)", () => {
+  const controls = [...html.matchAll(/<(button|select|input|textarea)\b[^>]*>/gi)].map(m => m[0]);
+  assert.ok(controls.length >= 50, "expected all page controls");
+  for (const tag of controls) {
+    assert.match(tag, /data-tip="[^"]+"/, tag);
+  }
+  assert.doesNotMatch(html, /\btitle="/, "hover-only title tooltips are gone");
+  assert.match(html, /id="huntbar"[^>]*data-tip="[^"]+"/);
+  assert.match(html, /id="huntgraph"[^>]*data-tip="[^"]+"/);
+  assert.match(html, /<th data-tip="[^"]+"/);
+});
+
+test("tooltips: hover, touch long-press, and ? Tips tap without activating", async t => {
+  const p = await connected(t);
+  const tip = p.tipEl();
+  assert.ok(tip, "tooltip bubble created");
+  assert.equal(tip.style.display, "none");
+  // desktop hover
+  p.fire("pointerover", { target: p.els.scanToggle, pointerType: "mouse" });
+  assert.equal(tip.style.display, "block");
+  assert.match(tip.textContent, /Start scanning/);
+  p.fire("pointerout", { target: p.els.scanToggle, pointerType: "mouse" });
+  assert.equal(tip.style.display, "none");
+  // Tips mode: tapping a control shows its tooltip and does not activate it
+  await p.els.tips.click();
+  assert.match(p.body.className, /tips-on/);
+  assert.equal(p.els.tips.ariaPressed, "true");
+  assert.match(tip.textContent, /Tips mode/);
+  p.device.sent.length = 0;
+  const tap = p.fire("click", { target: p.els.scanToggle, clientX: 10, clientY: 20 });
+  assert.equal(tap._prevented, true);
+  assert.equal(tap._stopped, true);
+  assert.match(tip.textContent, /Start scanning/);
+  assert.deepEqual(p.device.sentText(), [], "Tips tap did not start scan");
+  // tapping anywhere without a tooltip hides it
+  p.fire("click", { target: new El("div"), clientX: 1, clientY: 1 });
+  assert.equal(tip.style.display, "none");
+  // Tips mode: pointerdown shows immediately too (disabled controls may not click)
+  p.device.sent.length = 0;
+  const disabled = p.els.connect;  // disabled while connected
+  assert.equal(disabled.disabled, true);
+  p.fire("pointerdown", { target: disabled, pointerType: "touch", clientX: 5, clientY: 5 });
+  assert.equal(tip.style.display, "block");
+  assert.match(tip.textContent, /Connect to the board/);
+  p.fire("click", { target: disabled, clientX: 5, clientY: 5 });
+  assert.deepEqual(p.device.sentText(), []);
+  // tapping Tips itself leaves the mode
+  await p.els.tips.click();
+  assert.doesNotMatch(p.body.className, /tips-on/);
+  assert.equal(p.els.tips.ariaPressed, "false");
+  // touch long-press shows the tooltip and suppresses the click
+  p.device.sent.length = 0;
+  p.fire("pointerdown", { target: p.els.scanToggle, pointerType: "touch", clientX: 30, clientY: 40 });
+  await new Promise(r => setTimeout(r, 500));
+  assert.equal(tip.style.display, "block");
+  assert.match(tip.textContent, /Start scanning/);
+  p.fire("pointerup", { target: p.els.scanToggle, pointerType: "touch", clientX: 30, clientY: 40 });
+  const suppressed = p.fire("click", { target: p.els.scanToggle, clientX: 30, clientY: 40 });
+  assert.equal(suppressed._prevented, true);
+  assert.equal(suppressed._stopped, true);
+  assert.deepEqual(p.device.sentText(), [], "long-press did not activate button");
+  p.fire("keydown", { key: "Escape" });
+  assert.equal(tip.style.display, "none");
+  // quick tap does not pop a tooltip
+  p.fire("pointerdown", { target: p.els.refresh, pointerType: "touch", clientX: 50, clientY: 60 });
+  p.fire("pointerup", { target: p.els.refresh, pointerType: "touch", clientX: 50, clientY: 60 });
+  assert.equal(tip.style.display, "none");
+});
+
 // ---------- connect flow ----------
 test("connect: VID filter, CDC claim, line coding, DTR/RTS, status probe", async t => {
   const p = loadPage(t);
@@ -250,7 +354,7 @@ test("connect: VID filter, CDC claim, line coding, DTR/RTS, status probe", async
   assert.deepEqual(p.device.sentText(), ["detector stream on\n", "detector status\n",
     "menu stream on\n", "menu get\n", "sys info\n"]);
   assert.equal(p.device.sent[0].ep, 2);
-  for (const id of ["start", "stop", "refresh", "clear", "filter", "huntmac", "hunt", "huntoff"])
+  for (const id of ["scanToggle", "refresh", "clear", "filter", "huntmac", "hunt", "huntoff"])
     assert.equal(p.els[id].disabled, false, id);
   assert.equal(p.els.connect.disabled, true);
   assert.equal(p.els.conn.textContent, "connected via WebUSB");
@@ -285,11 +389,11 @@ test("connect: no CDC data interface -> error, UI stays disabled", async t => {
     { interfaceNumber: 0, alternates: [{ interfaceClass: 0x02, endpoints: [] }] }] }) });
   await p.els.connect.click(); await tick();
   assert.match(p.logText(), /connect failed: No CDC-ACM data interface/);
-  assert.equal(p.els.start.disabled, true);
+  assert.equal(p.els.scanToggle.disabled, true);
   assert.equal(p.api.device, null);
 });
 
-test("connect: picker rejection -> error logged, UI disabled", async t => {
+test("connect: picker cancel -> cancelled logged, UI disabled", async t => {
   const p = loadPage(t, { rejectPicker: new Error("No device selected") });
   await p.els.connect.click(); await tick();
   assert.match(p.logText(), /connect cancelled \(WebUSB picker\)/);
@@ -312,7 +416,7 @@ test("disconnect event resets UI; other device's disconnect ignored", async t =>
   p.listeners.disconnect({ device: p.device });
   await tick();
   assert.equal(p.els.conn.textContent, "not connected");
-  assert.equal(p.els.start.disabled, true);
+  assert.equal(p.els.scanToggle.disabled, true);
   assert.match(p.logText(), /device disconnected/);
 });
 
@@ -322,7 +426,7 @@ test("read error breaks loop and disables UI", async t => {
   p.device.push(det() + "\n");        // wakes pending read; next read fails
   await tick();
   assert.match(p.logText(), /read error: device gone/);
-  assert.equal(p.els.start.disabled, true);
+  assert.equal(p.els.scanToggle.disabled, true);
 });
 
 // ---------- Web Serial (PC) + transport selection ----------
@@ -351,7 +455,7 @@ test("desktop Auto prefers Web Serial: VID filter, 115200 8N1, DTR/RTS once, pro
   assert.match(p.logText(), /connected via Web Serial: VID=303a PID=1001/);
   // commands go out the serial writer, byte-exact
   p.port.sent.length = 0;
-  await p.els.start.click(); await tick();
+  await p.els.scanToggle.click(); await tick();
   assert.deepEqual(p.port.sentText(), ["detector start\n", "detector list\n"]);
 });
 
@@ -438,7 +542,7 @@ test("Web Serial disconnect event cleans up; other port ignored", async t => {
   p.serialListeners.disconnect({ target: p.port });
   await tick();
   assert.equal(p.els.conn.textContent, "not connected");
-  assert.equal(p.els.start.disabled, true);
+  assert.equal(p.els.scanToggle.disabled, true);
   assert.equal(p.api.serialPort, null);
   assert.equal(p.api.transportKind, null);
   assert.equal(p.port.reader.released, true);
@@ -461,7 +565,7 @@ test("Web Serial read error and stream end both reset UI", async t => {
   q.port.pushDone();
   await tick();
   assert.match(q.logText(), /serial port closed/);
-  assert.equal(q.els.start.disabled, true);
+  assert.equal(q.els.scanToggle.disabled, true);
 });
 
 test("transport selector updates hint copy", async t => {
@@ -476,14 +580,25 @@ test("transport selector updates hint copy", async t => {
 });
 
 // ---------- commands emitted, byte-exact ----------
-test("start/stop/refresh/clear emit byte-exact commands", async t => {
+test("scan toggle: one button starts when stopped, stops when running; refresh/clear", async t => {
   const p = await connected(t);
-  await p.els.start.click(); await tick();
+  assert.equal(p.els.start, undefined, "old Start button removed");
+  assert.equal(p.els.stop, undefined, "old Stop button removed");
+  await p.feed(status({ running: false, mode: "stopped", channel: 0 }) + "\n");
+  assert.equal(p.els.scanToggle.textContent, "▶ Start scan");
+  assert.doesNotMatch(p.els.scanToggle.className, /state-on/);
+  await p.els.scanToggle.click(); await tick();
   assert.deepEqual(p.device.sentText(), ["detector start\n", "detector list\n"]);
   p.device.sent.length = 0;
-  await p.els.stop.click(); await tick();
+  await p.feed(status({ running: true }) + "\n");
+  assert.equal(p.els.scanToggle.textContent, "■ Stop");
+  assert.match(p.els.scanToggle.className, /state-on/);
+  assert.match(p.els.scanToggle.getAttribute("data-tip"), /Stop scanning/);
+  await p.els.scanToggle.click(); await tick();
   assert.deepEqual(p.device.sentText(), ["detector stop\n"]);
   p.device.sent.length = 0;
+  await p.feed(status({ running: false, mode: "stopped", channel: 0 }) + "\n");
+  assert.equal(p.els.scanToggle.textContent, "▶ Start scan");
   await p.els.refresh.click(); await tick();
   assert.deepEqual(p.device.sentText(), ["detector list\n", "detector status\n"]);
   p.device.sent.length = 0;
@@ -626,6 +741,7 @@ test("render: BLE vs channel, badge, name/vendor, seen default", async t => {
   delete noSeen.seen;
   await p.feed(JSON.stringify(noSeen) + "\n");
   const row = p.els.rows.children[0];
+  assert.match(row.getAttribute("data-tip"), /Tap to hunt AA:BB:CC:DD:EE:FF/);
   assert.match(row.innerHTML, /BLE/);
   assert.match(row.innerHTML, /badge med">med</);
   assert.match(row.innerHTML, /1×/);
@@ -697,8 +813,9 @@ test("demo: button starts sim, banner + DEMO conn label, scan auto-starts", asyn
   assert.match(p.els.conn.textContent, /DEMO MODE/);
   assert.equal(p.els.demo.textContent, "Exit demo");
   assert.equal(p.els.connect.disabled, true);
-  assert.equal(p.els.start.disabled, false);
+  assert.equal(p.els.scanToggle.disabled, false);
   assert.match(p.logText(), /DEMO MODE: simulated board/);
+  assert.equal(p.els.scanToggle.textContent, "■ Stop");
   assert.match(p.els.devstatus.textContent, /scanning \(full, ch \d+\)/);
 });
 
@@ -752,13 +869,15 @@ test("demo: stop halts events; list still returns current set; start resumes", a
   const p = await demoPage(t);
   p.api.demoTick(5000); await tick();
   const sizeAtStop = p.api.detections.size;
-  await p.els.stop.click(); await tick();
+  await p.els.scanToggle.click(); await tick();
   assert.match(p.els.devstatus.textContent, /^stopped/);
+  assert.equal(p.els.scanToggle.textContent, "▶ Start scan");
   p.api.demoTick(60000); await tick();   // no spawns/expiry while stopped
   assert.equal(p.api.detections.size, sizeAtStop);
   await p.els.refresh.click(); await tick();
   assert.equal(p.api.detections.size, sizeAtStop);  // list = same set
-  await p.els.start.click(); await tick();
+  await p.els.scanToggle.click(); await tick();
+  assert.equal(p.els.scanToggle.textContent, "■ Stop");
   p.api.demoTick(20000); await tick();
   assert.ok(p.api.detections.size > sizeAtStop, "new detections after resume");
 });
@@ -789,7 +908,7 @@ test("demo: exit resets UI; demo unavailable while USB connected", async t => {
   assert.equal(p.api.demoBoard, null);
   assert.equal(p.els.demobanner.style.display, "none");
   assert.equal(p.els.conn.textContent, "not connected");
-  assert.equal(p.els.start.disabled, true);
+  assert.equal(p.els.scanToggle.disabled, true);
   assert.equal(p.api.detections.size, 0);
   const q = await connected(t);
   assert.equal(q.els.demo.disabled, true);
@@ -813,27 +932,34 @@ test("tabs switch panels; navigator/files/system request fresh data", async t =>
   assert.equal(p.els.panelTerminal.className, "panel active");
 });
 
-test("demo navigator: mirror renders, tap launches submenu then tool, back/home", async t => {
+test("demo navigator: mirror renders, tap item launches submenu then tool, back/home", async t => {
   const p = await demoPage(t);
   assert.equal(p.api.menuSnap.title, "Main Menu");
   assert.equal(p.els.menuList.children.length, 5);
   assert.match(p.els.menuList.children[0].textContent, /WiFi/);
+  assert.match(p.els.menuList.children[0].getAttribute("data-tip"), /Open “WiFi”/);
   await p.els.menuList.children[0].click(); await tick();   // WiFi submenu
   assert.equal(p.api.menuSnap.title, "WiFi");
   assert.equal(p.api.menuSnap.options.length, 6, "firmware menu incl. Main Menu");
   assert.equal(p.els.menuList.children.length, 5, "Main Menu filtered from UI");
   assert.ok(!p.els.menuList.children.some(b => /Main Menu/.test(b.textContent)));
-  await p.els.navDown.click(); await tick();                // highlight Sniffer
-  assert.equal(p.api.menuSnap.index, 1);
-  await p.els.navSelect.click(); await tick();              // launch Sniffer
+  // Up/Down/Select buttons are gone: tap the item directly.
+  assert.equal(p.els.navUp, undefined);
+  assert.equal(p.els.navDown, undefined);
+  assert.equal(p.els.navSelect, undefined);
+  await p.els.menuList.children[1].click(); await tick();   // launch Sniffer
   assert.equal(p.api.menuSnap.active, false);
   assert.equal(p.api.menuSnap.running, "Sniffer");
   assert.match(p.els.menuState.textContent, /running: Sniffer/);
   assert.equal(p.api.demoBoard.running, false, "arbitration stopped detector");
+  assert.equal(p.els.scanToggle.textContent, "▶ Start scan", "toggle reflects stopped detector");
   // detector start refused while tool running
-  await p.els.start.click(); await tick();
+  await p.els.scanToggle.click(); await tick();
   assert.match(p.logText(), /tool running: Sniffer/);
-  await p.els.navBack.click(); await tick();
+  await p.els.navBack.click(); await tick();   // tool -> parent menu
+  assert.equal(p.api.menuSnap.title, "WiFi", "Back exits tool to parent, not home");
+  assert.equal(p.api.menuSnap.active, true);
+  await p.els.navBack.click(); await tick();   // one more level up
   assert.equal(p.api.menuSnap.title, "Main Menu");
   assert.equal(p.api.menuSnap.active, true);
 });
@@ -848,6 +974,9 @@ test("demo files: list/edit/save/upload-path/delete/rename/mkdir, sd unmounted",
   const notesRow = p.els.fsRows.children.find(r =>
     r.children[0].children[0].textContent.includes("notes.txt"));
   const editBtn = notesRow.children[2].children.find(b => b.textContent === "Edit");
+  assert.match(notesRow.children[0].children[0].getAttribute("data-tip"), /Open notes\.txt/);
+  for (const b of notesRow.children[2].children)
+    assert.ok(b.getAttribute("data-tip"), "action button tooltip: " + b.textContent);
   await editBtn.click(); await tick();
   assert.match(p.els.editor.value, /demo notes/);
   p.els.editor.value = "edited on phone\n";
@@ -955,13 +1084,12 @@ test("b64 helpers round-trip unicode and binary", async t => {
   assert.equal(p.api.b64dec(""), "");
 });
 
-test("active states: start green while scanning, stop clears, demo/tab/filter/transport", async t => {
+test("active states: scan toggle green while scanning, stop clears, demo/tab/filter/transport", async t => {
   const p = await demoPage(t);
-  // demo auto-starts scan: Start is the green/active control, Demo too
-  assert.match(p.els.start.className, /state-on/);
-  assert.equal(p.els.start.ariaPressed, "true");
-  assert.match(p.els.start.textContent, /Scanning/);
-  assert.doesNotMatch(p.els.stop.className, /state-on/);
+  // demo auto-starts scan: the single toggle is green/active, Demo too
+  assert.match(p.els.scanToggle.className, /state-on/);
+  assert.equal(p.els.scanToggle.ariaPressed, "true");
+  assert.match(p.els.scanToggle.textContent, /■ Stop/);
   assert.match(p.els.demo.className, /state-on/);
   assert.equal(p.els.demo.ariaPressed, "true");
   assert.match(p.els.filter.className, /state-on/);
@@ -973,15 +1101,14 @@ test("active states: start green while scanning, stop clears, demo/tab/filter/tr
   assert.equal(p.els.tabFiles.ariaPressed, "true");
   assert.equal(p.els.tabDetector.ariaPressed, "false");
   await p.els.tabDetector.click(); await tick();
-  // stop: green moves off Start (real status reply drives it)
-  await p.els.stop.click(); await tick();
-  assert.doesNotMatch(p.els.start.className, /state-on/);
-  assert.equal(p.els.start.ariaPressed, "false");
-  assert.match(p.els.start.textContent, /Start scan/);
-  assert.match(p.els.stop.className, /state-on/);
-  // start again -> green returns
-  await p.els.start.click(); await tick();
-  assert.match(p.els.start.className, /state-on/);
+  // toggle stop: green moves off (real status reply drives it)
+  await p.els.scanToggle.click(); await tick();
+  assert.doesNotMatch(p.els.scanToggle.className, /state-on/);
+  assert.equal(p.els.scanToggle.ariaPressed, "false");
+  assert.match(p.els.scanToggle.textContent, /Start scan/);
+  // toggle start again -> green returns
+  await p.els.scanToggle.click(); await tick();
+  assert.match(p.els.scanToggle.className, /state-on/);
   // filter change keeps selection highlighted
   p.els.filter.value = "low";
   await p.els.filter.onchange({ target: p.els.filter }); await tick();
@@ -999,7 +1126,7 @@ test("active states: start green while scanning, stop clears, demo/tab/filter/tr
   assert.match(p.els.alertLabel.className, /toggle-on/);
   // exit demo clears every active state
   await p.els.demo.click(); await tick();
-  assert.doesNotMatch(p.els.start.className, /state-on/);
+  assert.doesNotMatch(p.els.scanToggle.className, /state-on/);
   assert.doesNotMatch(p.els.demo.className, /state-on/);
   assert.doesNotMatch(p.els.filter.className, /state-on/);
 });
@@ -1015,13 +1142,13 @@ test("active states: transport selector + status-driven scan state over USB", as
   assert.equal(p.els.connect.ariaPressed, "true");
   // board reports scanning -> Start greens even without a local click
   await p.feed(status({ running: true }) + "\n");
-  assert.match(p.els.start.className, /state-on/);
+  assert.match(p.els.scanToggle.className, /state-on/);
   await p.feed(status({ running: false }) + "\n");
-  assert.doesNotMatch(p.els.start.className, /state-on/);
+  assert.doesNotMatch(p.els.scanToggle.className, /state-on/);
   // disconnect clears connect/scan highlight
   p.listeners.disconnect({ device: p.device }); await tick();
   assert.doesNotMatch(p.els.connect.className, /state-on/);
-  assert.doesNotMatch(p.els.start.className, /state-on/);
+  assert.doesNotMatch(p.els.scanToggle.className, /state-on/);
 });
 
 // ---------- screen mirror + tool panels ----------
@@ -1043,25 +1170,33 @@ const screenFrame = (seq, extraPkts = []) => JSON.stringify({
   ]).toString("base64"),
 });
 
-test("menu: Main Menu filtered from display, firmware index kept for select", async t => {
+test("menu: Main Menu + Back filtered from display, firmware index kept", async t => {
   const p = await connected(t);
   const menu = { seq: 7, type: 1, title: "WiFi", index: 0, active: true, running: "",
     options: [
       { n: 0, label: "Detector", enabled: true, selected: false },
       { n: 1, label: "Main Menu", enabled: true, selected: false },
       { n: 2, label: "Sniffer", enabled: true, selected: false },
-      { n: 3, label: " main menu ", enabled: true, selected: false },
-      { n: 4, label: "Config", enabled: true, selected: false },
+      { n: 3, label: "Back", enabled: true, selected: false },
+      { n: 4, label: " main menu ", enabled: true, selected: false },
+      { n: 5, label: "Config", enabled: true, selected: false },
+      { n: 6, label: " back ", enabled: true, selected: false },
     ] };
   await p.feed(JSON.stringify(menu) + "\n");
   const labels = p.els.menuList.children.map(b => b.textContent);
-  assert.equal(labels.length, 3);
+  assert.equal(labels.length, 3, labels.join());
   assert.ok(!labels.some(l => /main menu/i.test(l)), labels.join());
+  assert.ok(!labels.some(l => /^\s*(▶\s*)?back\s*$/i.test(l)), labels.join());
   p.device.sent.length = 0;
-  await p.els.menuList.children[1].click(); await tick();   // Sniffer, firmware n=2
+  // Display position != firmware index: Back/Main Menu mid-list shift
+  // nothing — select still sends the original firmware n.
+  await p.els.menuList.children[1].click(); await tick();   // Sniffer, n=2
   assert.deepEqual(p.device.sentText(), ["menu select 2 7\n"]);
-  await p.els.menuList.children[2].click(); await tick();   // Config, firmware n=4
-  assert.deepEqual(p.device.sentText(), ["menu select 2 7\n", "menu select 4 7\n"]);
+  await p.els.menuList.children[2].click(); await tick();   // Config, n=5
+  assert.deepEqual(p.device.sentText(), ["menu select 2 7\n", "menu select 5 7\n"]);
+  await p.els.menuList.children[0].click(); await tick();   // Detector, n=0
+  assert.deepEqual(p.device.sentText(),
+    ["menu select 2 7\n", "menu select 5 7\n", "menu select 0 7\n"]);
 });
 
 test("binlog parser: fn codes, signed coords, image/text/pixel, unknown+truncated skipped", async t => {
@@ -1234,13 +1369,13 @@ test("tool panels: buttons send start/stop/set; events auto-show + render per to
 test("tool replies: status/start arbitration + hint, error surfaced", async t => {
   const p = await connected(t);
   await p.feed(status({ running: true }) + "\n");
-  assert.match(p.els.start.className, /state-on/);
+  assert.match(p.els.scanToggle.className, /state-on/);
   await p.feed(JSON.stringify({ ok: true, cmd: "tool.start", tool: "sniffer",
     running: true, hint: "detector stopped; radio owned by Sniffer" }) + "\n");
   assert.equal(p.els.toolPanelSniffer.style.display, "block",
     "panel shows on start reply, before first data event");
   assert.match(p.els.toolState.textContent, /radio owned by Sniffer/);
-  assert.doesNotMatch(p.els.start.className, /state-on/, "detector arbitration reflected");
+  assert.doesNotMatch(p.els.scanToggle.className, /state-on/, "detector arbitration reflected");
   await p.feed(JSON.stringify({ ok: false, cmd: "tool.start",
     error: "tool start <sdr|channel|sniffer|evilportal|ble>" }) + "\n");
   assert.match(p.els.toolState.textContent, /tool start </);
@@ -1350,8 +1485,8 @@ test("demo: menu-launched Sniffer auto-shows panel; screen stream off outside Na
   await p.els.tabNavigator.click(); await tick();
   assert.equal(p.api.demoBoard.screenStream, true);
   assert.ok(p.api.screenState.frames > frames, "frames resume in Navigator");
-  // detector start refused while panel tool runs
-  await p.els.start.click(); await tick();
+  // detector start refused while panel tool runs (toggle is stopped)
+  await p.els.scanToggle.click(); await tick();
   assert.match(p.logText(), /tool running: Sniffer/);
 });
 
@@ -1374,4 +1509,91 @@ test("screen stream pauses while the browser tab is hidden", async t => {
   assert.equal(p.api.screenState.frames, 0);
   await p.feed(frame.subarray(cut));
   assert.equal(p.api.screenState.frames, 1);
+});
+
+test("demo back/home: Back pops one level at a time, Home goes straight to main", async t => {
+  const p = await demoPage(t);
+  const tap = async label => {
+    const btn = p.els.menuList.children.find(b => b.textContent.includes(label));
+    assert.ok(btn, "menu item " + label + " in " +
+      p.els.menuList.children.map(b => b.textContent).join());
+    await btn.click(); await tick();
+  };
+  // 3 levels deep: Main -> WiFi -> Config -> Display & UI (running)
+  await tap("WiFi");
+  assert.equal(p.api.menuSnap.title, "WiFi");
+  await tap("Config");
+  assert.equal(p.api.menuSnap.title, "Config");
+  // Config's firmware "Back" entry is hidden from the UI list
+  assert.ok(!p.els.menuList.children.some(b => /^\s*(▶\s*)?Back\s*$/.test(b.textContent)),
+    p.els.menuList.children.map(b => b.textContent).join());
+  assert.equal(p.api.menuSnap.options.length, 4, "firmware menu incl. Back");
+  await tap("Display & UI");
+  assert.equal(p.api.menuSnap.active, false);
+  assert.equal(p.api.menuSnap.running, "Display & UI");
+  await p.els.navBack.click(); await tick();      // tool -> parent menu
+  assert.equal(p.api.menuSnap.title, "Config");
+  assert.equal(p.api.menuSnap.active, true);
+  await p.els.navBack.click(); await tick();      // parent
+  assert.equal(p.api.menuSnap.title, "WiFi");
+  await p.els.navBack.click(); await tick();      // grandparent
+  assert.equal(p.api.menuSnap.title, "Main Menu");
+  await p.els.navBack.click(); await tick();      // at main: stays
+  assert.equal(p.api.menuSnap.title, "Main Menu");
+  // Home from deep: straight to main in one press
+  await tap("WiFi"); await tap("Config"); await tap("Power Menu");
+  assert.equal(p.api.menuSnap.running, "Power Menu");
+  await p.els.navHome.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "Main Menu");
+  assert.equal(p.api.menuSnap.active, true);
+  assert.deepEqual([...p.api.demoBoard.menuStack], [], "home clears stack");
+  // Tool panel launched from a submenu: Back exits to that submenu
+  await tap("WiFi"); await tap("Sniffer");
+  assert.equal(p.api.menuSnap.running, "Sniffer");
+  await p.els.navBack.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "WiFi", "panel Back -> parent menu");
+  assert.equal(p.api.demoBoard.toolRunning, false);
+  await p.els.navHome.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "Main Menu");
+});
+
+test("branding: SquachBruce title/header, upstream attribution kept", async t => {
+  assert.match(html, /<title>SquachBruce/);
+  assert.match(html, /<h1>🦈 SquachBruce<\/h1>/);
+  assert.doesNotMatch(html, /<title>Bruce/);
+  assert.doesNotMatch(html, /<h1>🦈 Bruce<\/h1>/);
+  assert.match(html, /fork of the Bruce firmware/);
+  assert.match(html, /SquachWatch/);
+});
+
+test("system: screen settings collapsed by default, expandable, still work", async t => {
+  // Markup: closed <details> (no open attr) wrapping the screen controls
+  const m = html.match(/<details class="screen-settings" id="screenSettings">([\s\S]*?)<\/details>/);
+  assert.ok(m, "screen settings details present");
+  assert.doesNotMatch(html, /<details[^>]*\bopen\b/, "collapsed by default");
+  assert.match(m[1], /Screen settings \(no display on this device\)/);
+  for (const id of ["cfgBright", "cfgDimmer", "cfgClock24", "cfgMenuStyle",
+                    "cfgTheme", "cfgPri", "cfgSec", "cfgBg"])
+    assert.ok(m[1].includes('id="' + id + '"'), id + " inside collapsed section");
+  for (const id of ["cfgTmz", "cfgSound", "cfgWifiStart", "cfgDev"])
+    assert.ok(!m[1].includes('id="' + id + '"'), id + " stays outside");
+  // Tooltips preserved on moved controls + summary
+  assert.match(m[1], /id="cfgBright"[^>]*data-tip=/);
+  assert.match(m[1], /id="screenSettingsSummary" data-tip=/);
+  const p = await demoPage(t);
+  await p.els.tabSystem.click(); await tick();
+  assert.ok(p.els.screenSettings, "details element in DOM");
+  assert.ok(!p.els.screenSettings.open, "closed by default");
+  p.els.screenSettings.open = true;               // expand (native toggle)
+  assert.equal(p.els.screenSettings.open, true);
+  // Controls inside still load/save against the demo board
+  await p.els.cfgLoad.click(); await tick();
+  assert.equal(String(p.els.cfgBright.value), "100");
+  p.els.cfgBright.value = "55";
+  p.els.cfgDimmer.value = "30";
+  p.els.cfgPri.value = "#00ff00";
+  await p.els.cfgSave.click(); await tick();
+  assert.equal(p.api.demoBoard.cfg.bright, 55);
+  assert.equal(p.api.demoBoard.cfg.dimmerSet, 30);
+  assert.equal(p.api.demoBoard.cfg.priColor, 0x07E0);
 });
