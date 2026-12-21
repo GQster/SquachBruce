@@ -6,8 +6,8 @@ separate repo needed. The firmware's WebUSB landing page points at
 
 How it works: GitHub Pages classic mode serves the repo root or a
 `/docs` folder. `webui-usb/` is the canonical page source; `docs/`
-holds the published copies (`index.html`, `manifest.webmanifest`,
-`sw.js`). A test in `tests/sim/run.sh` fails if the copies drift from
+holds the published copies (`index.html`, `commands.html`,
+`manifest.webmanifest`, `sw.js`). A test in `tests/sim/run.sh` fails if the copies drift from
 `webui-usb/`, so edit `webui-usb/`, re-copy to `docs/`, then push.
 
 Publish steps (one time):
@@ -37,7 +37,8 @@ Publish steps (one time):
      transport in the selector. Firefox/Safari are unsupported
      (neither WebUSB nor Web Serial).
 
-Updating later: edit `webui-usb/index.html`, copy it (and `sw.js` /
+Updating later: edit `webui-usb/index.html` (and `commands.html` for
+the terminal command reference), copy it (and `sw.js` /
 `manifest.webmanifest` if changed) into `docs/`, bump the cache name in
 `sw.js` (e.g. `bruce-detector-v7` → `v8`) so devices pick up the new
 version, commit, push. If this branch ever merges to `main`, flip the

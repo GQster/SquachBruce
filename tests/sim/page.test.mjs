@@ -23,7 +23,7 @@ const HOOK = `
 ;globalThis.__test = { handleLine, connect, send, render, detections, history,
   huntPoints, showTab, fsList, request, b64enc, b64dec,
   startDemo, stopDemo, demoTick, parseBinlog, screenState, toolState,
-  goCategory, updateAbout, b64encodeBytes,
+  goCategory, updateAbout, b64encodeBytes, COMMAND_REFERENCE, renderCmdRef,
   get aboutLabel() { return aboutLabel; },
   get pendingCategory() { return pendingCategory; },
   get currentTab() { return currentTab; }, get screenOn() { return screenOn; },
@@ -1756,4 +1756,30 @@ test("about: fallback for unknown tool, dedupe audit", async t => {
   assert.equal(p.els.conn.textContent, "simulated board");
   assert.equal(p.els.demobanner.style.display, "block");
   assert.match(html, /DEMO MODE — simulated/);
+});
+
+test("terminal command reference: link, list, filter, insert-on-click", async t => {
+  assert.match(html, /id="cmdRefLink" href="commands\.html"/);
+  assert.match(html, /<details class="cmdref" id="cmdRef">/);
+  const p = await demoPage(t);
+  const total = p.api.COMMAND_REFERENCE.reduce((n, c) => n + c[1].length, 0);
+  assert.ok(total >= 140, "reference entries: " + total);
+  let items = p.els.cmdList.querySelectorAll(".cmditem");
+  assert.equal(items.length, total);
+  assert.match(p.els.cmdCount.textContent, new RegExp("\\(" + total + "\\)"));
+  // filter narrows to matching commands
+  p.els.cmdSearch.value = "detector hunt";
+  p.els.cmdSearch.oninput();
+  items = p.els.cmdList.querySelectorAll(".cmditem");
+  assert.equal(items.length, 1);
+  assert.match(items[0].children[0].textContent, /detector hunt/);
+  // tap inserts into the terminal input, green state, does not run
+  const sentBefore = p.api.demoBoard.log ? p.api.demoBoard.log.length : 0;
+  await items[0].click(); await tick();
+  assert.equal(p.els.termInput.value, "detector hunt AA:BB:CC:DD:EE:FF");
+  assert.match(items[0].className, /state-on/);
+  // clearing the filter restores the full list
+  p.els.cmdSearch.value = "";
+  p.els.cmdSearch.oninput();
+  assert.equal(p.els.cmdList.querySelectorAll(".cmditem").length, total);
 });

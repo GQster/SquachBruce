@@ -79,6 +79,26 @@
   .med  { background:#5b431a; color:#ffd9a2; }
   .low  { background:#243447; color:#a9c6e8; }
   .mac { font-family:ui-monospace, monospace; font-size:13px; color:#9fb0c0; }
+
+  a.btnlink { display:inline-flex; align-items:center; min-height:44px; padding:10px 14px;
+    background:#16202b; color:#e6edf3; border:1px solid #2b3a4a; border-radius:10px;
+    text-decoration:none; touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
+  a.btnlink:active { background:var(--green); border-color:var(--green-bright); color:#fff; }
+  a.btnlink:focus-visible { outline:3px solid var(--green-bright); outline-offset:2px; }
+  details.cmdref { border:1px solid #1f2937; border-radius:12px; padding:4px 12px 12px; margin:12px 0; }
+  details.cmdref summary { cursor:pointer; min-height:44px; display:flex; align-items:center;
+    font-weight:700; padding:8px 2px; touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
+  details.cmdref summary:active { color:var(--green-bright); }
+  details.cmdref[open] { border-color:#4ade80; }
+  details.cmdref[open] summary { color:var(--green-bright); }
+  #cmdSearch { width:100%; margin:4px 0 8px; }
+  .cmdcat { margin:14px 0 4px; color:var(--green-bright); font-size:15px;
+    text-transform:uppercase; letter-spacing:.04em; }
+  button.cmditem { display:block; width:100%; text-align:left; margin:6px 0; padding:10px 12px; }
+  button.cmditem code { display:block; color:#4ade80; font:600 14px ui-monospace, monospace;
+    overflow-wrap:anywhere; }
+  button.cmditem span { display:block; color:#9fb0c0; font-size:14px; margin-top:2px; }
+  button.cmditem.state-on code, button.cmditem.state-on span { color:var(--green-ink); }
   #huntbar { height:22px; background:#16202b; border:1px solid #2b3a4a; border-radius:8px; overflow:hidden; flex:1 1 180px; min-width:0; }
   #huntfill { height:100%; width:0%; background:linear-gradient(90deg,#2563eb,#22c55e,#eab308,#ef4444); transition:width .2s; }
   #log { background:#070b10; border:1px solid #1a2431; border-radius:8px; padding:10px; height:min(300px,50vh);
@@ -495,7 +515,16 @@
     <input id="termInput" placeholder="raw CLI command, e.g. help / sys info / detector status" style="flex:1" disabled data-tip="Raw Bruce CLI command; ↑/↓ walks history. JSON API prefixes: sys, menu, files, cfg/settings, detector.">
     <button id="termSend" disabled data-tip="Send the command to the board.">Send</button>
     <button id="termClear" data-tip="Clear the local raw log (does not affect the board).">Clear log</button>
+    <a class="btnlink" id="cmdRefLink" href="commands.html" target="_blank" rel="noopener" data-tip="Full SquachBruce terminal command reference (opens commands.html in a new tab).">📖 Command reference</a>
   </div>
+  <details class="cmdref" id="cmdRef">
+    <summary id="cmdRefSummary" data-tip="Every terminal command this build registers. Tap one to insert it above (it does not run until you tap Send).">Commands <span class="status" id="cmdCount"></span></summary>
+    <input id="cmdSearch" placeholder="Filter commands…" data-tip="Filter the command list by name or description.">
+    <div id="cmdList"></div>
+    <p class="status">Tap a command to insert it (edit placeholders, then Send).
+    Not in this build (no hardware): <code>led …</code>, <code>play</code>/<code>say</code>.
+    Full page: <a href="commands.html" target="_blank" rel="noopener">commands.html</a></p>
+  </details>
   <div id="log"></div>
 </section>
 <details class="about" id="aboutBox">
@@ -2123,6 +2152,747 @@ $("termInput").onkeydown = e => {
   }
 };
 $("termClear").onclick = () => { logEl.innerHTML = ""; };
+
+// ---- Terminal command reference (mirrored in commands.html; a
+// conformance test keeps both copies and the firmware registrations
+// in sync). Tap = insert into the input, never auto-run. ----
+/*COMMAND_REFERENCE_START*/
+const COMMAND_REFERENCE = [
+ [
+  "Detector (JSON replies)",
+  [
+   [
+    "detector start",
+    "Start WiFi+BLE detection scan; stops the AP config page."
+   ],
+   [
+    "detector stop",
+    "Stop scanning."
+   ],
+   [
+    "detector status",
+    "Scan state, channel, count, hunt target (default if omitted)."
+   ],
+   [
+    "detector list",
+    "All current detections as JSON."
+   ],
+   [
+    "detector clear",
+    "Clear the detection list."
+   ],
+   [
+    "detector filter <high|med|low>",
+    "Minimum confidence kept/shown."
+   ],
+   [
+    "detector hunt <AA:BB:CC:DD:EE:FF|off>",
+    "Track one MAC: live RSSI events. Starts scan if needed.",
+    "detector hunt AA:BB:CC:DD:EE:FF"
+   ],
+   [
+    "detector stream <on|off>",
+    "Unsolicited detect/lost/hunt JSON events on/off."
+   ]
+  ]
+ ],
+ [
+  "System / menu / tool panels (JSON replies)",
+  [
+   [
+    "sys info",
+    "Version, chip, heap/PSRAM, storage, WiFi, detector, menu state."
+   ],
+   [
+    "sys reboot",
+    "Restart the board."
+   ],
+   [
+    "sys power <sleep|deepsleep|off>",
+    "Sleep (wakes on sys info), deep sleep, or power off."
+   ],
+   [
+    "sys bleapi <on|off|toggle>",
+    "Toggle the BLE API."
+   ],
+   [
+    "sys serial <usb|uart>",
+    "Dev mode only. uart moves CLI off USB — this page goes silent."
+   ],
+   [
+    "sys factory_reset",
+    "Reset config + pins to defaults and restart."
+   ],
+   [
+    "sys appstore",
+    "Install/check the JS app store."
+   ],
+   [
+    "menu get",
+    "Current menu snapshot (title, items, cursor, seq) as JSON."
+   ],
+   [
+    "menu up|down",
+    "Move menu cursor one step.",
+    "menu up"
+   ],
+   [
+    "menu select [n [seq]]",
+    "Select highlighted item, or item n (seq guards stale menus)."
+   ],
+   [
+    "menu back",
+    "Back exactly one level / exit tool to parent menu."
+   ],
+   [
+    "menu home",
+    "Unwind to the main menu."
+   ],
+   [
+    "menu goto <n> [seq]",
+    "Move cursor to item n without selecting."
+   ],
+   [
+    "menu stream <on|off>",
+    "Unsolicited menu-change JSON events on/off."
+   ],
+   [
+    "tool status",
+    "Which panel tool owns the radio, if any."
+   ],
+   [
+    "tool start <sdr|channel|sniffer|evilportal|ble>",
+    "Arm/start a panel tool; stops the detector.",
+    "tool start channel"
+   ],
+   [
+    "tool stop",
+    "Stop the panel tool, free the radio."
+   ],
+   [
+    "tool set <key> <value>",
+    "Panel option, e.g. channel dwell/mode, sniffer channel."
+   ],
+   [
+    "screen get",
+    "One tool-screen frame (base64 draw log) as JSON."
+   ],
+   [
+    "screen stream <on|off>",
+    "Stream tool-screen frames (max ~4 Hz, on change)."
+   ]
+  ]
+ ],
+ [
+  "Files API (JSON replies, base64 paths)",
+  [
+   [
+    "files list <littlefs|sd> <b64path>",
+    "List a directory. Root '/' is Lw== .",
+    "files list littlefs Lw=="
+   ],
+   [
+    "files stat <littlefs|sd> <b64path>",
+    "Exists/type/size for a path."
+   ],
+   [
+    "files mkdir <littlefs|sd> <b64path>",
+    "Create a directory. Refused while a tool runs."
+   ],
+   [
+    "files delete <littlefs|sd> <b64path>",
+    "Delete a file/directory. Refused while a tool runs."
+   ],
+   [
+    "files rename <littlefs|sd> <b64old> <b64new>",
+    "Rename/move. Refused while a tool runs."
+   ],
+   [
+    "files read <littlefs|sd> <b64path> <offset> <len<=384>",
+    "Read a chunk; data returns base64."
+   ],
+   [
+    "files write <littlefs|sd> <b64path> <b64data<=384B>",
+    "Write a whole small file. Refused while a tool runs."
+   ],
+   [
+    "files write_begin <littlefs|sd> <b64path> <total>",
+    "Start a chunked upload (max 4 MiB)."
+   ],
+   [
+    "files write_chunk <b64data<=384B>",
+    "Send the next upload chunk."
+   ],
+   [
+    "files write_end",
+    "Finish chunked upload."
+   ],
+   [
+    "files write_abort",
+    "Abort chunked upload and delete the partial file."
+   ]
+  ]
+ ],
+ [
+  "Settings API (JSON replies, base64 values)",
+  [
+   [
+    "cfg get [full]",
+    "All settings as JSON. full reveals passwords."
+   ],
+   [
+    "cfg set <key> <b64value>",
+    "Set one setting key (see System tab for keys)."
+   ],
+   [
+    "cfg wifi_list [full]",
+    "Saved WiFi networks. full reveals passwords."
+   ],
+   [
+    "cfg wifi_add <b64ssid> <b64pwd>",
+    "Save a WiFi network."
+   ],
+   [
+    "cfg wifi_remove <b64ssid>",
+    "Forget a saved WiFi network."
+   ],
+   [
+    "cfg ap <b64ssid> <b64pwd>",
+    "Set AP SSID/password (password 8-63 chars)."
+   ],
+   [
+    "cfg webui <b64user> <b64pwd>",
+    "Set WebUI login."
+   ],
+   [
+    "cfg colors <pri565> <sec565> <bg565>",
+    "UI colors as RGB565 numbers."
+   ],
+   [
+    "settings get|set|wifi_list|wifi_add|wifi_remove|ap|webui|colors ...",
+    "Same JSON API as cfg (alias: set).",
+    "settings get"
+   ]
+  ]
+ ],
+ [
+  "General / info / power",
+  [
+   [
+    "help",
+    "Built-in command summary. Aliases: ?, halp."
+   ],
+   [
+    "info",
+    "Version, commit, SDK, MAC, WiFi/IP, device. Aliases: !, device_info."
+   ],
+   [
+    "uptime",
+    "Time since boot."
+   ],
+   [
+    "date",
+    "Current date/time."
+   ],
+   [
+    "free",
+    "Free heap (and PSRAM)."
+   ],
+   [
+    "i2c",
+    "Scan the I2C bus for modules."
+   ],
+   [
+    "clock",
+    "Print current time / show clock."
+   ],
+   [
+    "tone [frequency] [duration_ms]",
+    "Square-wave tone (buzzer). Alias: beep.",
+    "tone 1000 200"
+   ],
+   [
+    "power <off|reboot|sleep>",
+    "Power management.",
+    "power reboot"
+   ],
+   [
+    "poweroff | reboot | sleep",
+    "Same actions as top-level commands.",
+    "reboot"
+   ],
+   [
+    "settings [name] [value]",
+    "Show all settings, one setting, or set it. Alias: set.",
+    "settings"
+   ],
+   [
+    "factory_reset",
+    "Reset bruce.conf to defaults."
+   ],
+   [
+    "optionsJSON",
+    "Current menu options as JSON."
+   ],
+   [
+    "display <start|stop|status|dump|info>",
+    "Display draw-log control/dump (default: dump).",
+    "display status"
+   ],
+   [
+    "nav <next|prev|esc|up|down|select|nextpage|prevpage> [duration_ms]",
+    "Inject a button press. Aliases: navigate, navigation.",
+    "nav next"
+   ],
+   [
+    "options [n]",
+    "List menu options, or run option n. Alias: option.",
+    "options"
+   ],
+   [
+    "loader list",
+    "List launchable apps/menus."
+   ],
+   [
+    "loader open <appname>",
+    "Launch an app/menu by name, e.g. loader open WiFi.",
+    "loader open WiFi"
+   ]
+  ]
+ ],
+ [
+  "WiFi / WebUI",
+  [
+   [
+    "wifi on",
+    "Join a known network, else start AP mode."
+   ],
+   [
+    "wifi off",
+    "Disconnect WiFi."
+   ],
+   [
+    "wifi add <ssid> <password>",
+    "Save a WiFi network."
+   ],
+   [
+    "webui [-noAp]",
+    "Start Bruce AP WebUI (radio). -noAp = station mode. ESC quits; detector stops."
+   ],
+   [
+    "arp",
+    "ARP-scan hosts on the joined network."
+   ],
+   [
+    "listen",
+    "Listen on the default TCP port (needs WiFi)."
+   ],
+   [
+    "sniffer",
+    "Legacy raw sniffer (blocking). Prefer: tool start sniffer."
+   ]
+  ]
+ ],
+ [
+  "Storage (classic, SD if present else LittleFS)",
+  [
+   [
+    "ls [path]",
+    "List files. Alias: dir.",
+    "ls /"
+   ],
+   [
+    "cat <path>",
+    "Print a file. Alias: type."
+   ],
+   [
+    "md5 <path>",
+    "MD5 of a file."
+   ],
+   [
+    "crc32 <path>",
+    "CRC32 of a file."
+   ],
+   [
+    "rm <path>",
+    "Delete a file. Alias: del."
+   ],
+   [
+    "md <path>",
+    "Create directory. Alias: mkdir."
+   ],
+   [
+    "rmdir <path>",
+    "Remove directory."
+   ],
+   [
+    "storage list [path]",
+    "List files.",
+    "storage list /"
+   ],
+   [
+    "storage read <path>",
+    "Print a file."
+   ],
+   [
+    "storage remove <path>",
+    "Delete a file."
+   ],
+   [
+    "storage write <path> [size]",
+    "Write file; payload follows over serial."
+   ],
+   [
+    "storage ymodem <path>",
+    "Receive a file via YModem (128-byte blocks)."
+   ],
+   [
+    "storage rename <path> <newName>",
+    "Rename a file."
+   ],
+   [
+    "storage copy <path> <newName>",
+    "Copy a file."
+   ],
+   [
+    "storage mkdir <path>",
+    "Create directory."
+   ],
+   [
+    "storage rmdir <path>",
+    "Remove directory."
+   ],
+   [
+    "storage md5 <path>",
+    "MD5 of a file."
+   ],
+   [
+    "storage crc32 <path>",
+    "CRC32 of a file."
+   ],
+   [
+    "storage stat <path>",
+    "File info."
+   ],
+   [
+    "storage free <sd|littlefs>",
+    "Total/used/free space.",
+    "storage free littlefs"
+   ]
+  ]
+ ],
+ [
+  "GPIO / wire buses",
+  [
+   [
+    "gpio mode <pin> <mode>",
+    "Set pin mode (0=input, 1=output; usable pins only)."
+   ],
+   [
+    "gpio set <pin> <0|1>",
+    "Drive a pin low/high."
+   ],
+   [
+    "gpio read <pin>",
+    "Read a pin level."
+   ],
+   [
+    "wire uart begin [baud] [rx] [tx]",
+    "Open UART (defaults from pin config)."
+   ],
+   [
+    "wire uart send <text...>",
+    "Send text over UART."
+   ],
+   [
+    "wire uart read [timeout_ms]",
+    "Read from UART."
+   ],
+   [
+    "wire uart end",
+    "Close UART."
+   ],
+   [
+    "wire uart status",
+    "UART state."
+   ],
+   [
+    "wire i2c scan [sda] [scl]",
+    "Scan I2C bus."
+   ],
+   [
+    "wire i2c read <addr> <reg> [sda] [scl] [-sys]",
+    "Read an I2C register. -sys = system bus."
+   ],
+   [
+    "wire i2c write <addr> <reg> <value> [sda] [scl] [-sys]",
+    "Write an I2C register. -sys = system bus."
+   ],
+   [
+    "wire spi begin [sck] [miso] [mosi] [cs] [freq]",
+    "Open SPI (defaults from pin config)."
+   ],
+   [
+    "wire spi xfer <bytes>",
+    "SPI transfer."
+   ],
+   [
+    "wire spi flashid",
+    "Read SPI flash ID."
+   ],
+   [
+    "wire spi end",
+    "Close SPI."
+   ],
+   [
+    "wire jtag idcode [tck] [tms] [tdi] [tdo]",
+    "Read JTAG IDCODE."
+   ],
+   [
+    "wire cont test <pin_a> [pin_b]",
+    "Continuity test (pin_b omitted = vs GND)."
+   ]
+  ]
+ ],
+ [
+  "IR (needs IR hardware wired)",
+  [
+   [
+    "ir rx [-raw]",
+    "Receive/decode an IR signal to serial."
+   ],
+   [
+    "ir tx <protocol> <address> <command>",
+    "Send a decoded IR signal."
+   ],
+   [
+    "ir tx_raw <frequency> <samples>",
+    "Send raw IR timings."
+   ],
+   [
+    "ir tx_from_file <path> [hideDefaultUI]",
+    "Send an IR file from storage."
+   ],
+   [
+    "ir tx_from_buffer",
+    "Send IR file; payload follows over serial."
+   ],
+   [
+    "IRSend <json>",
+    "Tasmota-style IR JSON, e.g. IRSend {\"Protocol\":\"NEC\",\"Bits\":32,\"Data\":\"0x20DF10EF\"}.",
+    "IRSend {\"Protocol\":\"NEC\",\"Bits\":32,\"Data\":\"0x20DF10EF\"}"
+   ]
+  ]
+ ],
+ [
+  "RF / sub-GHz (needs CC1101 etc. wired)",
+  [
+   [
+    "rf rx [frequency_hz] [-raw]",
+    "Receive/decode RF. Alias: subghz rx.",
+    "rf rx 433920000"
+   ],
+   [
+    "rf tx [key] [frequency_hz] [te] [count]",
+    "Transmit a decoded RF code. Alias: subghz tx."
+   ],
+   [
+    "rf txp <protocol> [frequency_hz] [bits] [key] [te] [repeat]",
+    "Transmit by protocol name."
+   ],
+   [
+    "rf scan <start_hz> <stop_hz>",
+    "Scan a frequency range."
+   ],
+   [
+    "rf tx_from_file <path> [hideDefaultUI]",
+    "Transmit a .sub file."
+   ],
+   [
+    "rf tx_from_buffer",
+    "Transmit .sub data; payload follows over serial."
+   ],
+   [
+    "rf mfcodes add <entry>",
+    "Add a manufacturer code entry."
+   ],
+   [
+    "rf mfcodes list",
+    "List manufacturer codes."
+   ],
+   [
+    "rf mfcodes clear",
+    "Clear manufacturer codes."
+   ],
+   [
+    "rf keeloqtx <manufacturer> [frequency_hz] [button] [serial] [counter] [repeat]",
+    "Transmit a KeeLoq code."
+   ],
+   [
+    "RfSend <json>",
+    "Tasmota-style RF JSON, e.g. RfSend {\"Data\":\"0x447503\",\"Bits\":24,\"Protocol\":1,\"Pulse\":174,\"Repeat\":10}.",
+    "RfSend {\"Data\":\"0x447503\",\"Bits\":24,\"Protocol\":1,\"Pulse\":174,\"Repeat\":10}"
+   ]
+  ]
+ ],
+ [
+  "RFID / NFC (needs PN532 etc. wired)",
+  [
+   [
+    "rfid read [timeout_ms]",
+    "Read a tag/card. Alias: nfc read.",
+    "rfid read"
+   ],
+   [
+    "rfid write [timeout_ms]",
+    "Write to a tag/card."
+   ],
+   [
+    "rfid clone [timeout_ms]",
+    "Clone a tag/card."
+   ],
+   [
+    "rfid emulate [t4t|felica] [url|text <value>]",
+    "Emulate a tag (T4T can carry inline NDEF)."
+   ],
+   [
+    "rfid erase",
+    "Erase a tag/card."
+   ],
+   [
+    "rfid info",
+    "Reader/tag info."
+   ],
+   [
+    "rfid save [filename] [format]",
+    "Save last dump (defaults: rfid_dump, bruce)."
+   ],
+   [
+    "rfid loadfile [path]",
+    "Load a dump file."
+   ],
+   [
+    "rfid ndef [url|text] [value...]",
+    "Write an NDEF record."
+   ],
+   [
+    "rfid reset",
+    "Reset the RFID module."
+   ],
+   [
+    "rfid autotest [mode] [timeout_ms]",
+    "Reader self-test. Alias: test."
+   ]
+  ]
+ ],
+ [
+  "BadUSB / JavaScript / crypto",
+  [
+   [
+    "badusb run_from_file <script.txt>",
+    "Type a Ducky script over USB HID. Alias: bu.",
+    "badusb run_from_file /HelloWorld.txt"
+   ],
+   [
+    "badusb run_from_buffer",
+    "Type a Ducky script; payload follows over serial."
+   ],
+   [
+    "js <path>",
+    "Run a Bruce JS script file. Aliases: run, interpret, interpreter."
+   ],
+   [
+    "js run_from_file <path>",
+    "Run a Bruce JS script file."
+   ],
+   [
+    "js run_from_buffer <size>",
+    "Run JS; <size> bytes of script follow over serial."
+   ],
+   [
+    "js exit",
+    "Stop the JS interpreter."
+   ],
+   [
+    "decrypt <path> <password>",
+    "Decrypt a file and print plaintext."
+   ],
+   [
+    "encrypt <path> <password>",
+    "Encrypt a file."
+   ],
+   [
+    "crypto decrypt_from_file <path> <password>",
+    "Decrypt a file and print plaintext."
+   ],
+   [
+    "crypto encrypt_to_file <path> <password>",
+    "Encrypt a file to storage."
+   ],
+   [
+    "crypto type_from_file <path> <password>",
+    "Decrypt and type the plaintext over USB HID."
+   ]
+  ]
+ ],
+ [
+  "Screen / sound",
+  [
+   [
+    "screen brightness <0-255>",
+    "Backlight/UI brightness. Aliases: screen br, screen bright."
+   ],
+   [
+    "screen color rgb <r> <g> <b>",
+    "UI main color (not saved)."
+   ],
+   [
+    "screen color hex <RRGGBB>",
+    "UI main color (not saved)."
+   ]
+  ]
+ ]
+];
+/*COMMAND_REFERENCE_END*/
+function cmdInsertText(entry) { return entry[2] || entry[0]; }
+function renderCmdRef(filter) {
+  const q = (filter || "").trim().toLowerCase();
+  const list = $("cmdList");
+  list.innerHTML = "";
+  let shown = 0, total = 0;
+  for (const [cat, entries] of COMMAND_REFERENCE) {
+    const hits = entries.filter(e => !q ||
+      (cat + " " + e[0] + " " + e[1]).toLowerCase().includes(q));
+    total += entries.length;
+    if (!hits.length) continue;
+    const h = document.createElement("h4");
+    h.className = "cmdcat"; h.textContent = cat;
+    list.appendChild(h);
+    for (const e of hits) {
+      shown++;
+      const b = document.createElement("button");
+      b.className = "cmditem";
+      b.dataset.insert = cmdInsertText(e);
+      const code = document.createElement("code");
+      code.textContent = e[0];
+      const desc = document.createElement("span");
+      desc.textContent = e[1];
+      b.appendChild(code); b.appendChild(desc);
+      b.onclick = () => {
+        $("termInput").value = b.dataset.insert;
+        for (const other of list.querySelectorAll(".cmditem"))
+          other.className = "cmditem";
+        b.className = "cmditem state-on";
+        if ($("termInput").focus) $("termInput").focus();
+      };
+      list.appendChild(b);
+    }
+  }
+  $("cmdCount").textContent = q ? "(" + shown + " of " + total + ")" : "(" + total + ")";
+}
+renderCmdRef("");
+$("cmdSearch").oninput = () => renderCmdRef($("cmdSearch").value);
+
 
 // ---- incoming line routing ----
 function handleLine(line) {

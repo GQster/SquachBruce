@@ -17,7 +17,7 @@ echo "== python: simulator + protocol conformance =="
 "$PY" -m unittest test_simulator test_conformance -v
 
 echo "== docs/ published copies match webui-usb/ canonical =="
-for f in index.html manifest.webmanifest sw.js; do
+for f in index.html commands.html manifest.webmanifest sw.js; do
   if ! cmp -s "../../webui-usb/$f" "../../docs/$f"; then
     echo "ERROR: docs/$f differs from webui-usb/$f — re-copy before publishing" >&2
     exit 1

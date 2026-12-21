@@ -458,3 +458,115 @@ class TestScreenToolContract(unittest.TestCase):
         m = re.search(r'bruce-detector-v(\d+)', webui_sw)
         self.assertIsNotNone(m)
         self.assertGreaterEqual(int(m.group(1)), 7)
+
+
+class TestCommandReference(unittest.TestCase):
+    """Terminal command reference vs firmware registrations.
+
+    The reference data block is embedded identically in the Terminal
+    tab (webui-usb/index.html) and the standalone page
+    (webui-usb/commands.html). Every command name the firmware
+    registers for this board build must appear in it, so adding a
+    serial command without documenting it breaks this test.
+    """
+
+    @staticmethod
+    def _block(src):
+        m = re.search(r"/\*COMMAND_REFERENCE_START\*/(.*?)"
+                      r"/\*COMMAND_REFERENCE_END\*/", src, re.S)
+        assert m, "COMMAND_REFERENCE block missing"
+        return m.group(1)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.page_block = cls._block(PAGE)
+        cls.cmds_page = read("webui-usb/commands.html")
+        cls.cmds_block = cls._block(cls.cmds_page)
+        raw = re.search(r"const COMMAND_REFERENCE = (\[.*\]);",
+                        cls.page_block, re.S).group(1)
+        cls.data = json.loads(raw)
+        cls.entries = [e for _cat, es in cls.data for e in es]
+        cls.syntaxes = [e[0] for e in cls.entries]
+        cls.haystack = " ".join(
+            (e[0] + " " + e[1]).lower() for e in cls.entries)
+
+    def test_both_copies_identical_and_linked(self):
+        self.assertEqual(self.page_block, self.cmds_block)
+        self.assertEqual(self.cmds_page, read("docs/commands.html"))
+        self.assertIn('href="commands.html"', PAGE)
+        self.assertIn('id="cmdRefLink"', PAGE)
+        self.assertIn('href="index.html"', self.cmds_page)
+        sw = read("webui-usb/sw.js")
+        self.assertIn('"./commands.html"', sw)
+        self.assertGreaterEqual(
+            int(re.search(r"bruce-detector-v(\d+)", sw).group(1)), 14)
+        self.assertGreaterEqual(len(self.entries), 140)
+        self.assertGreaterEqual(len(self.data), 10)
+
+    def test_registered_command_names_covered(self):
+        # Board build gates: no RGB LED / speaker on the bare devkit,
+        # RF_DEBUG off, wire logic-analyzer held back (see cli.cpp).
+        ini = read("boards/ESP-General/ESP-General.ini")
+        self.assertNotIn("HAS_RGB_LED", ini)
+        self.assertNotIn("HAS_SPEAKER", ini)
+        self.assertIn("#define RF_DEBUG 0",
+                      read("src/modules/rf/protocols/rf_config.h"))
+        skip_files = {"led_commands.cpp"}
+        skip_names = {"play", "music_player", "tts", "say",
+                      "selftest", "keeloqtest", "keeloqfiletest",
+                      "capture", "dump", "responder"}
+        # wire la status/dump/capture are inside createWireLaCommand,
+        # which is not called; "status"/"dump" appear elsewhere anyway.
+        names = set()
+        cmd_dir = os.path.join(ROOT, "src/core/serial_commands")
+        for fn in sorted(os.listdir(cmd_dir)):
+            if not fn.endswith(".cpp") or fn in skip_files:
+                continue
+            src = read("src/core/serial_commands/" + fn)
+            src = "\n".join(
+                ln for ln in src.splitlines()
+                if not ln.strip().startswith("//"))
+            if fn == "wire_commands.cpp":
+                src = src.split("void createWireLaCommand")[0] + \
+                    src.split("void createWireContCommand", 1)[1]
+            for lit in re.findall(
+                    r"add(?:CompositeCmd|CompositeCommand|Command|Cmd|"
+                    r"SingleArgCmd|SingleArgumentCommand|BoundlessCmd|"
+                    r"BoundlessCommand)\(\"([^\"]+)\"", src):
+                for alias in lit.split(","):
+                    alias = alias.strip()
+                    if "/" in alias:  # set/tings -> set, settings
+                        parts, cur = alias.split("/"), ""
+                        for part in parts:
+                            cur += part
+                            names.add(cur.lower())
+                    elif alias:
+                        names.add(alias.lower())
+        missing = sorted(
+            n for n in names - skip_names
+            if not re.search(r"(?<![a-z0-9_])" + re.escape(n) +
+                             r"(?![a-z0-9_])", self.haystack))
+        self.assertEqual(missing, [],
+                         "registered commands missing from reference")
+
+    def test_json_api_subcommands_covered(self):
+        # detector/sys/menu/files/tool/cfg subcommands are dispatched
+        # by string compare, not registration; extract and check each
+        # "prefix sub" appears in a reference syntax.
+        checks = [
+            ("detector", CMD_CPP, "detectorCallback"),
+            ("sys", PHONE_CPP, "sysCallback"),
+            ("menu", PHONE_CPP, "menuCallback"),
+            ("files", PHONE_CPP, "filesCallback"),
+            ("tool", PHONE_CPP, "toolCallback"),
+            ("cfg", PHONE_CPP, "phoneCfgDispatch"),
+        ]
+        joined = "\n".join(self.syntaxes)
+        for prefix, src, fn in checks:
+            body = function_body(src, fn)
+            subs = set(re.findall(r'sub == "([a-z_]+)"', body))
+            self.assertTrue(subs, prefix)
+            for sub in subs:
+                ok = (prefix + " " + sub) in joined or \
+                    (prefix + " up|down" in joined and sub in ("up", "down"))
+                self.assertTrue(ok, "%s %s missing" % (prefix, sub))

@@ -87,7 +87,7 @@ so it can channel-hop and scan full-time.
      `squach-detector`, folder `/docs`). Target URL:
      https://gqster.github.io/SquachBruce/ — nothing published yet.
      `webui-usb/` is the canonical page source; `docs/` holds the
-     published copies (index.html, manifest, sw.js) and a sim test
+     published copies (index.html, commands.html, manifest, sw.js) and a sim test
      fails if they drift apart.
    - PWA manifest + service worker included; works offline after first load.
 4b. **Full phone page (Phase 2).** The phone is the only screen and
@@ -105,7 +105,10 @@ so it can channel-hop and scan full-time.
    BadUSB/BLE, factory reset, app store — screen-related ones in a
    collapsed section, saved WiFi, AP + AP-login creds, and the
    **Files** section: LittleFS/SD browse/edit/upload/download),
-   **Terminal** (raw CLI + history). A collapsible **About** section
+   **Terminal** (raw CLI + history, a collapsible searchable command
+   list — tap inserts, never auto-runs — and a link to the full
+   reference at `commands.html`, generated from the firmware's actual
+   serial registrations and kept in sync by a conformance test). A collapsible **About** section
    at the bottom explains the selected/running tool (what, steps,
    output, limits) so the main UI stays terse. Demo mode simulates the whole
    board (menus/files/settings/sys), so every tab is testable with no
