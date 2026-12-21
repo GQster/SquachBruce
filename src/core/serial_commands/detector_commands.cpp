@@ -19,6 +19,8 @@
 //   {"ev":"lost", ...}
 //   {"ev":"hunt","mac":"...","rssi":-63}
 #include "detector_commands.h"
+#include "core/menu_snapshot.h"
+#include "core/serial_json.h"
 #include "modules/detector/detector.h"
 #include <globals.h>
 
@@ -31,7 +33,7 @@ static void installCallback() {
     DetectorEngine::instance().onEvent([](DetectorEvent ev, const Detection &d) {
         if (!streamEvents || !serialDevice) return;
         if (ev == DetectorEvent::HUNT_RSSI) {
-            serialDevice->println(
+            serialJsonPrintln(
                 "{\"ev\":\"hunt\",\"mac\":\"" + DetectorEngine::macString(d.mac) +
                 "\",\"rssi\":" + String((int)d.rssi) + "}"
             );
@@ -40,12 +42,26 @@ static void installCallback() {
         String j = DetectorEngine::detectionJson(d);
         // Splice the event tag in as the first field.
         String tag = ev == DetectorEvent::DETECTED ? "{\"ev\":\"detect\"," : "{\"ev\":\"lost\",";
-        serialDevice->println(tag + j.substring(1));
+        serialJsonPrintln(tag + j.substring(1));
     });
 }
 
+// Refuse to seize the radio while a menu tool is running (the reverse
+// direction -- menu dispatch stopping the detector -- is in loopOptions).
+static bool toolBlocksDetector() {
+    MenuSnapshot s = menuSnapshotGet();
+    if (!s.active && s.runningLabel.length() && s.runningLabel != "Detector") {
+        serialJsonPrintln(
+            "{\"ok\":false,\"error\":\"tool running: " + jsonEscapeStr(s.runningLabel) +
+            " (back/home first)\"}"
+        );
+        return true;
+    }
+    return false;
+}
+
 static void printStatus() {
-    serialDevice->println(DetectorEngine::instance().statusJson());
+    serialJsonPrintln(DetectorEngine::instance().statusJson());
 }
 
 static uint32_t detectorCallback(cmd *c) {
@@ -59,8 +75,9 @@ static uint32_t detectorCallback(cmd *c) {
     installCallback();
 
     if (sub == "start") {
+        if (toolBlocksDetector()) return false;
         bool ok = e.start();
-        serialDevice->println(
+        serialJsonPrintln(
             String("{\"ok\":") + (ok ? "true" : "false") + ",\"cmd\":\"start\"}"
         );
         printStatus();
@@ -68,7 +85,7 @@ static uint32_t detectorCallback(cmd *c) {
     }
     if (sub == "stop") {
         e.stop();
-        serialDevice->println("{\"ok\":true,\"cmd\":\"stop\"}");
+        serialJsonPrintln("{\"ok\":true,\"cmd\":\"stop\"}");
         return true;
     }
     if (sub == "status" || sub == "") {
@@ -76,12 +93,12 @@ static uint32_t detectorCallback(cmd *c) {
         return true;
     }
     if (sub == "list") {
-        serialDevice->println(e.listJson());
+        serialJsonPrintln(e.listJson());
         return true;
     }
     if (sub == "clear") {
         e.clear();
-        serialDevice->println("{\"ok\":true,\"cmd\":\"clear\"}");
+        serialJsonPrintln("{\"ok\":true,\"cmd\":\"clear\"}");
         return true;
     }
     if (sub == "filter") {
@@ -90,7 +107,7 @@ static uint32_t detectorCallback(cmd *c) {
         else if (arg == "med" || arg == "medium") e.setMinConfidence(Confidence::MED_CONF);
         else if (arg == "low" || arg == "all") e.setMinConfidence(Confidence::LOW_CONF);
         else {
-            serialDevice->println("{\"ok\":false,\"error\":\"filter high|med|low\"}");
+            serialJsonPrintln("{\"ok\":false,\"error\":\"filter high|med|low\"}");
             return false;
         }
         printStatus();
@@ -100,14 +117,15 @@ static uint32_t detectorCallback(cmd *c) {
         String argLc = arg; argLc.toLowerCase();
         if (argLc == "off" || arg == "") {
             e.hunt(nullptr);
-            serialDevice->println("{\"ok\":true,\"cmd\":\"hunt\",\"hunting\":false}");
+            serialJsonPrintln("{\"ok\":true,\"cmd\":\"hunt\",\"hunting\":false}");
             return true;
         }
         uint8_t mac[6];
         if (!DetectorEngine::parseMac(arg, mac)) {
-            serialDevice->println("{\"ok\":false,\"error\":\"hunt AA:BB:CC:DD:EE:FF|off\"}");
+            serialJsonPrintln("{\"ok\":false,\"error\":\"hunt AA:BB:CC:DD:EE:FF|off\"}");
             return false;
         }
+        if (!e.running() && toolBlocksDetector()) return false;
         e.hunt(mac);
         if (!e.running()) e.start();
         printStatus();
@@ -118,16 +136,16 @@ static uint32_t detectorCallback(cmd *c) {
         if (arg == "on") streamEvents = true;
         else if (arg == "off") streamEvents = false;
         else {
-            serialDevice->println("{\"ok\":false,\"error\":\"stream on|off\"}");
+            serialJsonPrintln("{\"ok\":false,\"error\":\"stream on|off\"}");
             return false;
         }
-        serialDevice->println(
+        serialJsonPrintln(
             String("{\"ok\":true,\"cmd\":\"stream\",\"stream\":") +
             (streamEvents ? "true" : "false") + "}"
         );
         return true;
     }
-    serialDevice->println(
+    serialJsonPrintln(
         "{\"ok\":false,\"error\":\"detector start|stop|status|list|clear|"
         "filter <high|med|low>|hunt <mac|off>|stream <on|off>\"}"
     );

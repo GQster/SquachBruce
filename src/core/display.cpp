@@ -1,4 +1,6 @@
 #include "display.h"
+#include "core/menu_snapshot.h"
+#include "modules/detector/detector.h"
 #include "hal/power/gauge.h"
 #include "core/wifi/webInterface.h" // for server
 #include "core/wifi/wg.h"           //for isConnectedWireguard to print wireguard lock
@@ -640,6 +642,17 @@ int loopOptions(
         if (redraw) {
             menuOptionType = menuType; // updates menutype to the remote controller
             menuOptionLabel = subText;
+            { // phone Navigator mirror: snapshot THIS menu, local vectors too
+                std::vector<String> labels;
+                std::vector<bool> enabled, selected;
+                labels.reserve(options.size());
+                for (auto &opt : options) {
+                    labels.push_back(opt.label);
+                    enabled.push_back(opt.enabled);
+                    selected.push_back(opt.selected);
+                }
+                menuSnapshotPublish(menuType, subText, index, labels, enabled, selected);
+            }
             // update the hovered
             for (auto &opt : options) opt.hovered = false;
             options[index].hovered = true;
@@ -874,6 +887,15 @@ int loopOptions(
             vTaskDelay(10 / portTICK_PERIOD_MS);
         }
 
+        if (forceMenuIndex >= 0) { // phone `menu goto`: move highlight only
+            int target = forceMenuIndex;
+            forceMenuIndex = -1;
+            if (target < (int)options.size() && options[target].enabled) {
+                index = target;
+                redraw = true;
+            }
+        }
+
         /* Select and run function
         forceMenuOption is set by a SerialCommand to force a selection within the menu
         */
@@ -890,6 +912,18 @@ int loopOptions(
             }
             if (chosen >= options.size() || !options[chosen].enabled) continue;
             Serial.println("Selected: " + String(options[chosen].label));
+            // Radio arbitration: selecting anything except the Detector
+            // itself (or pure navigation) stops the detector first, so a
+            // menu tool never fights it for WiFi/BLE. Explicit + visible
+            // in sys.info / detector status.
+            {
+                const String &lbl = options[chosen].label;
+                if (DetectorEngine::instance().running() && lbl != "Detector" &&
+                    lbl != "Main Menu" && lbl != "Back") {
+                    DetectorEngine::instance().stop();
+                }
+            }
+            menuSnapshotSetRunning(options[chosen].label);
             options[chosen].operation();
             break;
         }
@@ -898,6 +932,7 @@ int loopOptions(
         if (interpreter_state > 0 && !interpreter) { break; }
     }
 
+    if (index < 0) menuSnapshotSetRunning(""); // exited without dispatching
     RotaryNetSteps = 0; // reset rotary steps to avoid unexpected jumps in the next menu
     touchZoneOutsideFooterEnabled = prevTouchZoneOutsideFooterEnabled;
     return index;

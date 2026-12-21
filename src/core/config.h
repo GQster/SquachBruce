@@ -173,6 +173,7 @@ public:
     void setWifiApCreds(const String &ssid, const String &pwd);
     void setTerminalLog(bool value);
     void addWifiCredential(const String &ssid, const String &pwd);
+    void removeWifiCredential(const String &ssid);
     void addQrCodeEntry(const String &menuName, const String &content);
     void removeQrCodeEntry(const String &menuName);
     String getWifiPassword(const String &ssid) const;

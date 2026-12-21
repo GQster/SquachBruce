@@ -23,7 +23,11 @@ void _setup_gpio() {
         (gpio_num_t)12, (gpio_num_t)13, (gpio_num_t)11, (gpio_num_t)10, (gpio_num_t)9, GPIO_NUM_NC
     }; // sck,miso,mosi,cs,gdo0,gdo2
 
-    bruceConfig.startupApp = "WebUI";
+    // Phone-as-screen: boot to the main menu so the Navigator mirror is
+    // live immediately. (Was "WebUI": board sat in the AP config page
+    // Esc-wait at boot and the main menu never ran. A startupApp saved in
+    // /bruce.conf still overrides this board default.)
+    bruceConfig.startupApp = "";
 }
 
 /*********************************************************************

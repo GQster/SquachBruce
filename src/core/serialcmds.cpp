@@ -56,7 +56,21 @@ void handleSerialCommands(SerialCli &serialCli) {
     // return to the menu after execution.
     String cmd_trimmed = cmd_str;
     cmd_trimmed.trim();
-    if (!cmd_trimmed.startsWith("nav") && !cmd_trimmed.startsWith("option")) { backToMenu(); }
+    // JSON phone API + nav/option must not yank the board back to the main
+    // menu after every command (that killed running tools / the detector
+    // mirror). Legacy text commands keep the old return-to-menu behavior.
+    static const char *exempt[] = {"nav",    "option", "detector", "sys",
+                                   "menu",   "files",  "cfg",      "settings get",
+                                   "settings set", "settings wifi", "settings ap",
+                                   "settings webui", "settings colors"};
+    bool isExempt = false;
+    for (const char *p : exempt) {
+        if (cmd_trimmed.startsWith(p)) {
+            isExempt = true;
+            break;
+        }
+    }
+    if (!isExempt) { backToMenu(); }
 }
 
 void _serialCmdsTaskLoop(void *pvParameters) {

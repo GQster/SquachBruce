@@ -1,4 +1,6 @@
 #include "utils.h"
+#include "core/menu_snapshot.h"
+#include "core/serial_json.h"
 #include "core/wifi/wifi_common.h" //to return MAC addr
 #include "scrollableTextArea.h"
 #include <Preferences.h>
@@ -274,22 +276,19 @@ void touchHeatMap(struct BruceTouchPoint t) {
 #endif
 
 String getOptionsJSON() {
-    String menutype = "regular_menu";
-    if (menuOptionType == 0) menutype = "main_menu";
-    else if (menuOptionType == 1) menutype = "sub_menu";
-
+    // Legacy remote-control shape, now backed by the loopOptions snapshot
+    // (the old version read the GLOBAL options vector, stale/wrong for
+    // menus built from local vectors). Prefer `menu get` (full snapshot).
+    MenuSnapshot s = menuSnapshotGet();
+    String menutype = s.type == 0 ? "main_menu" : s.type == 1 ? "sub_menu" : "regular_menu";
     String response = "{\"width\":" + String(tftWidth) + ", \"height\":" + String(tftHeight) +
-                      ",\"menu\":\"" + menutype + "\",\"menu_title\":\"" + menuOptionLabel +
-                      "\", \"options\":[";
-    int i = 0;
-    int sel = 0;
-    for (auto opt : options) {
-        response += "{\"n\":" + String(i) + ",\"label\":\"" + opt.label + "\"}";
-        if (opt.hovered) sel = i;
-        i++;
-        if (i < options.size()) response += ",";
+                      ",\"menu\":\"" + menutype + "\",\"menu_title\":" + jsonStr(s.title) +
+                      ", \"options\":[";
+    for (size_t i = 0; i < s.labels.size(); i++) {
+        if (i) response += ",";
+        response += "{\"n\":" + String((unsigned)i) + ",\"label\":" + jsonStr(s.labels[i]) + "}";
     }
-    response += "], \"active\":" + String(sel) + "}";
+    response += "], \"active\":" + String(s.index) + "}";
     return response;
 }
 

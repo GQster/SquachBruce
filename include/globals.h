@@ -212,6 +212,7 @@ extern volatile bool LongPress;
 extern volatile bool SerialCmdPress;
 
 extern volatile int forceMenuOption;
+extern volatile int forceMenuIndex; // phone `menu goto`: move highlight only
 
 extern volatile uint8_t menuOptionType; // updates when drawing loopoptions, to send to remote controller
 

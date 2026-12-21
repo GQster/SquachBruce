@@ -1,5 +1,6 @@
 #include "util_commands.h"
 #include "core/main_menu.h"
+#include "core/menu_snapshot.h"
 #include "core/sd_functions.h"
 #include "core/utils.h" // to return optionsJSON
 #include "core/wifi/webInterface.h"
@@ -215,13 +216,12 @@ uint32_t helpCallback(cmd *c) {
 }
 
 void optionsList() {
-    int i = 0;
-    Serial.println("\nActual Menu: " + menuOptionLabel);
+    MenuSnapshot s = menuSnapshotGet();
+    Serial.println("\nActual Menu: " + s.title);
     Serial.println("Options available: ");
-    for (auto opt : options) {
-        String txt = (opt.hovered ? ">" : " ") + String(i) + " - " + opt.label;
+    for (size_t i = 0; i < s.labels.size(); i++) {
+        String txt = String((int)i == s.index ? ">" : " ") + String((unsigned)i) + " - " + s.labels[i];
         Serial.println(txt);
-        i++;
     }
 }
 
@@ -297,15 +297,16 @@ uint32_t optionsCallback(cmd *c) {
     // int opt = arg.getValue().startsWith("-") ? -1 : arg.getValue().toInt();
     int opt = arg.getValue().toInt();
 
-    if (opt >= 0 && opt < options.size()) {
+    MenuSnapshot snap = menuSnapshotGet();
+    if (opt >= 0 && opt < (int)snap.labels.size() && snap.active) {
         // wakeUpScreen(); // Do not wakeup screen if it is dimmed and using Remote control
         forceMenuOption = opt;
         serialDevice->printf(
-            "Selected option %d: %s\n", forceMenuOption, options[forceMenuOption].label.c_str()
+            "Selected option %d: %s\n", forceMenuOption, snap.labels[opt].c_str()
         );
         vTaskDelay(30 / portTICK_PERIOD_MS);
         optionsList();
-    } else if (options.size() > 0) {
+    } else if (snap.labels.size() > 0) {
         optionsList();
     } else serialDevice->println("No options Available");
     return true;

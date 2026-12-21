@@ -455,8 +455,8 @@ void BruceConfig::saveFile() {
         return;
     };
 
-    // Serialize JSON to file
-    serializeJsonPretty(jsonDoc, Serial);
+    // Serialize JSON to file. (No Serial dump: it polluted the phone-page
+    // JSON stream and leaked every stored password to the terminal.)
     if (serializeJsonPretty(jsonDoc, file) < 5) log_e("Failed to write config file");
     else log_i("config file written successfully");
 
@@ -665,6 +665,11 @@ void BruceConfig::setTerminalLog(bool value) {
 
 void BruceConfig::addWifiCredential(const String &ssid, const String &pwd) {
     wifi[ssid] = pwd;
+    saveFile();
+}
+
+void BruceConfig::removeWifiCredential(const String &ssid) {
+    wifi.erase(ssid);
     saveFile();
 }
 

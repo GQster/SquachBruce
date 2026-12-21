@@ -67,6 +67,7 @@ volatile bool PrevPagePress = false;
 volatile bool LongPress = false;
 volatile bool SerialCmdPress = false;
 volatile int forceMenuOption = -1;
+volatile int forceMenuIndex = -1;
 volatile uint8_t menuOptionType = 0;
 String menuOptionLabel = "";
 #ifdef HAS_ENCODER_LED

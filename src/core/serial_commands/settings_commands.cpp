@@ -1,4 +1,5 @@
 #include "settings_commands.h"
+#include "phone_commands.h"
 #include <globals.h>
 
 uint32_t settingsCallback(cmd *c) {
@@ -11,13 +12,32 @@ uint32_t settingsCallback(cmd *c) {
     setting_name.trim();
     setting_value.trim();
 
+    // Phone-page JSON API: `settings get|set|wifi_list|wifi_add|
+    // wifi_remove|ap|webui|colors ...` == `cfg ...` (see DETECTOR.md).
+    {
+        String sub = setting_name;
+        sub.toLowerCase();
+        static const char *jsonSubs[] = {"get", "set", "wifi_list", "wifi_add",
+                                         "wifi_remove", "ap", "webui", "colors"};
+        for (const char *s : jsonSubs) {
+            if (sub == s) {
+                return phoneCfgDispatch(
+                    sub, setting_value, cmd.getArgument("extra1").getValue(),
+                    cmd.getArgument("extra2").getValue()
+                );
+            }
+        }
+    }
+
     JsonDocument jsonDoc = bruceConfig.toJson();
     JsonObject setting = jsonDoc.as<JsonObject>();
 
     if (setting_name.length() == 0 && setting_value.length() == 0) {
-        // no args, just prints current config
-        serializeJsonPretty(jsonDoc, Serial);
-        serialDevice->println("");
+        // no args, just prints current config (compact, one line;
+        // `settings get` is the redacted JSON API version)
+        String out;
+        serializeJson(jsonDoc, out);
+        serialDevice->println(out);
         return true;
     }
 
@@ -104,4 +124,6 @@ void createSettingsCommands(SimpleCLI *cli) {
     Command cmd = cli->addCommand("set/tings", settingsCallback);
     cmd.addPosArg("setting_name", "");
     cmd.addPosArg("setting_value", "");
+    cmd.addPosArg("extra1", ""); // JSON API (settings set <key> <b64> etc.)
+    cmd.addPosArg("extra2", "");
 }
