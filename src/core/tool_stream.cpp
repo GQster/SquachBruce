@@ -783,8 +783,8 @@ bool toolPanelStart(const String &nameIn, String &err, String &hint, bool &runni
         Lock lock;
         if (panel == want) { // idempotent re-arm
             runningOut = runningLocked();
-            if (want == Panel::Sdr && !runningOut) hint = "launch SDR > Spectrum in Navigator";
-            if (want == Panel::EvilPortal && !runningOut) hint = "launch Evil Portal in Navigator";
+            if (want == Panel::Sdr && !runningOut) hint = "launch SDR > Spectrum";
+            if (want == Panel::EvilPortal && !runningOut) hint = "launch Evil Portal";
             return true;
         }
     }
@@ -805,8 +805,8 @@ bool toolPanelStart(const String &nameIn, String &err, String &hint, bool &runni
         runningOut = runningLocked();
     }
     ensureStreamTask();
-    if (want == Panel::Sdr && !runningOut) hint = "launch SDR > Spectrum in Navigator";
-    if (want == Panel::EvilPortal && !runningOut) hint = "launch Evil Portal in Navigator";
+    if (want == Panel::Sdr && !runningOut) hint = "launch SDR > Spectrum";
+    if (want == Panel::EvilPortal && !runningOut) hint = "launch Evil Portal";
     return true;
 }
 

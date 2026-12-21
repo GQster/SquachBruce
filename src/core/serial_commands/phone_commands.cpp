@@ -3,7 +3,9 @@
 // object per reply line; free-form args base64-encoded, see
 // docs/DETECTOR.md for the full protocol):
 //
-//   sys info | sys reboot
+//   sys info | sys reboot | sys power <sleep|deepsleep|off>
+//   sys bleapi <on|off|toggle> | sys serial <usb|uart>
+//   sys factory_reset | sys appstore
 //   menu get|up|down|select [n [seq]]|back|home|goto <n> [seq]|stream on|off
 //   files list|stat|mkdir|delete <fs> <b64path>
 //   files rename <fs> <b64old> <b64new>
@@ -35,7 +37,11 @@
 // consumed the still-asserted flag again, all the way home -- that
 // was the "Back takes me home" bug.
 #include "phone_commands.h"
+#include "core/main_menu.h"
 #include "core/menu_snapshot.h"
+#include "core/mykeyboard.h"
+#include "core/powerSave.h"
+#include "core/settings.h"
 #include "core/radio_mem.h"
 #include "core/sd_functions.h"
 #include "core/serial_json.h"
@@ -153,6 +159,12 @@ static bool sysInfo() {
     j += ",\"detector\":" + DetectorEngine::instance().statusJson();
     j += ",\"webui\":" + String(isWebUIActive ? "true" : "false");
     j += ",\"ble\":" + String(BLEConnected ? "true" : "false");
+#if !defined(LITE_VERSION)
+    j += ",\"bleApi\":" + String(bleApiEnabled() ? "true" : "false");
+#else
+    j += ",\"bleApi\":false";
+#endif
+    j += ",\"sleeping\":" + String(isSleeping ? "true" : "false");
     j += ",\"menuActive\":" + String(snap.active ? "true" : "false");
     j += ",\"running\":" + jsonStr(snap.runningLabel);
     j += "}";
@@ -163,9 +175,92 @@ static bool sysInfo() {
 static uint32_t sysCallback(cmd *c) {
     Command cmd(c);
     String sub = cmd.getArgument("sub").getValue();
+    String a1 = cmd.getArgument("a1").getValue();
     sub.trim();
     sub.toLowerCase();
-    if (sub == "info" || sub == "") return sysInfo();
+    a1.trim();
+    a1.toLowerCase();
+    if (sub == "info" || sub == "") {
+        if (isSleeping) sleepModeOff(); // any USB contact wakes sleep
+        return sysInfo();
+    }
+    if (sub == "power") {
+        if (a1 == "sleep") {
+            okCmd("sys.power", ",\"action\":\"sleep\"");
+            serialDevice->flush();
+            sleepModeOn(); // wake: next sys info over USB, or a key press
+            return true;
+        }
+        if (a1 == "deepsleep" || a1 == "off") {
+            okCmd("sys.power", ",\"action\":" + jsonStr(a1));
+            serialDevice->flush();
+            vTaskDelay(pdMS_TO_TICKS(100));
+            if (a1 == "deepsleep") goToDeepSleep();
+            else powerOff();
+            return true;
+        }
+        return fail("sys.power", "sys power sleep|deepsleep|off");
+    }
+    if (sub == "bleapi") {
+#if defined(LITE_VERSION)
+        return fail("sys.bleapi", "BLE API not in this build");
+#else
+        bool want;
+        if (a1 == "on") want = true;
+        else if (a1 == "off") want = false;
+        else if (a1 == "toggle" || a1 == "") want = !bleApiEnabled();
+        else return fail("sys.bleapi", "sys bleapi on|off|toggle");
+        if (want != bleApiEnabled()) enableBLEAPI();
+        return okCmd("sys.bleapi", ",\"bleApi\":" + String(bleApiEnabled() ? "true" : "false"));
+#endif
+    }
+    if (sub == "serial") {
+        if (!bruceConfig.devMode) return fail("sys.serial", "dev mode off");
+        if (a1 == "usb") {
+            okCmd("sys.serial", ",\"serial\":\"usb\"");
+            USBserial.setSerialOutput(&Serial);
+            Serial1.end();
+            return true;
+        }
+        if (a1 == "uart") {
+            // Reply first: after this the USB page hears nothing.
+            okCmd("sys.serial", ",\"serial\":\"uart\"");
+            serialDevice->flush();
+            if (bruceConfigPins.SDCARD_bus.checkConflict(bruceConfigPins.uart_bus.rx) ||
+                bruceConfigPins.SDCARD_bus.checkConflict(bruceConfigPins.uart_bus.tx))
+                sdcardSPI.end();
+            if (bruceConfigPins.CC1101_bus.checkConflict(bruceConfigPins.uart_bus.rx) ||
+                bruceConfigPins.CC1101_bus.checkConflict(bruceConfigPins.uart_bus.tx) ||
+                bruceConfigPins.NRF24_bus.checkConflict(bruceConfigPins.uart_bus.rx) ||
+                bruceConfigPins.NRF24_bus.checkConflict(bruceConfigPins.uart_bus.tx))
+                AUX_SPI.end();
+            pinMode(bruceConfigPins.uart_bus.rx, INPUT);
+            pinMode(bruceConfigPins.uart_bus.tx, OUTPUT);
+            Serial1.begin(115200, SERIAL_8N1, bruceConfigPins.uart_bus.rx,
+                          bruceConfigPins.uart_bus.tx);
+            USBserial.setSerialOutput(&Serial1);
+            return true;
+        }
+        return fail("sys.serial", "sys serial usb|uart");
+    }
+    if (sub == "factory_reset") {
+        okCmd("sys.factory_reset");
+        serialDevice->flush();
+        vTaskDelay(pdMS_TO_TICKS(100));
+        bruceConfigPins.factoryReset();
+        bruceConfig.factoryReset(); // restarts
+        return true;
+    }
+    if (sub == "appstore") {
+#if defined(LITE_VERSION)
+        return fail("sys.appstore", "app store not in this build");
+#else
+        if (appStoreInstalled()) return okCmd("sys.appstore", ",\"installed\":true");
+        installAppStoreJS();
+        return okCmd("sys.appstore", ",\"installed\":" +
+                     String(appStoreInstalled() ? "true" : "false"));
+#endif
+    }
     if (sub == "reboot") {
         okCmd("sys.reboot");
         serialDevice->flush();
@@ -173,7 +268,7 @@ static uint32_t sysCallback(cmd *c) {
         ESP.restart();
         return true;
     }
-    return fail("sys", "sys info|reboot");
+    return fail("sys", "sys info|reboot|power <sleep|deepsleep|off>|bleapi <on|off|toggle>|serial <usb|uart>|factory_reset|appstore");
 }
 
 // ---------------------------------------------------------------- menu
@@ -471,6 +566,83 @@ static String redact(const String &pwd, bool full) {
     return pwd.length() ? "***" : "";
 }
 
+static bool parseIntRange(const String &v, long lo, long hi, long &out);
+static String spiPinsJson(const BruceConfigPins::SPIPins &b) {
+    return "{\"sck\":" + String((int)b.sck) + ",\"miso\":" + String((int)b.miso) +
+           ",\"mosi\":" + String((int)b.mosi) + ",\"cs\":" + String((int)b.cs) +
+           ",\"io0\":" + String((int)b.io0) + ",\"io2\":" + String((int)b.io2) + "}";
+}
+static String pinsJson() {
+    String j = "{\"cc1101\":" + spiPinsJson(bruceConfigPins.CC1101_bus);
+    j += ",\"nrf24\":" + spiPinsJson(bruceConfigPins.NRF24_bus);
+    j += ",\"pn532\":" + spiPinsJson(bruceConfigPins.PN532_bus);
+    j += ",\"sdcard\":" + spiPinsJson(bruceConfigPins.SDCARD_bus);
+    j += ",\"spi\":" + spiPinsJson(bruceConfigPins.outer_bus);
+    j += ",\"i2c\":{\"sda\":" + String((int)bruceConfigPins.i2c_bus.sda) +
+         ",\"scl\":" + String((int)bruceConfigPins.i2c_bus.scl) + "}";
+    j += ",\"uart\":{\"rx\":" + String((int)bruceConfigPins.uart_bus.rx) +
+         ",\"tx\":" + String((int)bruceConfigPins.uart_bus.tx) + "}";
+    j += ",\"gps\":{\"rx\":" + String((int)bruceConfigPins.gps_bus.rx) +
+         ",\"tx\":" + String((int)bruceConfigPins.gps_bus.tx) + "}";
+    j += ",\"badusb\":{\"rx\":" + String((int)bruceConfigPins.badusb_bus.rx) +
+         ",\"tx\":" + String((int)bruceConfigPins.badusb_bus.tx) + "}";
+    j += ",\"irTx\":" + String(bruceConfigPins.irTx);
+    j += ",\"irRx\":" + String(bruceConfigPins.irRx);
+    j += ",\"rfTx\":" + String(bruceConfigPins.rfTx);
+    j += ",\"rfRx\":" + String(bruceConfigPins.rfRx);
+    j += ",\"buzzer\":" + String(bruceConfigPins.buzzer);
+    j += ",\"iButton\":" + String(bruceConfigPins.iButton);
+    j += "}";
+    return j;
+}
+static bool setPinField(BruceConfigPins::SPIPins &b, const String &field, gpio_num_t pin) {
+    if (field == "sck") b.sck = pin;
+    else if (field == "miso") b.miso = pin;
+    else if (field == "mosi") b.mosi = pin;
+    else if (field == "cs") b.cs = pin;
+    else if (field == "io0") b.io0 = pin;
+    else if (field == "io2") b.io2 = pin;
+    else return false;
+    return true;
+}
+// cfg set pin_<bus>_<field> <gpio -1..48>: device pins from Config > Advanced.
+static bool cfgSetPin(const String &key, const String &v) {
+    long n;
+    if (!parseIntRange(v, -1, 48, n)) return false;
+    gpio_num_t pin = (gpio_num_t)n;
+    String rest = key.substring(4); // after pin_
+    int us = rest.lastIndexOf('_');
+    if (us < 0) {
+        if (rest == "irtx") bruceConfigPins.setIrTxPin(n);
+        else if (rest == "irrx") bruceConfigPins.setIrRxPin(n);
+        else if (rest == "rftx") bruceConfigPins.setRfTxPin(n);
+        else if (rest == "rfrx") bruceConfigPins.setRfRxPin(n);
+        else if (rest == "buzzer") bruceConfigPins.setBuzzerPin(n);
+        else if (rest == "ibutton") bruceConfigPins.setiButtonPin(n);
+        else return false;
+        return true;
+    }
+    String bus = rest.substring(0, us), field = rest.substring(us + 1);
+    if (bus == "cc1101") { auto b = bruceConfigPins.CC1101_bus; if (!setPinField(b, field, pin)) return false; bruceConfigPins.setCC1101Pins(b); }
+    else if (bus == "nrf24") { auto b = bruceConfigPins.NRF24_bus; if (!setPinField(b, field, pin)) return false; bruceConfigPins.setNrf24Pins(b); }
+    else if (bus == "pn532") { auto b = bruceConfigPins.PN532_bus; if (!setPinField(b, field, pin)) return false; bruceConfigPins.setPn532Pins(b); }
+    else if (bus == "sdcard") { auto b = bruceConfigPins.SDCARD_bus; if (!setPinField(b, field, pin)) return false; bruceConfigPins.setSDCardPins(b); }
+    else if (bus == "spi") { auto b = bruceConfigPins.outer_bus; if (!setPinField(b, field, pin)) return false; bruceConfigPins.setSpiPins(b); }
+    else if (bus == "i2c") {
+        auto b = bruceConfigPins.i2c_bus;
+        if (field == "sda") b.sda = pin; else if (field == "scl") b.scl = pin; else return false;
+        bruceConfigPins.setI2CPins(b);
+    } else if (bus == "uart" || bus == "gps" || bus == "badusb") {
+        auto b = bus == "uart" ? bruceConfigPins.uart_bus
+                 : bus == "gps" ? bruceConfigPins.gps_bus : bruceConfigPins.badusb_bus;
+        if (field == "rx") b.rx = pin; else if (field == "tx") b.tx = pin; else return false;
+        if (bus == "uart") bruceConfigPins.setUARTPins(b);
+        else if (bus == "gps") { bruceConfigPins.gps_bus = b; bruceConfigPins.saveFile(); }
+        else { bruceConfigPins.badusb_bus = b; bruceConfigPins.saveFile(); }
+    } else return false;
+    return true;
+}
+
 static String cfgJson(bool full) {
     String j = "{\"ok\":true,\"cmd\":\"cfg.get\",\"full\":" + String(full ? "true" : "false");
     j += ",\"bright\":" + String(bruceConfig.bright);
@@ -499,7 +671,56 @@ static String cfgJson(bool full) {
         first = false;
         j += "{\"ssid\":" + jsonStr(kv.first) + ",\"pwd\":" + jsonStr(redact(kv.second, full)) + "}";
     }
-    j += "],\"disabledMenus\":[";
+    j += "],\"instantBoot\":" + String(bruceConfig.instantBoot);
+    j += ",\"keyboardLang\":" + jsonStr(bruceConfig.keyboardLang);
+    j += ",\"automaticTimeUpdateViaNTP\":" +
+         String(bruceConfig.automaticTimeUpdateViaNTP ? "true" : "false");
+    j += ",\"badUSBBLEKeyboardLayout\":" + String(bruceConfig.badUSBBLEKeyboardLayout);
+    j += ",\"badUSBBLEKeyDelay\":" + String(bruceConfig.badUSBBLEKeyDelay);
+    j += ",\"badUSBBLEShowOutput\":" + String(bruceConfig.badUSBBLEShowOutput ? "true" : "false");
+    j += ",\"bleName\":" + jsonStr(bruceConfigPins.bleName);
+    j += ",\"rotation\":" + String(bruceConfigPins.rotation);
+#ifdef HAS_RGB_LED
+    j += ",\"hasLed\":true,\"led\":{\"bright\":" + String(bruceConfig.ledBright) +
+         ",\"color\":" + String((unsigned)bruceConfig.ledColor) +
+         ",\"blink\":" + String(bruceConfig.ledBlinkEnabled) +
+         ",\"effect\":" + String(bruceConfig.ledEffect) +
+         ",\"effectSpeed\":" + String(bruceConfig.ledEffectSpeed) +
+         ",\"effectDirection\":" + String(bruceConfig.ledEffectDirection) + "}";
+#else
+    j += ",\"hasLed\":false,\"led\":null";
+#endif
+    j += ",\"wifiMac\":" + jsonStr(bruceConfig.wifiMAC);
+    j += ",\"evilWifiNames\":[";
+    { bool first = true;
+      for (auto &n : bruceConfig.evilWifiNames) {
+          if (!first) j += ",";
+          first = false; j += jsonStr(n);
+      } }
+    j += "]";
+    j += ",\"rfModule\":" + String(bruceConfigPins.rfModule);
+    j += ",\"rfFreq\":" + String(bruceConfigPins.rfFreq, 2);
+    j += ",\"rfFxdFreq\":" + String(bruceConfigPins.rfFxdFreq ? "true" : "false");
+    j += ",\"startupApps\":[";
+    {
+        bool firstApp = true;
+        for (auto &name : startupApp.getAppNames()) {
+            if (!firstApp) j += ",";
+            firstApp = false;
+            j += jsonStr(name);
+        }
+    }
+    j += "],\"menuItems\":[";
+    {
+        bool firstItem = true;
+        for (auto *item : mainMenu.getItems()) {
+            if (!firstItem) j += ",";
+            firstItem = false;
+            j += jsonStr(item->getName());
+        }
+    }
+    j += "],\"pins\":" + pinsJson();
+    j += ",\"disabledMenus\":[";
     for (size_t i = 0; i < bruceConfig.disabledMenus.size(); i++) {
         if (i) j += ",";
         j += jsonStr(bruceConfig.disabledMenus[i]);
@@ -573,6 +794,61 @@ static bool cfgSet(const String &key, const String &b64value) {
             start = comma + 1;
         }
         bruceConfig.saveFile();
+    } else if (key == "instantBoot" && parseBool(v, b)) {
+        bruceConfig.instantBoot = b ? 1 : 0;
+        bruceConfig.saveFile();
+    } else if (key == "automaticTimeUpdateViaNTP" && parseBool(v, b)) {
+        bruceConfig.setAutomaticTimeUpdateViaNTP(b);
+    } else if (key == "keyboardLang") {
+        if (v != "QWERTY" && v != "AZERTY" && v != "QWERTZ")
+            return fail("cfg.set", "keyboardLang QWERTY|AZERTY|QWERTZ");
+        bruceConfig.keyboardLang = v;
+        bruceConfig.saveFile();
+    } else if (key == "badUSBBLEKeyboardLayout" && parseIntRange(v, 0, 20, n)) {
+        bruceConfig.setBadUSBBLEKeyboardLayout(n);
+    } else if (key == "badUSBBLEKeyDelay" && parseIntRange(v, 0, 1000, n)) {
+        bruceConfig.setBadUSBBLEKeyDelay(n);
+    } else if (key == "badUSBBLEShowOutput" && parseBool(v, b)) {
+        bruceConfig.setBadUSBBLEShowOutput(b);
+    } else if (key == "bleName") {
+        if (!v.length() || v.length() > 30) return fail("cfg.set", "bleName 1..30 chars");
+        bruceConfigPins.setBleName(v);
+    } else if (key == "wifiMac") {
+        if (v.length() && v.length() != 17) return fail("cfg.set", "wifiMac bad MAC");
+        bruceConfig.setWifiMAC(v);
+    } else if (key == "evilWifiNames") {
+        bruceConfig.evilWifiNames.clear();
+        int start = 0;
+        while (start <= (int)v.length()) {
+            int comma = v.indexOf(',', start);
+            String nm = comma < 0 ? v.substring(start) : v.substring(start, comma);
+            nm.trim();
+            if (nm.length() && nm.length() <= 32) bruceConfig.evilWifiNames.insert(nm);
+            if (comma < 0) break;
+            start = comma + 1;
+        }
+        bruceConfig.saveFile();
+    } else if (key == "rfModule" && parseIntRange(v, 0, 1, n)) {
+        bruceConfigPins.setRfModule((RFModules)n);
+    } else if (key == "rfFreq") {
+        float f = v.toFloat();
+        if (f < 300 || f > 928) return fail("cfg.set", "rfFreq range");
+        bruceConfigPins.setRfFreq(f);
+    } else if (key == "rfFxdFreq" && parseBool(v, b)) {
+        bruceConfigPins.setRfFxdFreq(b ? 1 : 0);
+    } else if (key == "rotation" && parseIntRange(v, 0, 3, n)) {
+        bruceConfigPins.setRotation(n);
+#ifdef HAS_RGB_LED
+    } else if (key == "ledBright" && parseIntRange(v, 0, 100, n)) bruceConfig.setLedBright(n);
+    else if (key == "ledColor" && parseIntRange(v, 0, 16777215, n)) bruceConfig.setLedColor(n);
+    else if (key == "ledBlinkEnabled" && parseBool(v, b)) bruceConfig.setLedBlinkEnabled(b ? 1 : 0);
+    else if (key == "ledEffect" && parseIntRange(v, 0, 9, n)) bruceConfig.setLedEffect(n);
+    else if (key == "ledEffectSpeed" && parseIntRange(v, 0, 11, n)) bruceConfig.setLedEffectSpeed(n);
+    else if (key == "ledEffectDirection" && parseIntRange(v, -1, 1, n) && n != 0)
+        bruceConfig.setLedEffectDirection(n);
+#endif
+    } else if (key.startsWith("pin_")) {
+        if (!cfgSetPin(key, v)) return fail("cfg.set", "bad pin key/value: " + key);
     } else {
         return fail("cfg.set", "unknown key or bad value: " + key);
     }
@@ -693,6 +969,7 @@ static uint32_t toolCallback(cmd *c) {
 void createPhoneCommands(SimpleCLI *cli) {
     Command sys = cli->addCommand("sys", sysCallback);
     sys.addPosArg("sub", "info");
+    sys.addPosArg("a1", "");
 
     Command menu = cli->addCommand("menu", menuCallback);
     menu.addPosArg("sub", "get");

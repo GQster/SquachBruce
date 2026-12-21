@@ -643,7 +643,7 @@ int loopOptions(
         if (redraw) {
             menuOptionType = menuType; // updates menutype to the remote controller
             menuOptionLabel = subText;
-            { // phone Navigator mirror: snapshot THIS menu, local vectors too
+            { // phone category mirror: snapshot THIS menu, local vectors too
                 std::vector<String> labels;
                 std::vector<bool> enabled, selected;
                 labels.reserve(options.size());
@@ -919,8 +919,14 @@ int loopOptions(
             // in sys.info / detector status.
             {
                 const String &lbl = options[chosen].label;
+                // Pure navigation (main-menu categories, submenus)
+                // keeps the detector running: switching WiFi/
+                // Bluetooth/RF tabs on the phone must not stop a scan.
+                bool navigation = menuType == MENU_TYPE_MAIN || lbl == "Main Menu" ||
+                                  lbl == "Back" || lbl == "SDR" || lbl == "Config" ||
+                                  lbl == "WiFi" || lbl == "BLE" || lbl == "RF";
                 if (DetectorEngine::instance().running() && lbl != "Detector" &&
-                    lbl != "Main Menu" && lbl != "Back") {
+                    !navigation) {
                     DetectorEngine::instance().stop();
                 }
                 // Same arbitration for tool panels (exemptions for

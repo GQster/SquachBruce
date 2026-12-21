@@ -15,7 +15,7 @@
 //       sdr/evilportal      - publish hooks inside the running Bruce
 //                             tool; `tool start` only arms the panel,
 //                             data flows once the tool is launched in
-//                             the Navigator (hint says so).
+//                             its category menu.
 //
 // Arbitration (one radio owner):
 //   - tool start stops the detector; detector start is refused while a
