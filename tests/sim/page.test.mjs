@@ -939,3 +939,72 @@ test("b64 helpers round-trip unicode and binary", async t => {
   assert.equal(p.api.b64enc(""), "");
   assert.equal(p.api.b64dec(""), "");
 });
+
+test("active states: start green while scanning, stop clears, demo/tab/filter/transport", async t => {
+  const p = await demoPage(t);
+  // demo auto-starts scan: Start is the green/active control, Demo too
+  assert.match(p.els.start.className, /state-on/);
+  assert.equal(p.els.start.ariaPressed, "true");
+  assert.match(p.els.start.textContent, /Scanning/);
+  assert.doesNotMatch(p.els.stop.className, /state-on/);
+  assert.match(p.els.demo.className, /state-on/);
+  assert.equal(p.els.demo.ariaPressed, "true");
+  assert.match(p.els.filter.className, /state-on/);
+  // tab selection state
+  assert.equal(p.els.tabDetector.className, "active");
+  assert.equal(p.els.tabDetector.ariaPressed, "true");
+  await p.els.tabFiles.click(); await tick();
+  assert.equal(p.els.tabFiles.className, "active");
+  assert.equal(p.els.tabFiles.ariaPressed, "true");
+  assert.equal(p.els.tabDetector.ariaPressed, "false");
+  await p.els.tabDetector.click(); await tick();
+  // stop: green moves off Start (real status reply drives it)
+  await p.els.stop.click(); await tick();
+  assert.doesNotMatch(p.els.start.className, /state-on/);
+  assert.equal(p.els.start.ariaPressed, "false");
+  assert.match(p.els.start.textContent, /Start scan/);
+  assert.match(p.els.stop.className, /state-on/);
+  // start again -> green returns
+  await p.els.start.click(); await tick();
+  assert.match(p.els.start.className, /state-on/);
+  // filter change keeps selection highlighted
+  p.els.filter.value = "low";
+  await p.els.filter.onchange({ target: p.els.filter }); await tick();
+  assert.match(p.els.filter.className, /state-on/);
+  // hunt active state, then hunt off clears it
+  p.els.huntmac.value = "B8:27:EB:11:22:33";
+  await p.els.hunt.click(); await tick();
+  assert.match(p.els.hunt.className, /state-on/);
+  assert.equal(p.els.hunt.ariaPressed, "true");
+  await p.els.huntoff.click(); await tick();
+  assert.doesNotMatch(p.els.hunt.className, /state-on/);
+  // toggles highlight their labels
+  p.els.alertToggle.checked = true;
+  await p.els.alertToggle.onchange({ target: p.els.alertToggle }); await tick();
+  assert.match(p.els.alertLabel.className, /toggle-on/);
+  // exit demo clears every active state
+  await p.els.demo.click(); await tick();
+  assert.doesNotMatch(p.els.start.className, /state-on/);
+  assert.doesNotMatch(p.els.demo.className, /state-on/);
+  assert.doesNotMatch(p.els.filter.className, /state-on/);
+});
+
+test("active states: transport selector + status-driven scan state over USB", async t => {
+  const p = loadPage(t, { transport: "webusb" });
+  assert.match(p.els.transport.className, /state-on/); // explicit choice highlighted
+  p.els.transport.value = "auto";
+  p.els.transport.onchange();
+  assert.doesNotMatch(p.els.transport.className, /state-on/);
+  await p.els.connect.click(); await tick();
+  assert.match(p.els.connect.className, /state-on/);
+  assert.equal(p.els.connect.ariaPressed, "true");
+  // board reports scanning -> Start greens even without a local click
+  await p.feed(status({ running: true }) + "\n");
+  assert.match(p.els.start.className, /state-on/);
+  await p.feed(status({ running: false }) + "\n");
+  assert.doesNotMatch(p.els.start.className, /state-on/);
+  // disconnect clears connect/scan highlight
+  p.listeners.disconnect({ device: p.device }); await tick();
+  assert.doesNotMatch(p.els.connect.className, /state-on/);
+  assert.doesNotMatch(p.els.start.className, /state-on/);
+});

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0f14">
 <title>Bruce — Phone / PC Page (USB)</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -34,45 +34,102 @@
   you trust.
 -->
 <style>
-  :root { color-scheme: dark; }
+  :root { color-scheme: dark; --green:#16a34a; --green-bright:#22c55e; --green-ink:#052e12; }
   * { box-sizing: border-box; }
-  body { margin:0; font:15px/1.45 system-ui, sans-serif; background:#0b0f14; color:#e6edf3; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin:0; font:16px/1.45 system-ui, sans-serif; background:#0b0f14; color:#e6edf3;
+    padding-left:env(safe-area-inset-left); padding-right:env(safe-area-inset-right); }
   header { padding:12px 16px; border-bottom:1px solid #1f2937; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  h1 { font-size:18px; margin:0; flex:1; }
-  h3 { margin:16px 0 6px; }
-  main { padding:10px 14px 30px; max-width:900px; margin:0 auto; }
-  button, select, input, textarea { font:inherit; background:#16202b; color:#e6edf3; border:1px solid #2b3a4a; border-radius:8px; padding:8px 12px; }
-  button:active { background:#1e2c3d; }
+  h1 { font-size:20px; margin:0; flex:1 1 auto; }
+  h3 { margin:18px 0 6px; }
+  main { padding:10px 14px calc(30px + env(safe-area-inset-bottom)); max-width:900px; margin:0 auto; }
+  button, select, input, textarea { font:inherit; font-size:16px; background:#16202b; color:#e6edf3;
+    border:1px solid #2b3a4a; border-radius:10px; padding:10px 14px; min-height:44px;
+    touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
+  button { cursor:pointer; transition:background .12s, border-color .12s, color .12s, transform .05s; }
+  /* Momentary press feedback: unmistakable green flash on every button. */
+  button:active, button.pressed { background:var(--green) !important; border-color:var(--green-bright) !important;
+    color:#fff !important; transform:scale(.97); }
+  /* Persistent active/on state: solid green, dark text for contrast. */
+  button.state-on, select.state-on, label.toggle-on {
+    background:var(--green-bright) !important; border-color:#4ade80 !important; color:var(--green-ink) !important;
+    font-weight:700; box-shadow:0 0 0 2px rgba(34,197,94,.35), 0 2px 10px rgba(34,197,94,.35); }
+  button.state-on:active, button.state-on.pressed { background:#4ade80 !important; color:var(--green-ink) !important; }
+  button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible {
+    outline:3px solid var(--green-bright); outline-offset:2px; }
   button:disabled, input:disabled, select:disabled, textarea:disabled { opacity:.45; }
+  button:disabled:active { background:#16202b !important; color:#e6edf3 !important; transform:none; }
+  input[type="checkbox"] { width:26px; height:26px; min-height:26px; accent-color:var(--green-bright);
+    vertical-align:middle; margin:0 6px 0 0; }
+  label.toggle { display:inline-flex; align-items:center; gap:2px; min-height:44px; padding:8px 12px;
+    border:1px solid #2b3a4a; border-radius:10px; background:#16202b; cursor:pointer; }
   .row { display:flex; gap:8px; flex-wrap:wrap; margin:10px 0; align-items:center; }
-  .status { color:#8b98a5; font-size:13px; }
+  .row > input { flex:1 1 160px; min-width:0; }
+  .status { color:#9fb0c0; font-size:14px; }
   .err { color:#ff9d8a; }
   table { width:100%; border-collapse:collapse; margin-top:8px; }
-  th, td { text-align:left; padding:7px 6px; border-bottom:1px solid #1a2431; font-size:14px; vertical-align:top; }
-  th { color:#8b98a5; font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
-  .badge { display:inline-block; padding:1px 7px; border-radius:99px; font-size:11px; font-weight:700; }
+  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid #1a2431; font-size:15px; vertical-align:top; overflow-wrap:anywhere; }
+  th { color:#9fb0c0; font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:99px; font-size:12px; font-weight:700; white-space:nowrap; }
   .high { background:#5b1a1a; color:#ffb4a2; }
   .med  { background:#5b431a; color:#ffd9a2; }
   .low  { background:#243447; color:#a9c6e8; }
-  .mac { font-family:ui-monospace, monospace; font-size:12px; color:#8b98a5; }
-  #huntbar { height:18px; background:#16202b; border:1px solid #2b3a4a; border-radius:6px; overflow:hidden; flex:1; min-width:140px; }
+  .mac { font-family:ui-monospace, monospace; font-size:13px; color:#9fb0c0; }
+  #huntbar { height:22px; background:#16202b; border:1px solid #2b3a4a; border-radius:8px; overflow:hidden; flex:1 1 180px; min-width:0; }
   #huntfill { height:100%; width:0%; background:linear-gradient(90deg,#2563eb,#22c55e,#eab308,#ef4444); transition:width .2s; }
-  #log { background:#070b10; border:1px solid #1a2431; border-radius:8px; padding:10px; height:300px; overflow:auto; font:12px ui-monospace, monospace; white-space:pre-wrap; word-break:break-all; }
+  #log { background:#070b10; border:1px solid #1a2431; border-radius:8px; padding:10px; height:min(300px,50vh);
+    overflow:auto; font:13px ui-monospace, monospace; white-space:pre-wrap; word-break:break-all; }
   #demobanner { display:none; background:#5b431a; color:#ffd9a2; border-bottom:1px solid #8a6a2a;
-    padding:8px 16px; font-weight:700; text-align:center; }
-  nav.tabs { display:flex; gap:4px; padding:8px 10px 0; max-width:900px; margin:0 auto; flex-wrap:wrap; }
-  nav.tabs button { border-bottom-left-radius:0; border-bottom-right-radius:0; }
-  nav.tabs button.active { background:#1e3a5f; border-color:#2563eb; }
+    padding:10px 16px; font-weight:700; text-align:center; }
+  nav.tabs { display:flex; gap:6px; padding:8px 10px; max-width:900px; margin:0 auto;
+    overflow-x:auto; flex-wrap:nowrap; scrollbar-width:none; position:sticky; top:0; z-index:5;
+    background:#0b0f14; border-bottom:1px solid #1f2937; }
+  nav.tabs::-webkit-scrollbar { display:none; }
+  nav.tabs button { flex:1 0 auto; min-width:104px; }
+  nav.tabs button.active { background:var(--green-bright); border-color:#4ade80; color:var(--green-ink);
+    font-weight:700; box-shadow:0 0 0 2px rgba(34,197,94,.35); }
   .panel { display:none; }
   .panel.active { display:block; }
-  .menuitem { display:block; width:100%; text-align:left; margin:4px 0; padding:12px; font-size:16px; }
-  .menuitem.cursor { border-color:#2563eb; background:#1e3a5f; }
-  .card { border:1px solid #1f2937; border-radius:10px; padding:10px 12px; margin:10px 0; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; }
-  label.field { display:flex; flex-direction:column; gap:4px; font-size:13px; color:#8b98a5; }
-  textarea { width:100%; min-height:160px; font-family:ui-monospace, monospace; font-size:13px; }
-  canvas#huntgraph { width:100%; height:90px; background:#070b10; border:1px solid #1a2431; border-radius:8px; }
-  .big { font-size:17px; font-weight:700; }
+  .menuitem { display:block; width:100%; text-align:left; margin:6px 0; padding:14px; font-size:17px; min-height:52px; }
+  .menuitem.cursor { border-color:#4ade80; background:var(--green); color:#fff; font-weight:700;
+    box-shadow:0 0 0 2px rgba(34,197,94,.4); }
+  .card { border:1px solid #1f2937; border-radius:12px; padding:12px; margin:12px 0; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr)); gap:10px; }
+  label.field { display:flex; flex-direction:column; gap:4px; font-size:14px; color:#9fb0c0; min-width:0; }
+  label.field input, label.field select { width:100%; min-width:0; }
+  textarea { width:100%; min-height:160px; font-family:ui-monospace, monospace; font-size:14px; }
+  canvas#huntgraph { width:100%; max-width:100%; height:90px; background:#070b10; border:1px solid #1a2431; border-radius:8px; }
+  .big { font-size:18px; font-weight:700; overflow-wrap:anywhere; }
+  #fsRows button, #wifiList button { margin:2px 4px 2px 0; }
+  /* Phone-first: tables become readable cards, nothing overflows. */
+  @media (max-width: 640px) {
+    header { padding:10px 12px; }
+    header h1 { flex-basis:100%; }
+    header button, header select { flex:1 1 auto; }
+    main { padding:8px 10px calc(28px + env(safe-area-inset-bottom)); }
+    nav.tabs { padding:8px; }
+    nav.tabs button { min-width:96px; padding:10px 8px; }
+    .row > button { flex:1 1 auto; }
+    #panelDetector table, #panelFiles table { display:block; }
+    #panelDetector thead, #panelFiles thead { display:none; }
+    #panelDetector tbody, #panelFiles tbody { display:block; }
+    #panelDetector tr, #panelFiles tr { display:grid; gap:2px 10px; border:1px solid #1f2937;
+      border-radius:12px; padding:10px 12px; margin:0 0 8px; background:#0e1620; }
+    #panelDetector tr { grid-template-columns:1fr auto; cursor:pointer; }
+    #panelDetector tr.hunted { border-color:#4ade80; box-shadow:0 0 0 2px rgba(34,197,94,.45); }
+    #panelDetector td, #panelFiles td { border:0; padding:2px 0; min-width:0; }
+    #panelDetector td:nth-child(1) { font-size:17px; }
+    #panelDetector td:nth-child(2) { text-align:right; }
+    #panelDetector td:nth-child(3) { font-weight:700; }
+    #panelDetector td:nth-child(4), #panelDetector td:nth-child(5) { grid-column:1 / -1; }
+    #panelDetector td:nth-child(6) { grid-column:1 / -1; color:#9fb0c0; font-size:13px; }
+    #panelFiles tr { grid-template-columns:1fr auto; align-items:center; }
+    #panelFiles td:nth-child(3) { grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:6px; }
+    #panelFiles td:nth-child(3) button { flex:1 1 auto; }
+    #sysInfo table td:first-child { width:38%; color:#9fb0c0; }
+    #huntbar { flex-basis:100%; order:5; }
+    #huntval { order:6; }
+  }
 </style>
 </head>
 <body>
@@ -130,9 +187,9 @@
   <div class="card">
     <div class="big">Phone offload</div>
     <div class="row">
-      <label><input type="checkbox" id="gpsToggle"> GPS-tag detections</label>
+      <label class="toggle" id="gpsLabel"><input type="checkbox" id="gpsToggle"> GPS-tag detections</label>
       <span class="status" id="gpsStatus">off</span>
-      <label><input type="checkbox" id="alertToggle"> Vibrate/notify on HIGH</label>
+      <label class="toggle" id="alertLabel"><input type="checkbox" id="alertToggle"> Vibrate/notify on HIGH</label>
     </div>
     <div class="status" id="stats">No history yet this session.</div>
     <div class="row">
@@ -214,7 +271,7 @@
   <h3>Settings</h3>
   <div class="row">
     <button id="cfgLoad" disabled>Load settings</button>
-    <label><input type="checkbox" id="cfgFull"> Show passwords (cfg get full)</label>
+    <label class="toggle" id="cfgFullLabel"><input type="checkbox" id="cfgFull"> Show passwords (cfg get full)</label>
     <button id="cfgSave" disabled>Save settings</button>
     <span class="status" id="cfgStatus"></span>
   </div>
@@ -317,6 +374,7 @@ const TABS = ["Detector", "Navigator", "Files", "System", "Terminal"];
 function showTab(name) {
   for (const t of TABS) {
     $("tab" + t).className = t === name ? "active" : "";
+    $("tab" + t).ariaPressed = t === name ? "true" : "false";
     $("panel" + t).className = "panel" + (t === name ? " active" : "");
   }
   if (name === "Navigator" && connectedNow()) send("menu get");
@@ -335,6 +393,51 @@ const huntPoints = [];        // {t, rssi} for the hunt graph
 let gpsPos = null, gpsWatch = null;
 const pending = new Map();    // cmd -> [resolve] for request/reply flows
 function connectedNow() { return !!(device || serialPort || demoBoard); }
+// ---- active-state UI (green = on/selected; reflects real state) ----
+let scanRunning = false, huntMacActive = null;
+function setClass(el, cls, on) {
+  const parts = (el.className || "").split(/\s+/).filter(x => x && x !== cls);
+  if (on) parts.push(cls);
+  el.className = parts.join(" ");
+}
+function setPressed(el, on) { setClass(el, "state-on", !!on); el.ariaPressed = on ? "true" : "false"; }
+function updateScanUi() {
+  const on = scanRunning && connectedNow();
+  setPressed($("start"), on);
+  $("start").textContent = on ? "▶ Scanning…" : "▶ Start scan";
+  setPressed($("stop"), connectedNow() && !scanRunning);
+  const hunting = !!(huntMacActive && connectedNow());
+  setPressed($("hunt"), hunting);
+  $("hunt").textContent = hunting ? "Hunting " + huntMacActive : "Hunt";
+  setPressed($("huntoff"), connectedNow() && !hunting);
+}
+function updateToggleUi() {
+  setClass($("gpsLabel"), "toggle-on", $("gpsToggle").checked);
+  setClass($("alertLabel"), "toggle-on", $("alertToggle").checked);
+  setClass($("cfgFullLabel"), "toggle-on", $("cfgFull").checked);
+}
+function updateSelectUi() {
+  setClass($("filter"), "state-on", connectedNow());
+  setClass($("transport"), "state-on", $("transport").value !== "auto" || connectedNow());
+  setClass($("fsSelect"), "state-on", connectedNow());
+}
+function resetActiveUi() {
+  scanRunning = false; huntMacActive = null;
+  updateScanUi(); updateSelectUi();
+  setPressed($("connect"), false); setPressed($("demo"), false);
+}
+// Momentary press flash for touch (CSS :active covers mouse/keyboard).
+if (document.addEventListener) {
+  document.addEventListener("pointerdown", e => {
+    const b = e.target && e.target.closest ? e.target.closest("button") : null;
+    if (b && !b.disabled) setClass(b, "pressed", true);
+  });
+  for (const ev of ["pointerup", "pointercancel", "pointerleave"])
+    document.addEventListener(ev, e => {
+      const b = e.target && e.target.closest ? e.target.closest("button") : null;
+      if (b) setClass(b, "pressed", false);
+    });
+}
 setInterval(() => { if (lastHuntMs && Date.now() - lastHuntMs > 3000) { $("huntfill").style.width = "0%"; $("huntval").textContent = "— (no signal)"; lastHuntMs = 0; } }, 1000);
 
 const CONNECTED_IDS = ["start","stop","refresh","clear","filter","huntmac","hunt","huntoff",
@@ -351,6 +454,10 @@ function setUi(connected) {
   $("connectAll").disabled = connected;
   $("transport").disabled = connected;
   $("demo").disabled = connected && !demoBoard;
+  setPressed($("connect"), connected && !demoBoard);
+  setPressed($("demo"), !!demoBoard);
+  if (!connected) { scanRunning = false; huntMacActive = null; }
+  updateScanUi(); updateSelectUi(); updateToggleUi();
   $("conn").textContent = demoBoard ? "DEMO MODE — simulated board"
     : connected ? "connected via " + (transportKind === "webserial" ? "Web Serial" : "WebUSB")
     : "not connected";
@@ -411,6 +518,7 @@ function render() {
     tr.children[3].textContent = name || "—";
     tr.children[4].textContent = d.mac;
     tr.title = "Tap to hunt";
+    if (huntMacActive && d.mac && d.mac.toUpperCase() === huntMacActive) tr.className = "hunted";
     tr.onclick = () => { $("huntmac").value = d.mac; $("hunt").click(); };
     tb.appendChild(tr);
   }
@@ -464,7 +572,7 @@ $("exportCsv").onclick = () => {
     "text/csv");
 };
 $("clearHistory").onclick = () => { history.length = 0; renderStats(); };
-$("gpsToggle").onchange = e => {
+$("gpsToggle").onchange = e => { updateToggleUi();
   if (e.target.checked) {
     if (!navigator.geolocation) { $("gpsStatus").textContent = "geolocation unavailable"; e.target.checked = false; return; }
     $("gpsStatus").textContent = "locating…";
@@ -478,7 +586,7 @@ $("gpsToggle").onchange = e => {
     gpsWatch = null; gpsPos = null; $("gpsStatus").textContent = "off";
   }
 };
-$("alertToggle").onchange = e => {
+$("alertToggle").onchange = e => { updateToggleUi();
   if (e.target.checked && typeof Notification !== "undefined" && Notification.permission === "default")
     Notification.requestPermission();
 };
@@ -532,6 +640,7 @@ function renderMenu(j) {
     btn.className = "menuitem" + (o.n === j.index ? " cursor" : "");
     btn.textContent = (o.n === j.index ? "▶ " : "") + o.label + (o.selected ? " ✓" : "");
     btn.disabled = !o.enabled || !connectedNow();
+    btn.ariaPressed = o.n === j.index ? "true" : "false";
     btn.onclick = () => send("menu select " + o.n + " " + j.seq);
     list.appendChild(btn);
   }
@@ -662,7 +771,7 @@ $("editorSave").onclick = async () => {
   } catch (e) { $("editorStatus").textContent = e.message; }
 };
 $("fsRefresh").onclick = fsList;
-$("fsSelect").onchange = () => { fsCwd = "/"; fsList(); };
+$("fsSelect").onchange = () => { updateSelectUi(); fsCwd = "/"; fsList(); };
 $("fsUp").onclick = () => {
   if (fsCwd !== "/") fsCwd = fsCwd.slice(0, fsCwd.lastIndexOf("/")) || "/";
   fsList();
@@ -777,6 +886,7 @@ function renderCfg(j) {
   }
   $("cfgStatus").textContent = "loaded" + (j.full ? " (passwords shown)" : " (passwords redacted)");
 }
+$("cfgFull").onchange = updateToggleUi;
 $("cfgLoad").onclick = () => send("cfg get" + ($("cfgFull").checked ? " full" : ""));
 $("cfgSave").onclick = async () => {
   const sets = [
@@ -853,6 +963,7 @@ function handleLine(line) {
     const pct = Math.max(0, Math.min(100, (j.rssi + 100) / 70 * 100));
     $("huntfill").style.width = pct + "%";
     $("huntval").textContent = j.mac + "  " + j.rssi + " dBm";
+    huntMacActive = String(j.mac).toUpperCase(); scanRunning = true; updateScanUi();
     lastHuntMs = Date.now();
     huntPoints.push({ t: Date.now(), rssi: j.rssi });
     while (huntPoints.length && Date.now() - huntPoints[0].t > 60000) huntPoints.shift();
@@ -865,7 +976,9 @@ function handleLine(line) {
     render();
   } else if (j.cmd === "sys.info") {
     resolvePending(j);
-    if (j.ok) renderSys(j); else $("sysStatus").textContent = j.error;
+    if (j.ok) { renderSys(j);
+      if (j.detector) { scanRunning = !!j.detector.running; updateScanUi(); }
+    } else $("sysStatus").textContent = j.error;
   } else if (j.cmd === "cfg.get") {
     resolvePending(j);
     if (j.ok) renderCfg(j); else $("cfgStatus").textContent = j.error;
@@ -881,6 +994,9 @@ function handleLine(line) {
     send("detector status");
   } else if ("running" in j) {
     if (["high","med","low"].includes(j.filter)) $("filter").value = j.filter;
+    scanRunning = !!j.running;
+    huntMacActive = j.hunting && j.huntMac ? String(j.huntMac).toUpperCase() : null;
+    updateScanUi(); updateSelectUi(); render();
     $("devstatus").textContent =
       (j.running ? "scanning (" + j.mode + ", ch " + j.channel + ")" : "stopped") +
       " · filter " + j.filter + " · " + j.count + " found" +
@@ -1593,12 +1709,13 @@ $("start").onclick = async () => { await send("detector start"); await send("det
 $("stop").onclick = () => send("detector stop");
 $("refresh").onclick = async () => { await send("detector list"); await send("detector status"); };
 $("clear").onclick = async () => { detections.clear(); render(); await send("detector clear"); };
-$("filter").onchange = async e => { await send("detector filter " + e.target.value); await send("detector list"); };
+$("filter").onchange = async e => { updateSelectUi(); await send("detector filter " + e.target.value); await send("detector list"); };
 $("hunt").onclick = () => {
   const mac = $("huntmac").value.trim();
   if (mac) send("detector hunt " + mac);
 };
 $("huntoff").onclick = () => {
+  huntMacActive = null; updateScanUi(); render();
   $("huntfill").style.width = "0%"; $("huntval").textContent = "—";
   send("detector hunt off");
 };
@@ -1608,8 +1725,10 @@ navigator.usb && navigator.usb.addEventListener("disconnect", e => {
 navigator.serial && navigator.serial.addEventListener("disconnect", e => {
   if (e.target === serialPort) cleanupConnection("serial port disconnected");
 });
-$("transport").onchange = updateTransportHint;
+$("transport").onchange = () => { updateTransportHint(); updateSelectUi(); };
 updateTransportHint();
+showTab("Detector");
+updateScanUi(); updateSelectUi(); updateToggleUi();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});
 if (new URLSearchParams(location.search).get("demo") === "1") startDemo();
 </script>

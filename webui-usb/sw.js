@@ -1,5 +1,5 @@
 // Offline cache for the Bruce phone page (GitHub Pages hosting).
-const CACHE = "bruce-detector-v4";
+const CACHE = "bruce-detector-v5";
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(["./", "./index.html", "./manifest.webmanifest"])).then(() => self.skipWaiting()));
 });
