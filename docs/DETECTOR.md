@@ -93,40 +93,46 @@ so it can channel-hop and scan full-time.
 4b. **Full phone page (Phase 2).** The phone is the only screen and
    controls everything over USB; compute-heavy work is offloaded to the
    phone. Tabs: **Detector** (scan/hunt + history/stats/export, GPS
-   tagging, HIGH alerts, hunt RSSI graph), **Navigator** (ONE unified view: breadcrumb + menu, swapping in
-   place to a dedicated SDR/Channel/Sniffer/Evil Portal/BLE/Detector
-   panel or crisp native tool-screen text), **Files**
-   (LittleFS/SD browse, edit, upload/download, rename/delete/mkdir),
-   **System** (sys info, settings — screen-related ones in a collapsed
-   "Screen settings (no display on this device)" section, since this
-   board has no display; theme colors there still tint the tool-screen
-   text — saved WiFi, AP + AP-login creds, reboot),
-   **Terminal** (raw CLI + history). Demo mode simulates the whole
+   tagging, HIGH alerts, hunt RSSI graph), **WiFi / Bluetooth / RF**
+   (each tab is that category's menu tree in ONE unified view:
+   breadcrumb + menu, swapping in place to a dedicated panel —
+   WiFi hosts Detector/Channel/Sniffer/Evil Portal, Bluetooth hosts
+   BLE Scan, RF hosts SDR — or crisp native tool-screen text;
+   selecting a tab navigates the board menu to that category root,
+   Home = category root, Back = one level, Back at root = main menu),
+   **System** (sys info, all Config settings — LED, audio, power,
+   startup app, hide/show menus, device pins, BLE API, dev mode,
+   BadUSB/BLE, factory reset, app store — screen-related ones in a
+   collapsed section, saved WiFi, AP + AP-login creds, and the
+   **Files** section: LittleFS/SD browse/edit/upload/download),
+   **Terminal** (raw CLI + history). A collapsible **About** section
+   at the bottom explains the selected/running tool (what, steps,
+   output, limits) so the main UI stays terse. Demo mode simulates the whole
    board (menus/files/settings/sys), so every tab is testable with no
    hardware: `?demo=1`.
    - **Boot:** this board now boots to the **main menu**
      (`startupApp=""` board default) instead of sitting in the AP
-     config page Esc-wait, so the Navigator is live at plug-in.
+     config page Esc-wait, so the category tabs are live at plug-in.
      A `startupApp` saved in `/bruce.conf` still overrides.
-   - **Navigator:** `loopOptions()` publishes a thread-safe snapshot
+   - **Category tabs:** `loopOptions()` publishes a thread-safe snapshot
      (seq/type/title/index/labels/enabled/selected/active/running) on
      entry/redraw — including menus built from local option vectors
      (Config etc.), which the old global-`options` JSON got wrong.
      `optionsJSON`/`options` are aliases over the same snapshot.
      Launching injects presses / `forceMenuOption` so tools run on
      loopTask, never on the serial task. **Radio arbitration is
-     explicit:** selecting anything except Detector/Back/Main Menu
-     stops the detector first; `detector start`/hunt is refused while
-     a menu tool is running (`tool running: X`). The UI shows the
-     running tool. "Main Menu" and "Back" entries are hidden in the
-     page's menu list (display-only — firmware indices are kept
-     verbatim for `menu select`), because the page has its own
-     **Back**/**Home** buttons; the main-menu "Files" entry is hidden
-     the same way because the Files tab is the file manager (Bruce's
-     on-device Files browser is redundant; in-tool file pickers are
-     unaffected): Back goes up exactly one menu level
-     (or exits a running tool to its parent menu); Home unwinds
-     straight to the main menu. Firmware-side, Back is a single Esc
+     explicit:** selecting a tool (not pure navigation — main-menu
+     categories and submenus keep a scan running, so switching
+     WiFi/Bluetooth/RF tabs does not stop the detector) stops the
+     detector first; `detector start`/hunt is refused while a menu
+     tool is running (`tool running: X`). "Main Menu", "Back",
+     "Files" and "Config" entries are hidden in every menu list
+     (display-only — firmware indices kept verbatim for
+     `menu select`): Back/Home buttons and the System tab (Files
+     section + all Config settings) cover them; in-tool file
+     pickers are unaffected. Back goes up exactly one level (or
+     exits a tool to its parent; at a category root, to the main
+     menu); Home returns to the current category root. Firmware-side, Back is a single Esc
      consumption (`injectPress` stops when `check()` clears the flag)
      and Home is `returnToMenu` + repeated single Esc presses until
      the main-menu snapshot shows — holding Esc for a fixed window
@@ -139,8 +145,8 @@ so it can channel-hop and scan full-time.
      graph over the last 60 s. **Future candidates:** raw scan
      streaming with phone-side signature matching, SDR FFT waterfall
      rendering, pcap analysis on the phone.
-   - **Unified Navigator + tool panels:** one card — breadcrumb /
-     title / state / radio-owner header, one control bar
+   - **Unified category view + tool panels:** one card moved into the
+     active WiFi/Bluetooth/RF tab — breadcrumb / title / one terse state line, one control bar
      (Back/Home/Refresh, plus Stop for panels and a Screen-text
      toggle for panel-less tools), and one content area that swaps
      in place: menu list while browsing, the dedicated panel while
@@ -150,7 +156,7 @@ so it can channel-hop and scan full-time.
      (`screen stream on|off` / `screen get`, same bytes the WebUI
      `/getscreen` serves, base64 in
      `{"ev":"screen","seq":n,"w":W,"h":H,"data":"<b64 binlog>"}`,
-     ≤4 Hz, only when changed, Navigator tab only, pauses when the
+     ≤4 Hz, only when changed, category tabs only, pauses when the
      tab is hidden). No scaled-canvas mirror: text ops are grouped
      into rows, images become placeholders, wide short rects become
      progress bars, shapes/pixels are dropped.
@@ -161,7 +167,7 @@ so it can channel-hop and scan full-time.
      Sniffer / BLE are direct engines owned by `tool_stream.cpp`;
      SDR and Evil Portal publish from inside the running Bruce tool,
      so `tool start` only *arms* those panels — data flows once the
-     tool is launched via the Navigator (the reply hint says so).
+     tool is launched from its category menu.
      **Arbitration:** one radio owner at a time — `tool start` stops
      the detector, `detector start` is refused while a panel is
      armed/active, `tool start` is refused while a menu tool runs
@@ -193,8 +199,8 @@ so it can channel-hop and scan full-time.
    | Capability | Phone page (USB) | AP config page (radio) |
    |---|---|---|
    | Detector live data/hunt | yes, while scanning full-time | no (starting detector stops it) |
-   | Menu navigation / launch tools | yes (unified view + inject, Back = one level, Home = main) | partial remote |
-   | Tool screen | yes (native text from binlog, ≤4 Hz, Navigator tab) | yes (canvas `/getscreen`) |
+   | Menu navigation / launch tools | yes (WiFi/Bluetooth/RF tabs, Back = one level, Home = category root) | partial remote |
+   | Tool screen | yes (native text from binlog, ≤4 Hz, category tabs) | yes (canvas `/getscreen`) |
    | Tool panels (SDR/Channel/Sniffer/Evil Portal/BLE) | yes (see limits) | no |
    | Files browse/edit/upload | yes | yes |
    | Settings / WiFi / AP creds | yes | yes |
@@ -261,6 +267,13 @@ sys info                       version/commit/device/chip/flash/heap+PSRAM
                                no gauge)/LittleFS+SD usage/wifi/detector/
                                webui/ble/menu state
 sys reboot                     replies, then restarts
+sys power <sleep|deepsleep|off>  sleep wakes on next sys info / key;
+                               deepsleep/off need board support
+sys bleapi <on|off|toggle>     BLE API (Config > Advanced)
+sys serial <usb|uart>          dev-mode serial switch (uart = page
+                               stops hearing the board)
+sys factory_reset              reset config+pins, restart
+sys appstore                   install JS app store if missing
 menu get                       snapshot {seq,type,title,index,active,running,options[]}
 menu up|down                   single injected press (one step)
 menu back                      one level up / tool -> parent menu
@@ -284,6 +297,18 @@ cfg set <key> <b64value>       bright dimmerSet tmz dst clock24hr
                                soundEnabled soundVolume wifiAtStartup
                                startupApp devMode mainMenuStyle themePath
                                priColor secColor bgColor disabledMenus
+                               instantBoot keyboardLang
+                               automaticTimeUpdateViaNTP bleName rotation
+                               badUSBBLEKeyboardLayout badUSBBLEKeyDelay
+                               badUSBBLEShowOutput wifiMac
+                               evilWifiNames rfModule rfFreq rfFxdFreq
+                               ledBright ledColor
+                               ledBlinkEnabled ledEffect ledEffectSpeed
+                               ledEffectDirection pin_<bus>_<field>
+                               (cc1101/nrf24/pn532/sdcard/spi/i2c/uart/
+                               gps/badusb + pin_irtx/irrx/rftx/rfrx/
+                               buzzer/ibutton; cfg get also returns
+                               startupApps, menuItems, hasLed/led, pins)
 cfg wifi_list [full]           saved networks
 cfg wifi_add <b64ssid> <b64pwd> | wifi_remove <b64ssid>
 cfg ap <b64ssid> <b64pwd>      AP creds (SSID <=32, pwd 8-63)
@@ -293,12 +318,12 @@ settings get|set|wifi_list|wifi_add|wifi_remove|ap|webui|colors ...
                                same JSON API via the legacy command name
 screen get                     {seq,w,h,data:b64 binlog} one frame
 screen stream on|off           unsolicited {"ev":"screen",...} <=4 Hz,
-                               changed frames only (Navigator tab)
+                               changed frames only (category tabs)
 tool status                    {tool,running,detector,menuRunning}
 tool start <sdr|channel|sniffer|evilportal|ble>
                                arm/start panel (stops detector;
-                               sdr/evilportal arm, then launch via
-                               Navigator; hint explains)
+                               sdr/evilportal arm, then launch from
+                               the category menu)
 tool stop                      stop panel, return to parent menu
 tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
                                unsolicited {"ev":"tool",...} ~2 Hz
@@ -319,10 +344,11 @@ tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
   `navigator.serial` (transport selection Android vs desktop,
   fallback, picker-cancel, connect flows, fragmented packets, filter,
   hunt, combined Start/Stop toggle, tooltips on hover/touch/`? Tips`,
-  Main Menu + Back + main-menu Files display filtering with firmware-index mapping,
-  demo Back/Home one-level semantics, SquachBruce branding, collapsed
-  screen settings, unified Navigator + tool panels,
-  tabs/navigator/files/system/terminal against the demo board, history
+  Main Menu/Back/Files/Config display filtering with firmware-index mapping,
+  demo Back one-level / Home category-root semantics, SquachBruce
+  branding, collapsed screen settings, unified category view + tool
+  panels, Detector/WiFi/Bluetooth/RF/System/Terminal tabs against the
+  demo board, About per tool, no repeated status text, history
   export, byte-exact commands), and protocol conformance extracted
   from the C++ source at test time.
 - QEMU: not pursued. Espressif QEMU isn't installed here and its S3 model
@@ -352,11 +378,13 @@ tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
    to WebUSB (or force either in the Transport selector).
    Detections stream in; tap a row to hunt it.
    Or try every tab first with no board: open `?demo=1` / tap **Demo**.
-   Tabs: Detector / Navigator (tap items directly — no Up/Down/Select
-   buttons needed; e.g. tap WiFi, then Sniffer, and watch arbitration;
-   Back returns one level, Home to main; the same view becomes
-   the tool panel / native screen text) / Files (edit notes.txt, save) / System (load settings,
-   save) / Terminal (`sys info`, `menu get`).
+   Tabs: Detector / WiFi (Detector, Sniffer, Evil Portal, Channel
+   Analyzer, SDR menus; panels swap in place) / Bluetooth (BLE Scan
+   panel, BLE Spam native text) / RF (SDR panel, RF tools) / System
+   (settings incl. LED/pins/power/BLE API, Files section — edit
+   notes.txt, save) / Terminal (`sys info`, `menu get`). Back = one
+   level, Home = category root. About at the bottom follows the
+   selected/running tool.
 3. Or from any computer terminal: open the CDC port at 115200 and type
    `detector start`, then watch JSON events; `detector list` any time.
 
@@ -377,15 +405,24 @@ tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
   plus screen) — **unverified estimate**, measure on the bench.
 - Detector owns WiFi+BLE while running; selecting another menu item
   stops it automatically (arbitration above), and `detector start` is
-  refused while a menu tool runs. Back/Home from the Navigator, or
+  refused while a menu tool runs. Back/Home in a category tab, or
   `detector stop`, hands the radio back.
-- Navigator is one unified view (menu / panel / native tool-screen text from binlog draw
+- Category tabs are one unified view (menu / panel / native tool-screen text from binlog draw
   calls, ≤4 Hz; on-device images are placeholders), and five tools
   have dedicated panels — but text entry inside tools (on-screen
   keyboard, file picker) is visible, not typeable from the page yet.
   Sniffer panel has no pcap; Evil Portal creds are masked per
   `evilPortalPasswordMode`; sdr/evilportal panels arm via `tool
-  start` and flow once launched through the Navigator (see 4b).
+  start` and flow once launched from the category menu (see 4b).
+
+Config-menu coverage: System tab carries LED (boards with RGB LED;
+this board reports none), audio, power, startup app, hide/show
+menus, pins (CC1101/NRF24/PN532/SD/SPI/I2C/UART/GPS/BadUSB/IR/RF/
+buzzer/iButton), BLE API, dev mode + serial switch, BadUSB/BLE,
+factory reset, app store, device info. WiFi/RF Config extras moved too (WiFi MAC, evil WiFi names, RF
+module/frequency/fixed). Not moved: touch calibration (no
+touchscreen) and LoRa/ST25R/W5500/speaker/mic pins — use
+Terminal/raw CLI or a future cfg key if needed.
 
 ## Transport options considered
 

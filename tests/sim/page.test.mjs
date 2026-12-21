@@ -23,7 +23,9 @@ const HOOK = `
 ;globalThis.__test = { handleLine, connect, send, render, detections, history,
   huntPoints, showTab, fsList, request, b64enc, b64dec,
   startDemo, stopDemo, demoTick, parseBinlog, screenState, toolState,
-  startTool, b64encodeBytes,
+  goCategory, updateAbout, b64encodeBytes,
+  get aboutLabel() { return aboutLabel; },
+  get pendingCategory() { return pendingCategory; },
   get currentTab() { return currentTab; }, get screenOn() { return screenOn; },
   stopReading: () => { reading = false; },
   get device() { return device; }, get epIn() { return epIn; },
@@ -41,6 +43,7 @@ class El {
     this.onclick = null; this.onchange = null; this.attrs = {};
     this.scrollTop = 0; this.scrollHeight = 999; this._html = ""; this._b = null;
     this.checked = false; this.files = []; this.width = 800; this.height = 180;
+    this.dataset = {};
     this.href = ""; this.download = "";
   }
   getAttribute(n) { return Object.prototype.hasOwnProperty.call(this.attrs, n) ? this.attrs[n] : null; }
@@ -53,7 +56,17 @@ class El {
     this.children = Array.from({ length: tds }, () => new El("td"));
   }
   get innerHTML() { return this._html; }
-  appendChild(c) { c.parent = this; this.children.push(c); return c; }
+  querySelectorAll(sel) {
+    const cls = sel.startsWith(".") ? sel.slice(1) : null, out = [];
+    const walk = e => { for (const c of e.children || []) {
+      if (cls && (c.className || "").split(/\s+/).includes(cls)) out.push(c);
+      walk(c); } };
+    walk(this); return out;
+  }
+  appendChild(c) {
+    if (c.parent) c.parent.children = c.parent.children.filter(x => x !== c);
+    c.parent = this; this.children.push(c); return c;
+  }
   removeChild(c) { this.children = this.children.filter(x => x !== c); return c; }
   querySelector(sel) {
     if (sel === "b") return (this._b ??= new El("b"));
@@ -200,6 +213,15 @@ function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = nul
   const body = new El("body");
   const document = { hidden: false, listeners: {},
     getElementById: id => els[id], createElement: tag => new El(tag),
+    createTextNode: text => { const e = new El("#text"); e.textContent = text; return e; },
+    querySelectorAll: sel => {
+      const cls = sel.replace(/^\./, "");
+      const out = [];
+      const walk = e => { if ((e.className || "").split(/\s+/).includes(cls)) out.push(e);
+        for (const c of e.children || []) walk(c); };
+      for (const e of Object.values(els)) walk(e);
+      return out;
+    },
     body, addEventListener: (type, fn) => {
       document.listeners[type] = fn;
       (docListeners[type] ||= []).push(fn);
@@ -806,11 +828,11 @@ async function demoPage(t, opts) {
   return p;
 }
 
-test("demo: button starts sim, banner + DEMO conn label, scan auto-starts", async t => {
+test("demo: button starts sim, banner once, scan auto-starts", async t => {
   const p = await demoPage(t);
   assert.ok(p.api.demoBoard);
   assert.equal(p.els.demobanner.style.display, "block");
-  assert.match(p.els.conn.textContent, /DEMO MODE/);
+  assert.equal(p.els.conn.textContent, "simulated board", "demo stated once (banner)");
   assert.equal(p.els.demo.textContent, "Exit demo");
   assert.equal(p.els.connect.disabled, true);
   assert.equal(p.els.scanToggle.disabled, false);
@@ -917,57 +939,73 @@ test("demo: exit resets UI; demo unavailable while USB connected", async t => {
 });
 
 // ---------- Phase 2: tabs / navigator / files / system / terminal / offload ----------
-test("tabs switch panels; navigator/files/system request fresh data", async t => {
+test("tabs: Detector/WiFi/Bluetooth/RF/System/Terminal, no Navigator/Files tabs", async t => {
+  for (const tab of ["Detector", "WiFi", "Bluetooth", "RF", "System", "Terminal"]) {
+    assert.ok(html.includes('id="tab' + tab + '"'), tab);
+    assert.ok(html.includes('id="panel' + tab + '"'), tab);
+  }
+  assert.ok(!html.includes('id="tabNavigator"'));
+  assert.ok(!html.includes('id="panelNavigator"'));
+  assert.ok(!html.includes('id="tabFiles"'));
+  assert.ok(!html.includes('id="panelFiles"'));
+  assert.ok(html.includes('id="filesSection"'), "files folded into System");
+  const sysSection = html.slice(html.indexOf('id="panelSystem"'),
+    html.indexOf('id="panelTerminal"'));
+  assert.ok(sysSection.includes('id="filesSection"'));
   const p = await demoPage(t);
-  await p.els.tabNavigator.click(); await tick();
-  assert.equal(p.els.panelNavigator.className, "panel active");
-  assert.equal(p.els.panelDetector.className, "panel");
-  assert.equal(p.els.tabNavigator.className, "active");
-  assert.match(p.logText(), /> menu get/);
-  await p.els.tabFiles.click(); await tick();
-  assert.match(p.logText(), /> files list littlefs/);
+  await p.els.tabWiFi.click(); await tick();
+  assert.equal(p.els.panelWiFi.className, "panel active");
+  assert.equal(p.els.navCard.parent, p.els.catSlotWiFi, "card moves into WiFi tab");
+  assert.equal(p.api.menuSnap.title, "WiFi", "tab navigates board to WiFi root");
+  await p.els.tabBluetooth.click(); await tick();
+  assert.equal(p.els.navCard.parent, p.els.catSlotBluetooth);
+  assert.equal(p.api.menuSnap.title, "Bluetooth");
+  await p.els.tabRF.click(); await tick();
+  assert.equal(p.els.navCard.parent, p.els.catSlotRF);
+  assert.equal(p.api.menuSnap.title, "Radio Frequency");
   await p.els.tabSystem.click(); await tick();
   assert.match(p.logText(), /> sys info/);
+  assert.match(p.logText(), /> files list littlefs/);
   await p.els.tabTerminal.click(); await tick();
   assert.equal(p.els.panelTerminal.className, "panel active");
 });
 
-test("demo navigator: mirror renders, tap item launches submenu then tool, back/home", async t => {
+test("demo WiFi tab: menu renders, Detector integrated, Sniffer panel, back/home", async t => {
   const p = await demoPage(t);
-  assert.equal(p.api.menuSnap.title, "Main Menu");
-  assert.equal(p.els.menuList.children.length, 4, "Files hidden on main menu");
-  assert.ok(!p.els.menuList.children.some(b => /Files/.test(b.textContent)));
-  assert.match(p.els.menuList.children[0].textContent, /WiFi/);
-  assert.match(p.els.menuList.children[0].getAttribute("data-tip"), /Open “WiFi”/);
-  await p.els.menuList.children[0].click(); await tick();   // WiFi submenu
+  await p.els.tabWiFi.click(); await tick();
   assert.equal(p.api.menuSnap.title, "WiFi");
-  assert.equal(p.api.menuSnap.options.length, 6, "firmware menu incl. Main Menu");
-  assert.equal(p.els.menuList.children.length, 5, "Main Menu filtered from UI");
-  assert.ok(!p.els.menuList.children.some(b => /Main Menu/.test(b.textContent)));
-  // Up/Down/Select buttons are gone: tap the item directly.
-  assert.equal(p.els.navUp, undefined);
-  assert.equal(p.els.navDown, undefined);
-  assert.equal(p.els.navSelect, undefined);
-  await p.els.menuList.children[1].click(); await tick();   // launch Sniffer
-  assert.equal(p.api.menuSnap.active, false);
+  const labels = p.els.menuList.children.map(b => b.textContent);
+  assert.ok(labels.some(l => /Detector/.test(l)), labels.join());
+  assert.ok(!labels.some(l => /Config|Main Menu/.test(l)), "Config/Main Menu hidden: " + labels.join());
+  const tap = async label => {
+    const b = p.els.menuList.children.find(x => x.textContent.includes(label));
+    assert.ok(b, label); await b.click(); await tick();
+  };
+  await tap("Detector");
+  assert.equal(p.els.toolPanelDetector.style.display, "block", "detector panel in WiFi tab");
+  assert.equal(p.api.demoBoard.running, true);
+  assert.match(p.els.aboutSummary.textContent, /About: Detector/);
+  await p.els.navBack.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "WiFi");
+  await tap("Sniffer");
   assert.equal(p.api.menuSnap.running, "Sniffer");
-  assert.match(p.els.menuState.textContent, /running: Sniffer/);
+  assert.equal(p.els.menuState.textContent, "▶ running");
   assert.equal(p.api.demoBoard.running, false, "arbitration stopped detector");
-  assert.equal(p.els.scanToggle.textContent, "▶ Start scan", "toggle reflects stopped detector");
-  // detector start refused while tool running
   await p.els.scanToggle.click(); await tick();
   assert.match(p.logText(), /tool running: Sniffer/);
-  await p.els.navBack.click(); await tick();   // tool -> parent menu
-  assert.equal(p.api.menuSnap.title, "WiFi", "Back exits tool to parent, not home");
-  assert.equal(p.api.menuSnap.active, true);
-  await p.els.navBack.click(); await tick();   // one more level up
+  await p.els.navBack.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "WiFi", "Back exits tool to parent");
+  await p.els.navBack.click(); await tick();
   assert.equal(p.api.menuSnap.title, "Main Menu");
-  assert.equal(p.api.menuSnap.active, true);
+  const mainLabels = p.els.menuList.children.map(b => b.textContent);
+  assert.ok(!mainLabels.some(l => /Files|Config/.test(l)), mainLabels.join());
+  await p.els.navHome.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "WiFi", "Home = category root");
 });
 
 test("demo files: list/edit/save/upload-path/delete/rename/mkdir, sd unmounted", async t => {
   const p = await demoPage(t);
-  await p.els.tabFiles.click(); await tick();
+  await p.els.tabSystem.click(); await tick();
   const names = p.els.fsRows.children.map(r => r.children[0].children[0].textContent);
   assert.ok(names.some(n => n.includes("bruce.conf")), names.join());
   assert.ok(names.some(n => n.includes("scripts")), names.join());
@@ -1097,9 +1135,9 @@ test("active states: scan toggle green while scanning, stop clears, demo/tab/fil
   // tab selection state
   assert.equal(p.els.tabDetector.className, "active");
   assert.equal(p.els.tabDetector.ariaPressed, "true");
-  await p.els.tabFiles.click(); await tick();
-  assert.equal(p.els.tabFiles.className, "active");
-  assert.equal(p.els.tabFiles.ariaPressed, "true");
+  await p.els.tabWiFi.click(); await tick();
+  assert.equal(p.els.tabWiFi.className, "active");
+  assert.equal(p.els.tabWiFi.ariaPressed, "true");
   assert.equal(p.els.tabDetector.ariaPressed, "false");
   await p.els.tabDetector.click(); await tick();
   // toggle stop: green moves off (real status reply drives it)
@@ -1171,7 +1209,7 @@ const screenFrame = (seq, extraPkts = []) => JSON.stringify({
   ]).toString("base64"),
 });
 
-test("menu: Main Menu + Back + main-menu Files filtered, firmware index kept", async t => {
+test("menu: Main Menu/Back/Files/Config filtered everywhere, firmware index kept", async t => {
   const p = await connected(t);
   const menu = { seq: 7, type: 1, title: "WiFi", index: 0, active: true, running: "",
     options: [
@@ -1185,7 +1223,7 @@ test("menu: Main Menu + Back + main-menu Files filtered, firmware index kept", a
     ] };
   await p.feed(JSON.stringify(menu) + "\n");
   const labels = p.els.menuList.children.map(b => b.textContent);
-  assert.equal(labels.length, 3, labels.join());
+  assert.equal(labels.length, 2, labels.join());
   assert.ok(!labels.some(l => /main menu/i.test(l)), labels.join());
   assert.ok(!labels.some(l => /^\s*(▶\s*)?back\s*$/i.test(l)), labels.join());
   p.device.sent.length = 0;
@@ -1193,13 +1231,9 @@ test("menu: Main Menu + Back + main-menu Files filtered, firmware index kept", a
   // nothing — select still sends the original firmware n.
   await p.els.menuList.children[1].click(); await tick();   // Sniffer, n=2
   assert.deepEqual(p.device.sentText(), ["menu select 2 7\n"]);
-  await p.els.menuList.children[2].click(); await tick();   // Config, n=5
-  assert.deepEqual(p.device.sentText(), ["menu select 2 7\n", "menu select 5 7\n"]);
   await p.els.menuList.children[0].click(); await tick();   // Detector, n=0
-  assert.deepEqual(p.device.sentText(),
-    ["menu select 2 7\n", "menu select 5 7\n", "menu select 0 7\n"]);
-  // Main menu: "Files" hidden (Files tab is the file manager);
-  // Config past it keeps its firmware index.
+  assert.deepEqual(p.device.sentText(), ["menu select 2 7\n", "menu select 0 7\n"]);
+  // Main menu: "Files"/"Config" hidden (System tab covers both).
   const main = { seq: 8, type: 0, title: "Main Menu", index: 0, active: true, running: "",
     options: [
       { n: 0, label: "WiFi", enabled: true, selected: false },
@@ -1210,19 +1244,19 @@ test("menu: Main Menu + Back + main-menu Files filtered, firmware index kept", a
     ] };
   await p.feed(JSON.stringify(main) + "\n");
   const mainLabels = p.els.menuList.children.map(b => b.textContent);
-  assert.equal(mainLabels.length, 4, mainLabels.join());
-  assert.ok(!mainLabels.some(l => /files/i.test(l)), mainLabels.join());
+  assert.equal(mainLabels.length, 3, mainLabels.join());
+  assert.ok(!mainLabels.some(l => /files|config/i.test(l)), mainLabels.join());
   p.device.sent.length = 0;
-  await p.els.menuList.children[3].click(); await tick();   // Config, n=4
-  assert.deepEqual(p.device.sentText(), ["menu select 4 8\n"]);
-  // "Files" in a submenu is NOT hidden (only main-menu entry is).
+  await p.els.menuList.children[2].click(); await tick();   // RF, n=2
+  assert.deepEqual(p.device.sentText(), ["menu select 2 8\n"]);
+  // "Files" in a submenu is hidden too.
   const sub = { seq: 9, type: 1, title: "WiFi", index: 0, active: true, running: "",
     options: [
       { n: 0, label: "Files", enabled: true, selected: false },
       { n: 1, label: "Sniffer", enabled: true, selected: false },
     ] };
   await p.feed(JSON.stringify(sub) + "\n");
-  assert.equal(p.els.menuList.children.length, 2);
+  assert.equal(p.els.menuList.children.length, 1);
 });
 
 test("binlog parser: fn codes, signed coords, image/text/pixel, unknown+truncated skipped", async t => {
@@ -1252,7 +1286,7 @@ test("binlog parser: fn codes, signed coords, image/text/pixel, unknown+truncate
 
 test("tool-screen text: frame parses to crisp native lines, image placeholder, stale seq dropped, get forces", async t => {
   const p = await connected(t);
-  await p.els.tabNavigator.click(); await tick();
+  await p.els.tabWiFi.click(); await tick();
   const frame = screenFrame(5, [
     pkt(18, [188, 22, 0, 0], Buffer.concat([Buffer.from([1]), Buffer.from("/img/logo.png")])),
     pkt(19, [3, 4, 0x07E0]),
@@ -1270,7 +1304,7 @@ test("tool-screen text: frame parses to crisp native lines, image placeholder, s
     d.children.map(c => c.textContent).join(" "));
   assert.ok(lineTexts.some(x => /Sniffer/.test(x)), lineTexts.join("|"));
   assert.ok(lineTexts.some(x => /logo\.png/.test(x)), lineTexts.join("|"));
-  assert.match(p.els.screenState.textContent, /screen text · seq 5 · frame 1/);
+  assert.equal(p.els.screenState.textContent, "", "no repeated screen state text");
   // browsing a menu: menu list is the content, screen text stays hidden
   assert.equal(p.els.navScreen.style.display, "none");
   // log carries a summary, not the base64 payload
@@ -1291,20 +1325,20 @@ test("tool-screen text: frame parses to crisp native lines, image placeholder, s
   assert.match(p.els.screenState.textContent, /bad base64/);
 });
 
-test("screen stream lifecycle: on in Navigator, off leaving/toggle/disconnect", async t => {
+test("screen stream lifecycle: on in category tab, off leaving/toggle/disconnect", async t => {
   const p = await connected(t);
   p.device.sent.length = 0;
-  await p.els.tabNavigator.click(); await tick();
+  await p.els.tabWiFi.click(); await tick();
   let sent = p.device.sentText();
   assert.ok(sent.includes("screen stream on\n"), sent.join());
   assert.ok(sent.includes("screen get\n"), sent.join());
-  assert.ok(sent.includes("menu get\n") && sent.includes("tool status\n"));
+  assert.ok(sent.includes("menu home\n") && sent.includes("tool status\n"));
   assert.match(p.els.screenToggle.className, /state-on/);
   p.device.sent.length = 0;
   await p.els.tabDetector.click(); await tick();
   assert.deepEqual(p.device.sentText(), ["screen stream off\n"]);
   p.device.sent.length = 0;
-  await p.els.tabNavigator.click(); await tick();
+  await p.els.tabWiFi.click(); await tick();
   assert.ok(p.device.sentText().includes("screen stream on\n"));
   // toggle off: stream off; toggle on: stream on + get
   p.device.sent.length = 0;
@@ -1325,14 +1359,14 @@ test("screen stream lifecycle: on in Navigator, off leaving/toggle/disconnect", 
   assert.deepEqual(p.device.sentText(), []);
   assert.equal(p.api.screenState.frames, 0);
   assert.equal(p.els.navScreen.style.display, "none");
-  assert.match(p.els.screenState.textContent, /not connected/);
+  assert.equal(p.els.screenState.textContent, "");
 });
 
-test("tool panels: buttons send start/stop/set; events auto-show + render per tool", async t => {
+test("tool panels: menu/send start, stop/set; events auto-show + render per tool", async t => {
   const p = await connected(t);
-  await p.els.tabNavigator.click(); await tick();
+  await p.els.tabWiFi.click(); await tick();
   p.device.sent.length = 0;
-  await p.els.toolSdr.click(); await tick();
+  await p.api.send("tool start sdr"); await tick();
   await p.els.sdrFreqUp.click(); await tick();
   await p.els.sdrFreqDown.click(); await tick();
   await p.els.toolStop.click(); await tick();
@@ -1344,14 +1378,14 @@ test("tool panels: buttons send start/stop/set; events auto-show + render per to
     freqMHz: 433.92, bins, hint: "detector stopped" }) + "\n");
   assert.equal(p.els.toolPanelSdr.style.display, "block");
   assert.equal(p.els.toolPanelBle.style.display, "none");
-  assert.match(p.els.toolSdr.className, /state-on/);
   assert.equal(p.els.sdrFreq.textContent, "433.92 MHz");
   assert.match(p.els.sdrStatus.textContent, /128 bins · peak 95%/);
   assert.ok(p.els.sdrSpectrum.getContext().calls
     .filter(c => c[0] === "lineTo").length >= 127, "spectrum line drawn");
   assert.ok(p.els.sdrWaterfall.getContext().calls
     .some(c => c[0] === "drawImage"), "waterfall scrolls");
-  assert.match(p.els.toolState.textContent, /SDR Spectrum running — detector stopped/);
+  assert.equal(p.els.menuState.textContent, "▶ running");
+  assert.match(p.els.aboutSummary.textContent, /About: SDR Spectrum/);
 
   await p.feed(JSON.stringify({ ev: "tool", tool: "channel", running: true, ch: 6,
     load: [10,20,30,40,50,90,50,40,30,20,10], peak: [20,30,40,50,60,95,60,50,40,30,20],
@@ -1392,8 +1426,7 @@ test("tool panels: buttons send start/stop/set; events auto-show + render per to
   // stopped event hides panel, clears green, arbitration text resets
   await p.feed(JSON.stringify({ ev: "tool", tool: "ble", running: false }) + "\n");
   assert.equal(p.els.toolPanelBle.style.display, "none");
-  assert.doesNotMatch(p.els.toolBle.className, /state-on/);
-  assert.match(p.els.toolState.textContent, /No tool running/);
+  assert.equal(p.els.menuState.textContent, "waiting…");
   assert.equal(p.els.toolStop.style.display, "none", "Stop only in control bar while a panel runs");
 });
 
@@ -1405,11 +1438,11 @@ test("tool replies: status/start arbitration + hint, error surfaced", async t =>
     running: true, hint: "detector stopped; radio owned by Sniffer" }) + "\n");
   assert.equal(p.els.toolPanelSniffer.style.display, "block",
     "panel shows on start reply, before first data event");
-  assert.match(p.els.toolState.textContent, /radio owned by Sniffer/);
+  assert.equal(p.els.menuState.textContent, "▶ running", "hint deduped");
   assert.doesNotMatch(p.els.scanToggle.className, /state-on/, "detector arbitration reflected");
   await p.feed(JSON.stringify({ ok: false, cmd: "tool.start",
     error: "tool start <sdr|channel|sniffer|evilportal|ble>" }) + "\n");
-  assert.match(p.els.toolState.textContent, /tool start </);
+  assert.match(p.els.menuState.textContent, /tool start </);
   assert.match(p.logText(), /error: tool start/);
   // menu-launched tool auto-shows its panel from the menu snapshot alone
   await p.feed(JSON.stringify({ ev: "menu", seq: 9, type: 1, title: "WiFi",
@@ -1417,114 +1450,101 @@ test("tool replies: status/start arbitration + hint, error surfaced", async t =>
   await p.feed(JSON.stringify({ ok: true, cmd: "tool.stop", tool: "sniffer",
     running: false, hint: "tool stopped" }) + "\n");
   assert.equal(p.els.toolPanelEvilportal.style.display, "block");
-  assert.match(p.els.menuState.textContent, /running: Evil Portal/);
+  assert.equal(p.els.menuState.textContent, "▶ running");
+  assert.equal(p.els.menuTitle.textContent, "Evil Portal");
 });
 
-test("demo panels: unified view + every panel streams, arbitration, stop returns to menu", async t => {
+test("demo panels: every panel via its category menu, arbitration, stop returns", async t => {
   const p = await demoPage(t);
-  await p.els.tabNavigator.click(); await tick();
-  assert.ok(p.api.screenState.frames >= 1, "demo screen frame received");
-  assert.ok(p.api.screenState.texts.some(x => /WiFi/.test(x)), "screen text has demo menu");
-  assert.equal(p.els.menuList.style.display, "block", "menu is the unified content");
-  assert.equal(p.els.navScreen.style.display, "none");
-  // WiFi submenu: UI filters Main Menu, device screen still draws it
-  await p.els.menuList.children[0].click(); await tick();
-  assert.ok(!p.els.menuList.children.some(b => /Main Menu/.test(b.textContent)));
-  assert.ok(p.api.screenState.texts.includes("Main Menu"),
-    "fake TFT still has Main Menu item — filtering is display-only");
-  await p.els.navHome.click(); await tick();
-
-  const runPanel = async (btn, panel, tickMs, check) => {
-    await p.els[btn].click(); await tick();
-    assert.equal(p.els[panel].style.display, "block", panel + " auto-shows");
-    assert.equal(p.api.demoBoard.running, false, "detector stopped (arbitration)");
-    assert.match(p.els.toolState.textContent, /running — detector stopped/);
-    p.api.demoTick(tickMs); await tick();
-    check();
-    await p.els.toolStop.click(); await tick();
-    assert.equal(p.els[panel].style.display, "none", panel + " hides on stop");
-    assert.equal(p.api.menuSnap.title, "Main Menu");
-    assert.match(p.els.toolState.textContent, /No tool running/);
+  const tap = async label => {
+    const b = p.els.menuList.children.find(x => x.textContent.includes(label));
+    assert.ok(b, label + " in " + p.els.menuList.children.map(x => x.textContent).join());
+    await b.click(); await tick();
   };
-
-  await runPanel("toolSdr", "toolPanelSdr", 1000, () => {
-    assert.equal(p.els.sdrFreq.textContent, "433.92 MHz");
-    assert.match(p.els.sdrStatus.textContent, /128 bins · peak \d+% · waterfall [1-9]\d* rows · DEMO/);
-    assert.ok(p.api.screenState.texts.some(x => /MHz/.test(x)), "screen text has SDR freq");
-    assert.ok(p.api.screenState.texts.some(x => /logo\.png/.test(x)),
-      "screen-text image placeholder");
-  });
-  // freq +/- through tool set
-  await p.els.toolSdr.click(); await tick();
+  await p.els.tabWiFi.click(); await tick();
+  assert.ok(p.api.screenState.frames >= 1);
+  // SDR via WiFi -> SDR -> Spectrum; panel also hosted on RF tab
+  await tap("SDR"); await tap("Spectrum");
+  assert.equal(p.els.toolPanelSdr.style.display, "block");
+  assert.equal(p.api.demoBoard.running, false, "detector stopped");
+  assert.equal(p.els.menuState.textContent, "▶ running");
+  p.api.demoTick(1000); await tick();
+  assert.equal(p.els.sdrFreq.textContent, "433.92 MHz");
+  assert.match(p.els.sdrStatus.textContent, /128 bins · peak \d+% · waterfall [1-9]/);
+  assert.doesNotMatch(p.els.sdrStatus.textContent, /DEMO/);
+  await p.els.tabRF.click(); await tick();
+  assert.equal(p.els.navCard.parent, p.els.catSlotRF);
+  assert.equal(p.els.toolPanelSdr.style.display, "block", "SDR panel on RF tab");
   await p.els.sdrFreqUp.click(); await tick();
   assert.equal(p.els.sdrFreq.textContent, "434.02 MHz");
-  await p.els.sdrFreqDown.click(); await tick();
-  await p.els.sdrFreqDown.click(); await tick();
-  assert.equal(p.els.sdrFreq.textContent, "433.82 MHz");
   await p.els.toolStop.click(); await tick();
+  assert.equal(p.els.toolPanelSdr.style.display, "none");
+  assert.equal(p.api.menuSnap.title, "SDR", "stop returns to parent menu");
+  await p.els.navHome.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "Radio Frequency", "Home = RF root");
 
-  await runPanel("toolChannel", "toolPanelChannel", 1000, () => {
-    assert.equal(p.els.channelBars.children.length, 11);
-    assert.match(p.els.channelStatus.textContent, /scanning ch \d+.*DEMO/);
-  });
+  await p.els.tabWiFi.click(); await tick();
+  await tap("Channel Analyzer");
+  p.api.demoTick(1000); await tick();
+  assert.equal(p.els.toolPanelChannel.style.display, "block");
+  assert.equal(p.els.channelBars.children.length, 11);
+  assert.doesNotMatch(p.els.channelStatus.textContent, /DEMO/);
+  await p.els.navBack.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "WiFi");
 
-  let packets1 = 0;
-  await runPanel("toolSniffer", "toolPanelSniffer", 1000, () => {
-    packets1 = Number(p.els.snifferStats.children[0].children[0].textContent);
-    assert.ok(packets1 > 0);
-    assert.match(p.els.snifferStatus.textContent, /DEMO/);
-  });
-  await p.els.toolSniffer.click(); await tick();
-  p.api.demoTick(2000); await tick();
+  await tap("Sniffer");
+  p.api.demoTick(1000); await tick();
+  assert.equal(p.els.toolPanelSniffer.style.display, "block");
   assert.ok(Number(p.els.snifferStats.children[0].children[0].textContent) > 0);
-  await p.els.navBack.click(); await tick();   // Back also stops the panel
-  assert.equal(p.els.toolPanelSniffer.style.display, "none");
+  await p.els.navBack.click(); await tick();
   assert.equal(p.api.demoBoard.toolRunning, false);
 
-  await runPanel("toolEvilportal", "toolPanelEvilportal", 5000, () => {
-    assert.match(p.els.evilStatus.textContent, /SSID FreeWiFi · clients [1-9]/);
-    const creds = p.els.evilCreds.children.map(r => r.children[1].textContent);
-    assert.ok(creds.some(c => /demo-password/.test(c)), creds.join());
-  });
+  await tap("Evil Portal");
+  p.api.demoTick(5000); await tick();
+  assert.equal(p.els.toolPanelEvilportal.style.display, "block");
+  assert.match(p.els.evilStatus.textContent, /SSID FreeWiFi · clients [1-9]/);
+  assert.ok(p.els.evilCreds.children.some(r => /demo-password/.test(r.children[1].textContent)));
+  await p.els.toolStop.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "WiFi");
 
-  await runPanel("toolBle", "toolPanelBle", 2000, () => {
-    const rssis = p.els.bleList.children.map(r =>
-      Number(r.children[1].textContent.match(/(-?\d+) dBm/)[1]));
-    assert.ok(rssis.length >= 3);
-    assert.deepEqual(rssis, [...rssis].sort((a, b) => b - a), "RSSI sorted");
-    assert.match(p.els.bleStatus.textContent, /DEMO/);
-  });
+  await p.els.tabBluetooth.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "Bluetooth");
+  await tap("BLE Scan");
+  p.api.demoTick(2000); await tick();
+  assert.equal(p.els.toolPanelBle.style.display, "block");
+  const rssis = p.els.bleList.children.map(r =>
+    Number(r.children[1].textContent.match(/(-?\d+) dBm/)[1]));
+  assert.ok(rssis.length >= 3);
+  assert.deepEqual(rssis, [...rssis].sort((a, b) => b - a));
+  assert.doesNotMatch(p.els.bleStatus.textContent, /DEMO/);
+  await p.els.navBack.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "Bluetooth");
 });
 
-test("demo: menu-launched Sniffer auto-shows panel; screen stream off outside Navigator", async t => {
+test("demo: menu-launched Sniffer panel; screen stream off outside category tabs", async t => {
   const p = await demoPage(t);
-  await p.els.tabNavigator.click(); await tick();
-  await p.els.menuList.children[0].click(); await tick();    // WiFi
-  const snifferBtn = p.els.menuList.children
-    .find(b => /Sniffer/.test(b.textContent));
+  await p.els.tabWiFi.click(); await tick();
+  const snifferBtn = p.els.menuList.children.find(b => /Sniffer/.test(b.textContent));
   await snifferBtn.click(); await tick();
   assert.equal(p.els.toolPanelSniffer.style.display, "block");
-  assert.equal(p.api.demoBoard.tool, "sniffer");
   p.api.demoTick(1000); await tick();
   assert.ok(Number(p.els.snifferStats.children[0].children[0].textContent) > 0);
-  // leaving Navigator stops the screen stream (demo board sees it)
   assert.equal(p.api.demoBoard.screenStream, true);
   await p.els.tabDetector.click(); await tick();
   assert.equal(p.api.demoBoard.screenStream, false);
   const frames = p.api.screenState.frames;
   p.api.demoTick(1000); await tick();
-  assert.equal(p.api.screenState.frames, frames, "no frames while stream off");
-  await p.els.tabNavigator.click(); await tick();
+  assert.equal(p.api.screenState.frames, frames);
+  await p.els.tabWiFi.click(); await tick();
   assert.equal(p.api.demoBoard.screenStream, true);
-  assert.ok(p.api.screenState.frames > frames, "frames resume in Navigator");
-  // detector start refused while panel tool runs (toggle is stopped)
+  assert.ok(p.api.screenState.frames > frames);
   await p.els.scanToggle.click(); await tick();
   assert.match(p.logText(), /tool running: Sniffer/);
 });
 
 test("screen stream pauses while the browser tab is hidden", async t => {
   const p = await connected(t);
-  await p.els.tabNavigator.click(); await tick();
+  await p.els.tabWiFi.click(); await tick();
   assert.equal(typeof p.document.listeners.visibilitychange, "function");
   p.device.sent.length = 0;
   p.document.hidden = true;
@@ -1543,50 +1563,37 @@ test("screen stream pauses while the browser tab is hidden", async t => {
   assert.equal(p.api.screenState.frames, 1);
 });
 
-test("demo back/home: Back pops one level at a time, Home goes straight to main", async t => {
+test("demo back/home: Back one level, Home = category root", async t => {
   const p = await demoPage(t);
+  await p.els.tabWiFi.click(); await tick();
   const tap = async label => {
     const btn = p.els.menuList.children.find(b => b.textContent.includes(label));
-    assert.ok(btn, "menu item " + label + " in " +
-      p.els.menuList.children.map(b => b.textContent).join());
+    assert.ok(btn, label + " in " + p.els.menuList.children.map(b => b.textContent).join());
     await btn.click(); await tick();
   };
-  // 3 levels deep: Main -> WiFi -> Config -> Display & UI (running)
-  await tap("WiFi");
-  assert.equal(p.api.menuSnap.title, "WiFi");
-  await tap("Config");
-  assert.equal(p.api.menuSnap.title, "Config");
-  // Config's firmware "Back" entry is hidden from the UI list
-  assert.ok(!p.els.menuList.children.some(b => /^\s*(▶\s*)?Back\s*$/.test(b.textContent)),
-    p.els.menuList.children.map(b => b.textContent).join());
-  assert.equal(p.api.menuSnap.options.length, 4, "firmware menu incl. Back");
-  await tap("Display & UI");
-  assert.equal(p.api.menuSnap.active, false);
-  assert.equal(p.api.menuSnap.running, "Display & UI");
-  await p.els.navBack.click(); await tick();      // tool -> parent menu
-  assert.equal(p.api.menuSnap.title, "Config");
-  assert.equal(p.api.menuSnap.active, true);
-  await p.els.navBack.click(); await tick();      // parent
-  assert.equal(p.api.menuSnap.title, "WiFi");
-  await p.els.navBack.click(); await tick();      // grandparent
-  assert.equal(p.api.menuSnap.title, "Main Menu");
-  await p.els.navBack.click(); await tick();      // at main: stays
-  assert.equal(p.api.menuSnap.title, "Main Menu");
-  // Home from deep: straight to main in one press
-  await tap("WiFi"); await tap("Config"); await tap("Power Menu");
-  assert.equal(p.api.menuSnap.running, "Power Menu");
-  await p.els.navHome.click(); await tick();
-  assert.equal(p.api.menuSnap.title, "Main Menu");
-  assert.equal(p.api.menuSnap.active, true);
-  assert.deepEqual([...p.api.demoBoard.menuStack], [], "home clears stack");
-  // Tool panel launched from a submenu: Back exits to that submenu
-  await tap("WiFi"); await tap("Sniffer");
-  assert.equal(p.api.menuSnap.running, "Sniffer");
+  await tap("SDR");
+  assert.equal(p.api.menuSnap.title, "SDR");
+  await tap("Spectrum");
+  assert.equal(p.api.menuSnap.running, "SDR Spectrum");
   await p.els.navBack.click(); await tick();
-  assert.equal(p.api.menuSnap.title, "WiFi", "panel Back -> parent menu");
-  assert.equal(p.api.demoBoard.toolRunning, false);
-  await p.els.navHome.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "SDR", "tool -> parent");
+  await p.els.navBack.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "WiFi", "one level up");
+  await p.els.navBack.click(); await tick();
   assert.equal(p.api.menuSnap.title, "Main Menu");
+  await p.els.navHome.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "WiFi", "Home = WiFi root, not main");
+  // deep again, Home from tool
+  await tap("SDR"); await tap("Spectrum");
+  await p.els.navHome.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "WiFi");
+  assert.equal(p.api.demoBoard.toolRunning, false);
+  // Bluetooth Home root
+  await p.els.tabBluetooth.click(); await tick();
+  await tap("BLE Spam");
+  assert.equal(p.api.menuSnap.running, "BLE Spam");
+  await p.els.navHome.click(); await tick();
+  assert.equal(p.api.menuSnap.title, "Bluetooth");
 });
 
 test("branding: SquachBruce title/header, upstream attribution kept", async t => {
@@ -1630,77 +1637,123 @@ test("system: screen settings collapsed by default, expandable, still work", asy
   assert.equal(p.api.demoBoard.cfg.priColor, 0x07E0);
 });
 
-test("navigator unified: one card, breadcrumb, content swaps menu->panel/native/detector, back one level", async t => {
-  // Structure: single navCard, no separate mirror/tools cards, no canvas mirror.
+test("category unified: one card, breadcrumb, swaps menu->native/panel/detector, About updates", async t => {
   assert.match(html, /id="navCard"/);
-  assert.doesNotMatch(html, /screenCanvas|screenCard|toolsCard|Screen mirror/);
-  const navSection = html.slice(html.indexOf('id="panelNavigator"'),
-    html.indexOf('id="panelFiles"'));
-  for (const id of ["navCrumb", "menuTitle", "menuState", "navRadio",
-      "navBack", "navHome", "menuRefresh", "toolStop", "screenToggle",
-      "menuList", "toolLaunch", "toolPanelSdr", "toolPanelDetector", "navScreen"])
-    assert.ok(navSection.includes(`id="${id}"`), id + " inside unified Navigator");
+  assert.doesNotMatch(html, /screenCanvas|screenCard|toolsCard|Screen mirror|Quick panels|toolLaunch/);
+  assert.doesNotMatch(html, /No tool running|radio has one owner/);
+  for (const id of ["navCrumb", "menuTitle", "menuState", "navBack", "navHome",
+      "menuRefresh", "toolStop", "screenToggle", "menuList",
+      "toolPanelSdr", "toolPanelDetector", "navScreen", "aboutBox", "aboutBody"])
+    assert.ok(html.includes('id="' + id + '"'), id);
+  assert.ok(!html.includes('id="navRadio"'));
+  assert.ok(!html.includes('id="toolState"'));
 
   const p = await demoPage(t);
-  await p.els.tabNavigator.click(); await tick();
-  assert.equal(p.els.navCrumb.textContent, "Main Menu");
-  assert.equal(p.els.menuTitle.textContent, "Main Menu");
-  assert.match(p.els.menuState.textContent, /browsing/);
-  assert.equal(p.els.menuList.style.display, "block");
-  assert.equal(p.els.toolLaunch.style.display, "flex");
-
-  // descend: breadcrumb grows, menu swaps in place
-  const clickLabel = async label => {
-    const b = p.els.menuList.children.find(x => x.textContent.includes(label));
-    assert.ok(b, label + " in menu: " +
-      p.els.menuList.children.map(x => x.textContent).join());
-    await b.click(); await tick();
-  };
-  await clickLabel("Bluetooth");
+  assert.match(p.els.aboutSummary.textContent, /About: Detector/);
+  await p.els.tabBluetooth.click(); await tick();
   assert.equal(p.els.navCrumb.textContent, "Main Menu › Bluetooth");
   assert.equal(p.els.menuTitle.textContent, "Bluetooth");
-
-  // panel-less tool: SAME content area becomes native screen text
+  assert.equal(p.els.menuList.style.display, "block");
+  assert.match(p.els.aboutSummary.textContent, /About: Bluetooth/);
+  const clickLabel = async label => {
+    const b = p.els.menuList.children.find(x => x.textContent.includes(label));
+    assert.ok(b, label);
+    if (b.onpointerover) b.onpointerover();
+    await b.click(); await tick();
+  };
   await clickLabel("BLE Spam");
   assert.equal(p.els.menuTitle.textContent, "BLE Spam");
   assert.equal(p.els.navCrumb.textContent, "Main Menu › Bluetooth › BLE Spam");
-  assert.match(p.els.menuState.textContent, /running: BLE Spam/);
-  assert.equal(p.els.menuList.style.display, "none");
-  assert.equal(p.els.toolLaunch.style.display, "none");
+  assert.equal(p.els.menuState.textContent, "▶ running");
   assert.equal(p.els.navScreen.style.display, "block");
-  assert.equal(p.els.screenToggle.style.display, "");
-  const lines = p.els.screenLines.children.map(d =>
-    d.children.map(c => c.textContent).join(" "));
-  assert.ok(lines.some(x => /BLE Spam/.test(x)), lines.join("|"));
-  assert.ok(lines.some(x => /running/.test(x)), lines.join("|"));
-
-  // Back = exactly one level (parent menu), breadcrumb shrinks
+  assert.match(p.els.aboutSummary.textContent, /About: BLE Spam/);
+  const aboutText = p.els.aboutBody.children.map(c =>
+    [c.textContent, ...(c.children || []).map(x => x.textContent)].join(" ")).join(" ");
+  assert.match(aboutText, /pairing popups/);
+  assert.match(aboutText, /Output:/);
+  assert.match(aboutText, /Limits:/);
   await p.els.navBack.click(); await tick();
   assert.equal(p.els.menuTitle.textContent, "Bluetooth");
   assert.equal(p.els.navCrumb.textContent, "Main Menu › Bluetooth");
-  assert.equal(p.els.menuList.style.display, "block");
-  assert.equal(p.els.navScreen.style.display, "none");
-
-  // dedicated panel swaps into the same content area
   await clickLabel("BLE Scan");
   assert.equal(p.els.toolPanelBle.style.display, "block");
-  assert.equal(p.els.menuList.style.display, "none");
-  assert.equal(p.els.toolStop.style.display, "");
-  assert.match(p.els.navRadio.textContent, /radio: BLE Scan/);
+  assert.match(p.els.aboutSummary.textContent, /About: BLE Scan/);
   await p.els.navBack.click(); await tick();
   assert.equal(p.els.menuTitle.textContent, "Bluetooth");
-  assert.equal(p.els.toolPanelBle.style.display, "none");
-
-  // Home from deep: straight to Main Menu, breadcrumb resets
   await p.els.navHome.click(); await tick();
-  assert.equal(p.els.menuTitle.textContent, "Main Menu");
-  assert.equal(p.els.navCrumb.textContent, "Main Menu");
-
-  // Detector via menu: detector link panel in the same view
-  await clickLabel("WiFi");
+  assert.equal(p.els.menuTitle.textContent, "Bluetooth", "Home = category root");
+  // WiFi -> Detector integrated panel + About
+  await p.els.tabWiFi.click(); await tick();
   await clickLabel("Detector");
   assert.equal(p.els.toolPanelDetector.style.display, "block");
-  assert.match(p.els.navRadio.textContent, /Detector scanning/);
+  assert.match(p.els.aboutSummary.textContent, /About: Detector/);
   await p.els.navDetectorGo.click(); await tick();
   assert.equal(p.api.currentTab, "Detector");
+  // System About + files section
+  await p.els.tabSystem.click(); await tick();
+  assert.match(p.els.aboutSummary.textContent, /About: System/);
+});
+
+test("system config: Config-menu settings round-trip in demo", async t => {
+  const p = await demoPage(t);
+  await p.els.tabSystem.click(); await tick();
+  await p.els.cfgLoad.click(); await tick();
+  assert.equal(p.els.ledState.textContent, "No RGB LED on this board.");
+  assert.equal(p.els.cfgLedColor.disabled, true);
+  assert.ok(p.els.cfgStartup.children.some(o => o.value === "Clock"));
+  assert.ok(p.els.menuToggles.children.length >= 5);
+  assert.ok(p.els.pinFields.querySelectorAll(".pinField").length >= 20);
+  p.els.cfgInstantBoot.value = "true";
+  p.els.cfgKeyboardLang.value = "AZERTY";
+  p.els.cfgBleName.value = "Keyboard_X";
+  p.els.cfgWifiMac.value = "AA:BB:CC:DD:EE:FF";
+  p.els.cfgEvilNames.value = "FreeWiFi, Airport";
+  p.els.cfgRfModule.value = "1";
+  p.els.cfgRfFreq.value = "315";
+  const pin = p.els.pinFields.querySelectorAll(".pinField")
+    .find(i => i.dataset.pinKey === "pin_cc1101_cs");
+  assert.ok(pin); pin.value = "10";
+  const wifiToggle = p.els.menuToggles.querySelectorAll(".menuToggle")
+    .find(i => i.value === "WiFi");
+  wifiToggle.checked = false;
+  await p.els.cfgSave.click(); await tick(30);
+  const c = p.api.demoBoard.cfg;
+  assert.equal(c.instantBoot, 1);
+  assert.equal(c.keyboardLang, "AZERTY");
+  assert.equal(c.bleName, "Keyboard_X");
+  assert.equal(c.wifiMac, "AA:BB:CC:DD:EE:FF");
+  assert.equal(c.evilWifiNames.join(","), "FreeWiFi,Airport");
+  assert.equal(c.rfModule, 1);
+  assert.equal(c.rfFreq, 315);
+  assert.equal(c.pins.cc1101.cs, 10);
+  assert.ok(c.disabledMenus.includes("WiFi"));
+});
+
+test("system power/bleapi/appstore commands in demo", async t => {
+  const p = await demoPage(t);
+  await p.els.tabSystem.click(); await tick();
+  await p.els.bleApiToggle.click(); await tick();
+  assert.equal(p.api.demoBoard.cfg.bleApi, true);
+  assert.match(p.els.bleApiToggle.className, /state-on/);
+  await p.els.appStoreBtn.click(); await tick();
+  assert.match(p.els.cfgStatus.textContent, /app store installed/);
+  await p.els.powerSleep.click(); await tick();
+  assert.equal(p.api.demoBoard.cfg.sleeping, true);
+  await p.api.send("sys info"); await tick();
+  assert.equal(p.api.demoBoard.cfg.sleeping, false, "sys info wakes");
+});
+
+test("about: fallback for unknown tool, dedupe audit", async t => {
+  assert.doesNotMatch(html, /No tool running|radio has one owner|Quick panels|toolLaunch|tabNavigator|tabFiles/);
+  const p = await demoPage(t);
+  p.api.updateAbout("Some New Tool");
+  assert.equal(p.els.aboutSummary.textContent, "About: Some New Tool");
+  const text = p.els.aboutBody.children.map(c =>
+    [c.textContent, ...(c.children || []).map(x => x.textContent)].join(" ")).join(" ");
+  assert.match(text, /Output:/);
+  assert.match(text, /Limits:/);
+  // demo indicated once in chrome
+  assert.equal(p.els.conn.textContent, "simulated board");
+  assert.equal(p.els.demobanner.style.display, "block");
+  assert.match(html, /DEMO MODE — simulated/);
 });

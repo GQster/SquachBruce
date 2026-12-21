@@ -18,7 +18,7 @@ Publish steps (one time):
    Source = "Deploy from a branch", Branch = `squach-detector`,
    folder = `/docs`. Save.
 3. Wait ~1 minute, open https://gqster.github.io/SquachBruce/ on the
-   phone or PC. You should see the SquachBruce page (Detector/Navigator/Files/System/Terminal tabs) with a Transport selector and a Connect button.
+   phone or PC. You should see the SquachBruce page (Detector/WiFi/Bluetooth/RF/System/Terminal tabs) with a Transport selector and a Connect button.
    (DETECTOR.md in `docs/` is published alongside it — harmless, the
    repo is public anyway.)
 4. Plug the board in (native USB port). The page talks over the USB
@@ -53,9 +53,9 @@ The page has a built-in simulated board. After publishing:
    Meta glasses, deauth alarm, evil twin, …) stream in over ~15 seconds.
 3. Everything works against the sim, all tabs: Detector (single Start/Stop
    toggle, Filter "All" reveals low-confidence skimmer/camera, tap a row
-   to hunt, history export), Navigator (ONE unified view: breadcrumb + menu with
+   to hunt, history export), WiFi/Bluetooth/RF (ONE unified view per category: breadcrumb + menu with
    "Main Menu"/"Back"/main-menu "Files" entries hidden — Back/Home
-   buttons and the Files tab cover them;
+   buttons and the System tab cover them;
    tap WiFi → Sniffer and the same view becomes the Sniffer panel;
    Bluetooth → BLE Spam shows its screen as crisp native text;
    quick panels: tap SDR Spectrum /
@@ -64,7 +64,7 @@ The page has a built-in simulated board. After publishing:
    Back returns one level, Home returns to the Main Menu; launching
    Sniffer/Evil Portal from the WiFi menu auto-shows its panel), Files
    (edit notes.txt and Save, mkdir, rename, delete; SD shows not
-   mounted), System (sys info, Load/Save settings, WiFi/AP creds;
+   mounted), System (sys info, Load/Save settings incl. LED/pins/power/BLE API, Files section, WiFi/AP creds;
    screen-related settings are in a collapsed section), Terminal
    (`sys info`, `menu get`, ↑ history).
 4. Tooltips work on touch too: on desktop hover any control; on a phone

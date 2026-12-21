@@ -387,7 +387,7 @@ class TestPhoneApi(unittest.TestCase):
         self.assertEqual((m["title"], m["active"], m["index"]),
                          ("Main Menu", True, 0))
         self.assertEqual([o["label"] for o in m["options"]][:2],
-                         ["WiFi", "Bluetooth"])
+                         ["WiFi", "BLE"])
         s.handle_line("menu stream on")
         out = jlines(s.handle_line("menu goto 1 %d" % m["seq"]))
         self.assertEqual(out[0]["cmd"], "menu.goto")
@@ -403,7 +403,7 @@ class TestPhoneApi(unittest.TestCase):
         s.handle_line("menu select 0 %d" % m["seq"])
         m = json.loads(s.handle_line("menu get")[0])
         self.assertEqual(m["title"], "WiFi")
-        out = jlines(s.handle_line("menu select 1 %d" % m["seq"]))
+        out = jlines(s.handle_line("menu select 3 %d" % m["seq"]))
         self.assertEqual(out[0]["label"], "Sniffer")
         m = json.loads(s.handle_line("menu get")[0])
         self.assertEqual((m["active"], m["running"]), (False, "Sniffer"))

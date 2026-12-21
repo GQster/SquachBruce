@@ -325,7 +325,7 @@ class TestPhoneApiConformance(unittest.TestCase):
         sent |= set(re.findall(r'request\("(\w+) ', PAGE))
         self.assertLessEqual(sent, {"detector", "sys", "menu", "files",
                                     "cfg", "screen", "tool"})
-        for tab in ("Detector", "Navigator", "Files", "System", "Terminal"):
+        for tab in ("Detector", "WiFi", "Bluetooth", "RF", "System", "Terminal"):
             self.assertIn('id="tab%s"' % tab, PAGE)
             self.assertIn('id="panel%s"' % tab, PAGE)
         # demo board answers the same prefixes
@@ -394,7 +394,7 @@ class TestScreenToolContract(unittest.TestCase):
     def test_page_speaks_screen_tool_contract(self):
         for lit in ('send("screen stream on")', 'send("screen stream off")',
                     'send("screen get")', 'send("tool status")',
-                    'send("tool stop")', '"tool start " + name',
+                    'send("tool stop")',
                     'send("tool set freq_up 1")',
                     'send("tool set freq_down 1")',
                     'j.ev === "screen"', 'j.ev === "tool"',
@@ -402,8 +402,14 @@ class TestScreenToolContract(unittest.TestCase):
             self.assertIn(lit, PAGE, lit)
         for name in ("sdr", "channel", "sniffer", "evilportal", "ble"):
             self.assertRegex(PAGE, r"\b%s:\s*\{ label:" % name, name)
-        # Stream is tab-scoped: on in Navigator, off elsewhere.
-        self.assertIn('currentTab === "Navigator"', PAGE)
+        # Stream is tab-scoped: on in category tabs, off elsewhere.
+        self.assertIn('CATEGORIES.includes(currentTab)', PAGE)
+        self.assertNotIn('id="tabNavigator"', PAGE)
+        self.assertNotIn('id="tabFiles"', PAGE)
+        self.assertIn('id="filesSection"', PAGE)
+        self.assertNotIn("Quick panels", PAGE)
+        self.assertNotIn("No tool running", PAGE)
+        self.assertIn('id="aboutBox"', PAGE)
         self.assertIn("updateScreenStream", PAGE)
 
     def test_page_filters_main_menu_keeps_firmware_index(self):
@@ -411,7 +417,7 @@ class TestScreenToolContract(unittest.TestCase):
         # original firmware index o.n is sent verbatim on select.
         self.assertIn("isMainMenuLabel", PAGE)
         self.assertIn("isBackLabel", PAGE)
-        self.assertIn("isFilesLabel", PAGE)
+        self.assertIn("isNavHiddenLabel", PAGE)
         self.assertIn("isNavHiddenLabel", PAGE)
         self.assertIn(".filter(o => !isNavHiddenLabel(o.label, j.title))", PAGE)
         self.assertIn('send("menu select " + o.n + " " + j.seq)', PAGE)

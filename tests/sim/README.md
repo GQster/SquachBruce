@@ -39,7 +39,7 @@ drive it directly.
 Commands (one per line; page sends LF, firmware reads to `\n` and trims):
 
 ```
-sys info|reboot
+sys info|reboot|power|bleapi|serial|factory_reset|appstore
 menu get|up|down|select [n [seq]]|back|home|goto <n> [seq]|stream on|off
 files list|stat|mkdir|delete|rename|read|write|write_begin|write_chunk|write_end|write_abort
 cfg get [full]|set <key> <b64>|wifi_list [full]|wifi_add|wifi_remove|ap|webui|colors

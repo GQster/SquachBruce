@@ -163,6 +163,25 @@ class BoardSimulator:
             "bgColor": 0, "themePath": "", "apSsid": "BruceNet",
             "apPwd": "brucenet", "webuiUser": "admin", "webuiPwd": "bruce",
             "wifi": {"HomeWiFi": "demo-password"}, "disabledMenus": [],
+            "instantBoot": 0, "keyboardLang": "QWERTY",
+            "automaticTimeUpdateViaNTP": True,
+            "badUSBBLEKeyboardLayout": 0, "badUSBBLEKeyDelay": 10,
+            "badUSBBLEShowOutput": True, "bleName": "Keyboard_DEMO",
+            "rotation": 1, "hasLed": False, "led": None,
+            "bleApi": False, "sleeping": False, "wifiMac": "", "evilWifiNames": [],
+            "rfModule": 0, "rfFreq": 433.92, "rfFxdFreq": True,
+            "pins": {
+                "cc1101": {"sck": -1, "miso": -1, "mosi": -1, "cs": -1, "io0": -1, "io2": -1},
+                "nrf24": {"sck": -1, "miso": -1, "mosi": -1, "cs": -1, "io0": -1, "io2": -1},
+                "pn532": {"sck": -1, "miso": -1, "mosi": -1, "cs": -1, "io0": -1, "io2": -1},
+                "sdcard": {"sck": -1, "miso": -1, "mosi": -1, "cs": -1, "io0": -1, "io2": -1},
+                "spi": {"sck": -1, "miso": -1, "mosi": -1, "cs": -1, "io0": -1, "io2": -1},
+                "i2c": {"sda": 8, "scl": 9},
+                "uart": {"rx": -1, "tx": -1}, "gps": {"rx": -1, "tx": -1},
+                "badusb": {"rx": -1, "tx": -1},
+                "irTx": -1, "irRx": -1, "rfTx": 8, "rfRx": 9,
+                "buzzer": -1, "iButton": 0,
+            },
         }
 
     # ---- JSON shapes (field order exactly as firmware) ----
@@ -327,13 +346,24 @@ class BoardSimulator:
 
     # ---- phone-page API (sys/menu/files/cfg), mirrors phone_commands.cpp ----
     MENUS = {
-        "Main Menu": (0, ["WiFi", "Bluetooth", "RF", "Files", "Config"]),
-        "WiFi": (1, ["Detector", "Sniffer", "Evil Portal", "Channel Analyzer", "Config", "Main Menu"]),
-        "Bluetooth": (1, ["BLE Scan", "BLE Spam", "Main Menu"]),
-        "RF": (1, ["SDR Spectrum", "SubGHz RX", "SubGHz TX", "Main Menu"]),
+        "Main Menu": (0, ["WiFi", "BLE", "RF", "NRF24", "IR", "RFID",
+                          "Files", "Config"]),
+        "WiFi": (1, ["Detector", "Wifi Atks", "Evil Portal", "Sniffer",
+                     "Channel Analyzer", "SDR", "Config", "Main Menu"]),
+        "Bluetooth": (1, ["BLE Scan", "BLE Spam", "BLE Suite", "Main Menu"]),
+        "Radio Frequency": (1, ["Scan/copy", "Record RAW", "Spectrum",
+                                "Bruteforce", "Jammer", "Config", "Main Menu"]),
+        "NRF24": (1, ["NRF24 Scan", "Main Menu"]),
+        "IR": (1, ["IR RX", "IR TX", "Main Menu"]),
+        "RFID": (1, ["Read Tag", "Main Menu"]),
         "Files": (1, ["LittleFS", "SD Card", "Main Menu"]),
         "Config": (1, ["Display & UI", "WiFi Config", "Power Menu", "Back"]),
+        "SDR": (1, ["Spectrum", "Back"]),
     }
+    # Main-menu label -> submenu title where they differ (firmware:
+    # BleMenu getName "BLE", loopOptions title "Bluetooth"; RF title
+    # is "Radio Frequency ...").
+    MENU_ALIAS = {"BLE": "Bluetooth", "RF": "Radio Frequency"}
 
     def _menu_obj(self, ev=False):
         typ, items = self.MENUS[self.menu_title]
@@ -383,6 +413,9 @@ class BoardSimulator:
 
     def _menu_select(self, n):
         label = self.MENUS[self.menu_title][1][n]
+        if label == "Spectrum" and self.menu_title == "SDR":
+            self._start_tool("sdr")
+            return "SDR Spectrum"
         if label in self.MENU_TOOL_PANELS:
             self._start_tool(self.MENU_TOOL_PANELS[label])
             return label
@@ -392,11 +425,11 @@ class BoardSimulator:
         if label == "Back":
             self._menu_back()
             return label
-        if label in self.MENUS:
-            if self.running:
-                self.running, self.mode, self.channel = False, "stopped", 0
+        if label in self.MENUS or label in self.MENU_ALIAS:
+            pass  # navigation keeps the detector running
             self.menu_stack.append((self.menu_title, n))
-            self.menu_title, self.menu_index = label, 0
+            self.menu_title = self.MENU_ALIAS.get(label, label)
+            self.menu_index = 0
             self.menu_active, self.menu_running = True, ""
         else:
             if self.running and label != "Detector":
@@ -453,6 +486,37 @@ class BoardSimulator:
 
     def _sys(self, tokens):
         sub = tokens[1].lower() if len(tokens) > 1 else "info"
+        a1 = tokens[2].lower() if len(tokens) > 2 else ""
+        if sub == "power":
+            if a1 in ("sleep", "deepsleep", "off"):
+                if a1 == "sleep":
+                    self.cfg["sleeping"] = True
+                return [_dumps({"ok": True, "cmd": "sys.power",
+                                "action": a1})]
+            return self._err("sys.power", "sys power sleep|deepsleep|off")
+        if sub == "bleapi":
+            if a1 == "on":
+                self.cfg["bleApi"] = True
+            elif a1 == "off":
+                self.cfg["bleApi"] = False
+            elif a1 in ("toggle", ""):
+                self.cfg["bleApi"] = not self.cfg["bleApi"]
+            else:
+                return self._err("sys.bleapi", "sys bleapi on|off|toggle")
+            return [_dumps({"ok": True, "cmd": "sys.bleapi",
+                            "bleApi": self.cfg["bleApi"]})]
+        if sub == "serial":
+            if not self.cfg["devMode"]:
+                return self._err("sys.serial", "dev mode off")
+            if a1 in ("usb", "uart"):
+                return [_dumps({"ok": True, "cmd": "sys.serial",
+                                "serial": a1})]
+            return self._err("sys.serial", "sys serial usb|uart")
+        if sub == "factory_reset":
+            return [_dumps({"ok": True, "cmd": "sys.factory_reset"})]
+        if sub == "appstore":
+            return [_dumps({"ok": True, "cmd": "sys.appstore",
+                            "installed": True})]
         if sub == "reboot":
             self.running, self.mode, self.channel = False, "stopped", 0
             self.menu_title, self.menu_index = "Main Menu", 0
@@ -462,7 +526,10 @@ class BoardSimulator:
             self._menu_changed()
             return ['{"ok":true,"cmd":"sys.reboot"}'] + self._drain_menu_events()
         if sub not in ("info", ""):
-            return self._err("sys", "sys info|reboot")
+            return self._err("sys", "sys info|reboot|power "
+                             "<sleep|deepsleep|off>|bleapi <on|off|toggle>|"
+                             "serial <usb|uart>|factory_reset|appstore")
+        self.cfg["sleeping"] = False  # USB contact wakes sleep
         used = sum(len(f.get("data", b"")) for f in self.files.values())
         return [_dumps({
             "ok": True, "cmd": "sys.info", "version": "dev",
@@ -477,7 +544,8 @@ class BoardSimulator:
             "wifi": {"mode": "off", "ssid": "", "ip": "", "rssi": 0,
                      "mac": "AA:BB:CC:DD:EE:FF"},
             "detector": json.loads(self.status_json()),
-            "webui": False, "ble": False,
+            "webui": False, "ble": False, "bleApi": self.cfg["bleApi"],
+            "sleeping": self.cfg["sleeping"],
             "menuActive": self.menu_active, "running": self.menu_running,
         })]
 
@@ -703,6 +771,18 @@ class BoardSimulator:
                 "webUI": {"user": c["webuiUser"], "pwd": red(c["webuiPwd"])},
                 "wifi": [{"ssid": s, "pwd": red(p)}
                          for s, p in c["wifi"].items()],
+                "instantBoot": c["instantBoot"],
+                "keyboardLang": c["keyboardLang"],
+                "automaticTimeUpdateViaNTP": c["automaticTimeUpdateViaNTP"],
+                "badUSBBLEKeyboardLayout": c["badUSBBLEKeyboardLayout"],
+                "badUSBBLEKeyDelay": c["badUSBBLEKeyDelay"],
+                "badUSBBLEShowOutput": c["badUSBBLEShowOutput"],
+                "bleName": c["bleName"], "rotation": c["rotation"],
+                "hasLed": c["hasLed"], "led": c["led"],
+                "startupApps": ["WebUI", "Clock", "Sniffer", "Wardriving"],
+                "menuItems": ["WiFi", "BLE", "RF", "NRF24", "IR", "RFID",
+                              "Files", "Config"],
+                "pins": c["pins"],
                 "disabledMenus": c["disabledMenus"]}
 
     def _cfg(self, tokens):
@@ -761,6 +841,57 @@ class BoardSimulator:
                 if not (0 <= n <= 65535):
                     return self._err("cfg.set", key + " 0..65535 (RGB565)")
                 c[key] = n
+            elif key in ("instantBoot", "automaticTimeUpdateViaNTP",
+                         "badUSBBLEShowOutput"):
+                if v.lower() not in ("true", "false", "1", "0", "on", "off"):
+                    return self._err("cfg.set",
+                                     "unknown key or bad value: " + key)
+                bv = v.lower() in ("true", "1", "on")
+                c[key] = (1 if bv else 0) if key == "instantBoot" else bv
+            elif key == "keyboardLang":
+                if v not in ("QWERTY", "AZERTY", "QWERTZ"):
+                    return self._err("cfg.set",
+                                     "keyboardLang QWERTY|AZERTY|QWERTZ")
+                c[key] = v
+            elif key in ("badUSBBLEKeyboardLayout", "badUSBBLEKeyDelay",
+                         "rotation"):
+                hi = {"badUSBBLEKeyboardLayout": 20,
+                      "badUSBBLEKeyDelay": 1000, "rotation": 3}[key]
+                try:
+                    n = int(v, 0)
+                except ValueError:
+                    n = -1
+                if not (0 <= n <= hi):
+                    return self._err("cfg.set",
+                                     "unknown key or bad value: " + key)
+                c[key] = n
+            elif key == "bleName":
+                if not (1 <= len(v) <= 30):
+                    return self._err("cfg.set", "bleName 1..30 chars")
+                c[key] = v
+            elif key.startswith("pin_"):
+                try:
+                    n = int(v, 0)
+                except ValueError:
+                    n = -99
+                rest = key[4:]
+                singles = {"irtx": "irTx", "irrx": "irRx", "rftx": "rfTx",
+                           "rfrx": "rfRx", "buzzer": "buzzer",
+                           "ibutton": "iButton"}
+                if not (-1 <= n <= 48):
+                    return self._err("cfg.set", "bad pin key/value: " + key)
+                if rest in singles:
+                    c["pins"][singles[rest]] = n
+                elif "_" in rest:
+                    bus, field = rest.rsplit("_", 1)
+                    if bus not in c["pins"] or not isinstance(
+                            c["pins"].get(bus), dict) or \
+                            field not in c["pins"][bus]:
+                        return self._err("cfg.set",
+                                         "bad pin key/value: " + key)
+                    c["pins"][bus][field] = n
+                else:
+                    return self._err("cfg.set", "bad pin key/value: " + key)
             elif key == "disabledMenus":
                 c["disabledMenus"] = [s.strip() for s in v.split(",")
                                       if s.strip()] if v else []
