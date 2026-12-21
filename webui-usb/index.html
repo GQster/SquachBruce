@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b0f14">
 <title>Bruce Detector — USB</title>
+<link rel="manifest" href="manifest.webmanifest">
 <!--
   Single-file WebUSB UI for the Bruce detector module. No external deps.
 
@@ -110,13 +111,15 @@ function log(line, cls) {
   logEl.scrollTop = logEl.scrollHeight;
 }
 
-let device = null, epIn = null, epOut = null, reading = false;
+let device = null, epIn = null, epOut = null, reading = false, lastHuntMs = 0;
+setInterval(() => { if (lastHuntMs && Date.now() - lastHuntMs > 3000) { $("huntfill").style.width = "0%"; $("huntval").textContent = "— (no signal)"; lastHuntMs = 0; } }, 1000);
 const detections = new Map(); // mac+type -> detection
 
 function setUi(connected) {
   for (const id of ["start","stop","refresh","clear","filter","huntmac","hunt","huntoff"])
     $(id).disabled = !connected;
   $("connect").disabled = connected;
+  $("connectAll").disabled = connected;
   $("conn").textContent = connected ? "connected" : "not connected";
 }
 
@@ -138,12 +141,13 @@ function render() {
     const tr = document.createElement("tr");
     const name = [d.name, d.vendor].filter(Boolean).join(" · ");
     tr.innerHTML =
-      `<td><b></b>${d.ble ? ' <span class="status">BLE</span>' : ' <span class="status">ch' + d.ch + '</span>'}</td>` +
-      `<td><span class="badge ${d.conf}">${d.conf}</span></td>` +
-      `<td>${d.rssi} dBm</td><td></td>` +
-      `<td class="mac">${d.mac}</td><td>${d.seen ?? 1}×</td>`;
+      `<td><b></b>${d.ble ? ' <span class="status">BLE</span>' : ' <span class="status">ch' + (Number(d.ch)||0) + '</span>'}</td>` +
+      `<td><span class="badge ${["high","med","low"].includes(d.conf)?d.conf:"low"}">${["high","med","low"].includes(d.conf)?d.conf:"?"}</span></td>` +
+      `<td>${Number(d.rssi)||0} dBm</td><td></td>` +
+      `<td class="mac"></td><td>${Number(d.seen)||1}×</td>`;
     tr.children[0].querySelector("b").textContent = d.type;
     tr.children[3].textContent = name || "—";
+    tr.children[4].textContent = d.mac;
     tr.title = "Tap to hunt";
     tr.onclick = () => { $("huntmac").value = d.mac; $("hunt").click(); };
     tb.appendChild(tr);
@@ -168,7 +172,12 @@ function handleLine(line) {
     const pct = Math.max(0, Math.min(100, (j.rssi + 100) / 70 * 100));
     $("huntfill").style.width = pct + "%";
     $("huntval").textContent = j.mac + "  " + j.rssi + " dBm";
+    lastHuntMs = Date.now();
+  } else if ("ok" in j) {
+    // ok replies carry no state; refresh status so UI never goes stale.
+    send("detector status");
   } else if ("running" in j) {
+    if (["high","med","low"].includes(j.filter)) $("filter").value = j.filter;
     $("devstatus").textContent =
       (j.running ? "scanning (" + j.mode + ", ch " + j.channel + ")" : "stopped") +
       " · filter " + j.filter + " · " + j.count + " found" +
@@ -183,9 +192,10 @@ async function readLoop() {
   while (reading && device) {
     let result;
     try { result = await device.transferIn(epIn, 4096); }
-    catch (e) { log("read error: " + e.message, "err"); break; }
+    catch (e) { log("read error: " + e.message, "err"); device = null; epIn = epOut = null; break; }
     if (!result.data || result.data.byteLength === 0) continue;
     buf += dec.decode(result.data, { stream: true });
+    if (buf.length > 65536) buf = buf.slice(-4096); // drop runaway no-newline data
     let idx;
     while ((idx = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, idx).trim();
@@ -243,10 +253,12 @@ async function connect(useFilter) {
     log("connected: " + (device.productName || "ESP32-S3") +
         " VID=" + device.vendorId.toString(16) + " PID=" + device.productId.toString(16));
     readLoop();
+    await send("detector stream on");
     await send("detector status");
   } catch (e) {
     log("connect failed: " + e.message, "err");
-    device = null;
+    if (device) { try { await device.close(); } catch {} }
+    device = null; epIn = epOut = null;
     setUi(false);
   }
 }
@@ -269,6 +281,7 @@ $("huntoff").onclick = () => {
 navigator.usb && navigator.usb.addEventListener("disconnect", e => {
   if (e.device === device) { reading = false; device = null; setUi(false); log("device disconnected", "err"); }
 });
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});
 </script>
 </body>
 </html>
