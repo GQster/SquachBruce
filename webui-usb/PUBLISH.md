@@ -53,10 +53,11 @@ The page has a built-in simulated board. After publishing:
    Meta glasses, deauth alarm, evil twin, …) stream in over ~15 seconds.
 3. Everything works against the sim, all tabs: Detector (single Start/Stop
    toggle, Filter "All" reveals low-confidence skimmer/camera, tap a row
-   to hunt, history export), Navigator (menu mirror with "Main Menu" and
-   "Back" entries hidden — the Back/Home buttons cover them; tap WiFi →
-   Sniffer directly, the Up/Down/Select buttons are gone; live
-   device-screen mirror under it; tool panels: tap SDR Spectrum /
+   to hunt, history export), Navigator (ONE unified view: breadcrumb + menu with
+   "Main Menu"/"Back" entries hidden — Back/Home buttons cover them;
+   tap WiFi → Sniffer and the same view becomes the Sniffer panel;
+   Bluetooth → BLE Spam shows its screen as crisp native text;
+   quick panels: tap SDR Spectrum /
    Channel Analyzer / Sniffer / Evil Portal / BLE Scan and watch the fake
    data stream, SDR −/+ Freq, detector stops — arbitration; Stop tool or
    Back returns one level, Home returns to the Main Menu; launching

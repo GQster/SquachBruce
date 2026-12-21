@@ -10,8 +10,9 @@
   Single-file phone/PC page for SquachBruce (Grant's fork of Bruce
   with the SquachWatch detector; upstream Bruce/SquachWatch attribution
   in docs/DETECTOR.md). The phone or PC
-  is the screen: Detector / Navigator (menu mirror + live device-screen
-  mirror + dedicated SDR/Channel/Sniffer/Evil Portal/BLE tool panels) /
+  is the screen: Detector / Navigator (ONE unified view: breadcrumb + menu, swapping in place to
+  a dedicated SDR/Channel/Sniffer/Evil Portal/BLE/Detector panel or a
+  crisp native-text rendering of the tool screen) /
   Files / System (incl. settings) / Terminal, all over the USB cable. The radio never
   serves this page, so scanning runs full-time while connected. (Bruce's
   built-in AP config page is a different thing: WiFi AP + WebUI served
@@ -116,14 +117,44 @@
   canvas#huntgraph { width:100%; max-width:100%; height:90px; background:#070b10; border:1px solid #1a2431; border-radius:8px; }
   .big { font-size:18px; font-weight:700; overflow-wrap:anywhere; }
   #fsRows button, #wifiList button { margin:2px 4px 2px 0; }
-  /* Screen mirror + dedicated tool panels (Navigator tab). */
-  #screenWrap { margin:10px 0; }
-  #screenCanvas { display:block; width:100%; max-width:640px; height:auto; margin:0 auto;
-    background:#000; border:1px solid #2b3a4a; border-radius:10px; image-rendering:pixelated; }
-  .toolbtns { display:flex; gap:6px; flex-wrap:wrap; margin:10px 0; }
+  /* Navigator: ONE unified card. Header (breadcrumb+title+state),
+     one control bar, one content area that swaps menu <-> tool panel
+     <-> native tool-screen text. No separate stacked sections. */
+  #navCard { padding:0; overflow:hidden; }
+  #navHead { padding:12px 14px 10px; border-bottom:1px solid #1f2937; background:#0e1620; }
+  #navCrumb { color:#9fb0c0; font-size:13px; overflow-wrap:anywhere; }
+  #navTitleRow { display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; margin-top:2px; }
+  #menuTitle { font-size:22px; font-weight:800; overflow-wrap:anywhere; }
+  #navRadio { margin-left:auto; text-align:right; }
+  #navControls { display:flex; gap:6px; flex-wrap:wrap; padding:10px 14px;
+    border-bottom:1px solid #1f2937; }
+  #navControls button { flex:1 1 auto; min-width:104px; }
+  #navContent { padding:12px 14px 14px; }
+  #menuList .menuitem:first-child { margin-top:0; }
+  .toolbtns { display:flex; gap:6px; flex-wrap:wrap; margin:12px 0 0;
+    padding-top:12px; border-top:1px solid #1a2431; }
+  .toolbtns .launchlabel { flex:1 1 100%; color:#9fb0c0; font-size:13px;
+    text-transform:uppercase; letter-spacing:.04em; }
   .toolbtns button { flex:1 1 30%; min-width:104px; }
-  .toolpanel { display:none; border:1px solid #1f2937; border-radius:12px; padding:12px; margin:10px 0; }
+  .toolpanel { display:none; }
   .toolpanel .big { margin:2px 0 8px; }
+  /* Native tool-screen text: crisp HTML lines parsed from the board's
+     draw-call stream (no scaled canvas, no blur). */
+  #navScreen { display:none; }
+  .screenline { padding:7px 10px; margin:6px 0; border:1px solid #1a2431;
+    border-radius:10px; background:#0e1620; font-size:17px; line-height:1.35;
+    overflow-wrap:anywhere; }
+  .screenline.head { font-weight:800; font-size:19px; border-color:#2b3a4a; }
+  .screenline .seg + .seg { margin-left:14px; }
+  .screenline .chip { border-radius:6px; padding:1px 7px; }
+  .screenbar { height:14px; background:#16202b; border:1px solid #2b3a4a;
+    border-radius:7px; overflow:hidden; margin:4px 0; }
+  .screenbar > div { height:100%; background:var(--green-bright); }
+  @media (max-width: 640px) {
+    #navControls button { min-width:calc(50% - 6px); }
+    #navRadio { margin-left:0; text-align:left; flex:1 1 100%; }
+    .toolbtns button { flex:1 1 calc(50% - 6px); }
+  }
   canvas.toolcanvas { display:block; width:100%; height:auto; background:#070b10;
     border:1px solid #1a2431; border-radius:8px; margin:6px 0; }
   .statgrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr)); gap:8px; }
@@ -188,7 +219,7 @@
 <div id="demobanner">⚠ DEMO MODE — simulated SquachBruce board, all data is fake</div>
 <nav class="tabs">
   <button id="tabDetector" class="active" data-tip="Detector: live WiFi/BLE detections, hunt RSSI meter, history exports.">Detector</button>
-  <button id="tabNavigator" data-tip="Navigator: live mirror of the board's menu — tap items to launch tools on the board.">Navigator</button>
+  <button id="tabNavigator" data-tip="Navigator: one unified view — browse the board menu, tap to launch; the same view becomes the tool panel/screen.">Navigator</button>
   <button id="tabFiles" data-tip="Files: browse, edit, upload/download, rename and delete files on LittleFS or SD.">Files</button>
   <button id="tabSystem" data-tip="System: board info, settings editor, saved WiFi, AP/WebUI logins, reboot.">System</button>
   <button id="tabTerminal" data-tip="Terminal: raw Bruce CLI and the JSON protocol log.">Terminal</button>
@@ -249,85 +280,95 @@
 
 <!-- ================= Navigator ================= -->
 <section class="panel" id="panelNavigator">
-  <div class="row">
-    <span class="big" id="menuTitle">Menu</span>
-    <span class="status" id="menuState">not connected</span>
-    <button id="menuRefresh" disabled data-tip="Ask the board for its current menu snapshot (menu get).">↻ Refresh</button>
-  </div>
-  <div id="menuList"></div>
-  <div class="row">
-    <button id="navBack" disabled data-tip="Back one menu level, or leave the running tool to its parent menu.">← Back</button>
-    <button id="navHome" disabled data-tip="Return the board to the Main Menu.">⌂ Home</button>
-  </div>
-
-  <div class="card" id="screenCard">
-    <div class="row">
-      <span class="big">Device screen</span>
-      <button id="screenToggle" disabled data-tip="Toggle the live mirror of the board display (binlog over USB, ≤4 Hz, Navigator tab only).">🖥 Screen mirror: on</button>
-      <span class="status" id="screenState">not connected</span>
-    </div>
-    <div id="screenWrap"><canvas id="screenCanvas" width="240" height="135"></canvas></div>
-    <p class="status">Live mirror of the board display (tft_logger binlog over USB,
-    ≤4 Hz, only while this tab is open). Images drawn on-device show as placeholders —
-    they are not fetched over USB. Back (one level) / Home (main menu) above drive the tool.</p>
-  </div>
-
-  <div class="card" id="toolsCard">
-    <div class="big">Tool panels</div>
-    <div class="status" id="toolState">No tool running. Starting a panel stops the
-    detector — the radio has one owner at a time.</div>
-    <div class="toolbtns">
-      <button id="toolSdr" disabled data-tip="Start the SDR spectrum panel (stops the detector; arm+launch via Navigator on the board).">📡 SDR Spectrum</button>
-      <button id="toolChannel" disabled data-tip="Start the WiFi channel analyzer panel (stops the detector).">📶 Channel Analyzer</button>
-      <button id="toolSniffer" disabled data-tip="Start the WiFi sniffer panel: packet/EAPOL/handshake counts, no pcap (stops the detector).">👃 Sniffer</button>
-      <button id="toolEvilportal" disabled data-tip="Start the Evil Portal panel: clients + captured credentials, masked per board setting (stops the detector).">🕸 Evil Portal</button>
-      <button id="toolBle" disabled data-tip="Start the BLE scan panel: nearby BLE devices (stops the detector).">🔵 BLE Scan</button>
-      <button id="toolStop" disabled data-tip="Stop the running tool panel and return to its parent menu.">■ Stop tool</button>
-    </div>
-
-    <div class="toolpanel" id="toolPanelSdr">
-      <div class="row">
-        <button id="sdrFreqDown" disabled data-tip="Tune the SDR down 0.1 MHz.">− Freq</button>
-        <span class="big" id="sdrFreq">— MHz</span>
-        <button id="sdrFreqUp" disabled data-tip="Tune the SDR up 0.1 MHz.">+ Freq</button>
+  <!-- ONE unified view: breadcrumb/title/state header, one control
+       bar, one content area. Browsing shows the menu; launching a tool
+       swaps the SAME content area to its panel (or crisp native
+       tool-screen text). Back = one level, Home = main menu. -->
+  <div class="card" id="navCard">
+    <div id="navHead">
+      <div id="navCrumb">Navigator</div>
+      <div id="navTitleRow">
+        <span id="menuTitle">Menu</span>
+        <span class="status" id="menuState">not connected</span>
+        <span class="status" id="navRadio"></span>
       </div>
-      <canvas class="toolcanvas" id="sdrSpectrum" width="800" height="220"></canvas>
-      <canvas class="toolcanvas" id="sdrWaterfall" width="800" height="180"></canvas>
-      <div class="status" id="sdrStatus">Waiting for spectrum data…</div>
+      <div class="status" id="toolState">No tool running. Starting a panel stops the
+      detector — the radio has one owner at a time.</div>
     </div>
-
-    <div class="toolpanel" id="toolPanelChannel">
-      <div class="big">WiFi channel load</div>
-      <div id="channelBars"></div>
-      <div class="status" id="channelStatus">Waiting for channel data… (bar = load, yellow tick = peak)</div>
+    <div id="navControls">
+      <button id="navBack" disabled data-tip="Back one menu level, or leave the running tool to its parent menu.">← Back</button>
+      <button id="navHome" disabled data-tip="Return the board to the Main Menu.">⌂ Home</button>
+      <button id="menuRefresh" disabled data-tip="Ask the board for its current menu snapshot (menu get) and re-sync this view.">↻ Refresh</button>
+      <button id="toolStop" disabled data-tip="Stop the running tool panel and return to its parent menu." style="display:none">■ Stop tool</button>
+      <button id="screenToggle" disabled data-tip="Show/hide the tool's screen as crisp native text (parsed from the board draw-call stream over USB, ≤4 Hz). Tools with a dedicated panel show the panel instead." style="display:none">🖥 Screen text: on</button>
     </div>
+    <div id="navContent">
+      <div id="menuList"></div>
 
-    <div class="toolpanel" id="toolPanelSniffer">
-      <div class="big">Sniffer</div>
-      <div class="statgrid" id="snifferStats"></div>
-      <div class="status" id="snifferStatus">Waiting for sniffer data…</div>
-    </div>
+      <div class="toolbtns" id="toolLaunch">
+        <span class="launchlabel">Quick panels (stop the detector)</span>
+        <button id="toolSdr" disabled data-tip="Start the SDR spectrum panel (stops the detector; arm+launch via Navigator on the board).">📡 SDR Spectrum</button>
+        <button id="toolChannel" disabled data-tip="Start the WiFi channel analyzer panel (stops the detector).">📶 Channel Analyzer</button>
+        <button id="toolSniffer" disabled data-tip="Start the WiFi sniffer panel: packet/EAPOL/handshake counts, no pcap (stops the detector).">👃 Sniffer</button>
+        <button id="toolEvilportal" disabled data-tip="Start the Evil Portal panel: clients + captured credentials, masked per board setting (stops the detector).">🕸 Evil Portal</button>
+        <button id="toolBle" disabled data-tip="Start the BLE scan panel: nearby BLE devices (stops the detector).">🔵 BLE Scan</button>
+      </div>
 
-    <div class="toolpanel" id="toolPanelEvilportal">
-      <div class="big" id="evilTitle">Evil Portal</div>
-      <div class="status" id="evilStatus">Waiting for portal data…</div>
-      <h3>Captured credentials</h3>
-      <div id="evilCreds"><div class="status">None yet.</div></div>
-    </div>
+      <div class="toolpanel" id="toolPanelDetector">
+        <div class="big">Detector running</div>
+        <p class="status">The detector owns the radio. Live detections, hunt
+        meter and history are on the Detector tab.</p>
+        <button id="navDetectorGo" data-tip="Switch to the Detector tab (the scan keeps running).">Open Detector tab →</button>
+      </div>
 
-    <div class="toolpanel" id="toolPanelBle">
-      <div class="big">BLE devices</div>
-      <div id="bleList"><div class="status">Waiting for BLE data…</div></div>
-      <div class="status" id="bleStatus"></div>
+      <div class="toolpanel" id="toolPanelSdr">
+        <div class="row">
+          <button id="sdrFreqDown" disabled data-tip="Tune the SDR down 0.1 MHz.">− Freq</button>
+          <span class="big" id="sdrFreq">— MHz</span>
+          <button id="sdrFreqUp" disabled data-tip="Tune the SDR up 0.1 MHz.">+ Freq</button>
+        </div>
+        <canvas class="toolcanvas" id="sdrSpectrum" width="800" height="220"></canvas>
+        <canvas class="toolcanvas" id="sdrWaterfall" width="800" height="180"></canvas>
+        <div class="status" id="sdrStatus">Waiting for spectrum data…</div>
+      </div>
+
+      <div class="toolpanel" id="toolPanelChannel">
+        <div class="big">WiFi channel load</div>
+        <div id="channelBars"></div>
+        <div class="status" id="channelStatus">Waiting for channel data… (bar = load, yellow tick = peak)</div>
+      </div>
+
+      <div class="toolpanel" id="toolPanelSniffer">
+        <div class="big">Sniffer</div>
+        <div class="statgrid" id="snifferStats"></div>
+        <div class="status" id="snifferStatus">Waiting for sniffer data…</div>
+      </div>
+
+      <div class="toolpanel" id="toolPanelEvilportal">
+        <div class="big" id="evilTitle">Evil Portal</div>
+        <div class="status" id="evilStatus">Waiting for portal data…</div>
+        <h3>Captured credentials</h3>
+        <div id="evilCreds"><div class="status">None yet.</div></div>
+      </div>
+
+      <div class="toolpanel" id="toolPanelBle">
+        <div class="big">BLE devices</div>
+        <div id="bleList"><div class="status">Waiting for BLE data…</div></div>
+        <div class="status" id="bleStatus"></div>
+      </div>
+
+      <div id="navScreen">
+        <div id="screenLines"><div class="status">Waiting for the tool screen…</div></div>
+        <div class="status" id="screenState">not connected</div>
+      </div>
     </div>
   </div>
-
-  <p class="status">Live mirror of the board menu (tap an item to launch it).
-  “Main Menu” and “Back” entries are hidden here — the Back button goes up
-  exactly one level (or leaves a running tool to its parent menu) and Home
-  returns to the main menu. Selecting anything except Detector stops the
-  detector first. Tools without a dedicated panel are driven through the
-  screen mirror + Back/Home.</p>
+  <p class="status">One view for everything on the board: tap a menu item to
+  launch it and this same view becomes that tool — a dedicated panel where
+  one exists, otherwise the tool's screen as crisp native text. “Main Menu”
+  and “Back” entries are hidden; Back goes up exactly one level (or leaves a
+  running tool to its parent menu), Home returns to the main menu. Selecting
+  anything except Detector stops the detector first.</p>
 </section>
 
 <!-- ================= Files ================= -->
@@ -390,9 +431,9 @@
     <label class="field" data-tip="Developer mode: exposes extra debug menus and options on the board.">Dev mode<select id="cfgDev" disabled data-tip="Developer mode: exposes extra debug menus and options on the board."><option value="false">off</option><option value="true">on</option></select></label>
   </div>
   <details class="screen-settings" id="screenSettings">
-    <summary id="screenSettingsSummary" data-tip="Brightness, dimmer, clock format, menu style, theme and colors. This device has no display; the colors still drive the Navigator screen mirror.">Screen settings (no display on this device)</summary>
+    <summary id="screenSettingsSummary" data-tip="Brightness, dimmer, clock format, menu style, theme and colors. This device has no display; the colors still tint the Navigator tool-screen text.">Screen settings (no display on this device)</summary>
     <p class="status">This device has no screen, so these are tucked away. They still
-    save to the board, and the theme colors drive the Navigator screen mirror.</p>
+    save to the board, and the theme colors tint the Navigator tool-screen text.</p>
     <div class="grid">
     <label class="field" data-tip="Board display brightness, 0–100.">Brightness 0–100<input id="cfgBright" type="number" min="0" max="100" disabled data-tip="Board display brightness, 0–100."></label>
     <label class="field" data-tip="Screen dimmer timeout in seconds (0 = never dim).">Dimmer (s, 0=never)<input id="cfgDimmer" type="number" min="0" max="60" disabled data-tip="Screen dimmer timeout in seconds (0 = never dim)."></label>
@@ -722,7 +763,7 @@ function setUi(connected) {
   setPressed($("connect"), connected && !demoBoard);
   setPressed($("demo"), !!demoBoard);
   if (!connected) { scanRunning = false; huntMacActive = null; resetScreenToolUi(); }
-  updateScanUi(); updateSelectUi(); updateToggleUi(); updateToolUi(); updateMirrorUi();
+  updateScanUi(); updateSelectUi(); updateToggleUi(); updateNavUi();
   $("conn").textContent = demoBoard ? "DEMO MODE — simulated board"
     : connected ? "connected via " + (transportKind === "webserial" ? "Web Serial" : "WebUSB")
     : "not connected";
@@ -880,54 +921,125 @@ function drawHuntGraph() {
   ctx.stroke(); ctx.lineWidth = 1;
 }
 
-// ---- Navigator ----
+// ---- Navigator: ONE unified view ----
+// Breadcrumb/title/state header + one control bar (Back/Home/Refresh/
+// Stop/Screen-text) + one content area that swaps in place:
+//   browsing menu -> menu list (+ quick-panel launcher)
+//   tool with panel -> that panel (SDR/channel/sniffer/evilportal/ble)
+//   Detector running -> detector link panel
+//   any other tool -> its screen as crisp native HTML text lines
+//     parsed from the tft_logger draw-call stream (no canvas mirror).
 let menuSnap = null;
 let menuRunning = "";
+let navPath = [];   // menu titles from Main Menu to current parent menu
 const isMainMenuLabel = label => String(label || "").trim().toLowerCase() === "main menu";
 const isBackLabel = label => String(label || "").trim().toLowerCase() === "back";
 // Display-only filter: "Main Menu"/"Back" entries are hidden (the
 // Back/Home buttons cover them); firmware indices are kept verbatim.
 const isNavHiddenLabel = label => isMainMenuLabel(label) || isBackLabel(label);
+function trackNavPath(title) {
+  if (!title) return;
+  if (isMainMenuLabel(title)) { navPath = [title]; return; }
+  const i = navPath.indexOf(title);
+  if (i >= 0) navPath = navPath.slice(0, i + 1);   // went back up
+  else navPath.push(title);                        // descended
+}
+function navMode() {
+  if (!connectedNow()) return "off";
+  if (effectiveTool()) return "tool";
+  if (menuRunning === "Detector") return "detector";
+  if (menuRunning) return "native";
+  if (menuSnap && menuSnap.active) return "menu";
+  return "waiting";
+}
+function updateNavUi() {
+  const mode = navMode(), eff = effectiveTool();
+  const runningLabel = eff ? TOOLS[eff].label : menuRunning;
+  // Header: breadcrumb + title + state + radio owner, always truthful.
+  const crumb = [...navPath];
+  if ((mode === "tool" || mode === "native" || mode === "detector") &&
+      runningLabel && crumb[crumb.length - 1] !== runningLabel)
+    crumb.push(runningLabel);
+  $("navCrumb").textContent = crumb.length ? crumb.join(" › ") : "Navigator";
+  $("menuTitle").textContent =
+    mode === "tool" || mode === "native" || mode === "detector" ? runningLabel
+    : menuSnap && menuSnap.title ? menuSnap.title : "Menu";
+  $("menuState").textContent =
+    mode === "off" ? "not connected"
+    : mode === "menu" ? "browsing · tap an item to launch it"
+    : mode === "waiting" ? "waiting for the board menu… tap Refresh"
+    : "running: " + runningLabel + " · Back leaves to " +
+      (navPath[navPath.length - 1] || "the parent menu");
+  $("navRadio").textContent = !connectedNow() ? ""
+    : eff ? "📻 radio: " + TOOLS[eff].label + " (detector stopped)"
+    : menuRunning === "Detector" || scanRunning ? "📻 radio: Detector scanning"
+    : menuRunning ? "📻 radio: " + menuRunning + " (detector stopped)"
+    : "📻 radio: idle";
+  const hint = toolState.hint ? " " + toolState.hint : "";
+  $("toolState").textContent = !connectedNow()
+    ? "Not connected."
+    : eff ? "▶ " + TOOLS[eff].label + " running — detector stopped (radio has one owner)." + hint
+    : menuRunning === "Detector"
+      ? "▶ Detector running — live detections are on the Detector tab." + hint
+    : menuRunning
+      ? "▶ " + menuRunning + " running — its screen is shown below as native text." + hint
+      : "No tool running. Starting a panel stops the detector — the radio has one owner at a time." + hint;
+  // Content area: exactly one thing at a time.
+  $("menuList").style.display = mode === "menu" || mode === "waiting" || mode === "off" ? "block" : "none";
+  $("toolLaunch").style.display = mode === "menu" ? "flex" : "none";
+  for (const [name, t] of Object.entries(TOOLS)) {
+    setPressed($(t.btn), eff === name && connectedNow());
+    $(t.panel).style.display = mode === "tool" && eff === name ? "block" : "none";
+  }
+  $("toolPanelDetector").style.display = mode === "detector" ? "block" : "none";
+  $("navScreen").style.display = mode === "native" && screenOn ? "block" : "none";
+  // Control bar: Back/Home/Refresh always; Stop only for panels;
+  // Screen-text toggle only when a native tool screen is the content.
+  $("toolStop").style.display = mode === "tool" ? "" : "none";
+  setPressed($("toolStop"), false);
+  $("screenToggle").style.display = mode === "native" ? "" : "none";
+  $("screenToggle").textContent = "🖥 Screen text: " + (screenOn ? "on" : "off");
+  setPressed($("screenToggle"), screenOn && connectedNow());
+  if (!connectedNow()) $("screenState").textContent = "not connected";
+  else if (!screenOn) $("screenState").textContent = "screen text off (stream stopped)";
+  else if (!screenState.frames) $("screenState").textContent = "waiting for first frame…";
+}
 function renderMenu(j) {
   menuSnap = j;
   menuRunning = j.running || "";
-  $("menuTitle").textContent = j.title || "Menu";
-  $("menuState").textContent = j.active
-    ? "seq " + j.seq + " · highlighted #" + j.index
-    : j.running ? "running: " + j.running + " (Back/Home to leave)" : "no menu active";
+  if (j.active) trackNavPath(j.title);
+  else if (!navPath.length && j.title) trackNavPath(j.title);
   const list = $("menuList");
   list.innerHTML = "";
-  updateToolUi(); updateMirrorUi();
-  if (!j.active) {
+  if (j.active) {
+    // "Main Menu"/"Back" entries are hidden (Back/Home buttons cover
+    // them) but the firmware index o.n is kept verbatim for select.
+    for (const o of (j.options || []).filter(o => !isNavHiddenLabel(o.label))) {
+      const btn = document.createElement("button");
+      btn.className = "menuitem" + (o.n === j.index ? " cursor" : "");
+      btn.textContent = (o.n === j.index ? "▶ " : "") + o.label + (o.selected ? " ✓" : "");
+      btn.disabled = !o.enabled || !connectedNow();
+      btn.ariaPressed = o.n === j.index ? "true" : "false";
+      btn.setAttribute("data-tip", o.enabled
+        ? "Open “" + o.label + "” on the board (stops the detector unless it's Detector)."
+        : "Disabled on the board right now.");
+      btn.onclick = () => send("menu select " + o.n + " " + j.seq);
+      list.appendChild(btn);
+    }
+  } else if (!j.running) {
     const div = document.createElement("div");
     div.className = "status";
-    div.textContent = j.running
-      ? "“" + j.running + "” is running — see the screen mirror / tool panel below. " +
-        "Back/Home above still work."
-      : "No menu yet — board may still be booting. Tap Refresh.";
+    div.textContent = "No menu yet — board may still be booting. Tap Refresh.";
     list.appendChild(div);
-    return;
   }
-  // "Main Menu"/"Back" entries are hidden (Back/Home buttons cover
-  // them) but the firmware index o.n is kept verbatim for select.
-  for (const o of (j.options || []).filter(o => !isNavHiddenLabel(o.label))) {
-    const btn = document.createElement("button");
-    btn.className = "menuitem" + (o.n === j.index ? " cursor" : "");
-    btn.textContent = (o.n === j.index ? "▶ " : "") + o.label + (o.selected ? " ✓" : "");
-    btn.disabled = !o.enabled || !connectedNow();
-    btn.ariaPressed = o.n === j.index ? "true" : "false";
-    btn.setAttribute("data-tip", o.enabled
-      ? "Open “" + o.label + "” on the board (stops the detector unless it's Detector)."
-      : "Disabled on the board right now.");
-    btn.onclick = () => send("menu select " + o.n + " " + j.seq);
-    list.appendChild(btn);
-  }
+  updateNavUi();
 }
 $("menuRefresh").onclick = () => send("menu get");
 $("navBack").onclick = () => send("menu back");
 $("navHome").onclick = () => send("menu home");
+$("navDetectorGo").onclick = () => showTab("Detector");
 
-// ---- Screen mirror (tft_logger binlog) + dedicated tool panels ----
+// ---- Tool-screen text (tft_logger binlog) + dedicated tool panels ----
 // Protocol: `screen stream on|off`, `screen get` ->
 // {ok,cmd:"screen.get",seq,w,h,data:<b64 binlog>}; unsolicited
 // {ev:"screen",seq,w,h,data} <=4Hz when changed. Binlog packets are
@@ -998,19 +1110,13 @@ const color565css = v => {
     Math.round(((n >> 5) & 63) * 255 / 63) + "," +
     Math.round((n & 31) * 255 / 31) + ")";
 };
-let screenOn = true;            // mirror toggle (default on)
+let screenOn = true;            // native screen-text toggle (default on)
 let screenStreamSent = false;   // firmware stream currently enabled by us
-const screenState = { seq: -1, w: 240, h: 135, frames: 0, texts: [], errors: 0 };
-function updateMirrorUi() {
-  const btn = $("screenToggle");
-  btn.textContent = "🖥 Screen mirror: " + (screenOn ? "on" : "off");
-  setPressed(btn, screenOn && connectedNow());
-  $("screenWrap").style.display = screenOn && connectedNow() ? "block" : "none";
-  if (!connectedNow()) $("screenState").textContent = "not connected";
-  else if (!screenOn) $("screenState").textContent = "mirror off (stream stopped)";
-  else if (!screenState.frames) $("screenState").textContent = "waiting for first frame…";
-}
+const screenState = { seq: -1, w: 240, h: 135, frames: 0, texts: [], lines: [], errors: 0 };
 function updateScreenStream() {
+  // Stream only while the Navigator is visible: the native text is the
+  // content for panel-less tools, and frames keep screenState fresh so
+  // launching one shows its screen immediately. Off = no USB overhead.
   const want = connectedNow() && currentTab === "Navigator" && screenOn &&
     !document.hidden;
   if (want && !screenStreamSent) {
@@ -1021,7 +1127,7 @@ function updateScreenStream() {
     screenStreamSent = false;
     if (connectedNow()) send("screen stream off");
   }
-  updateMirrorUi();
+  updateNavUi();
 }
 if (document.addEventListener)
   document.addEventListener("visibilitychange", updateScreenStream);
@@ -1030,111 +1136,104 @@ $("screenToggle").onclick = () => {
   updateScreenStream();
   if (screenOn && connectedNow()) send("screen get");
 };
-function renderScreenOps(ops) {
-  const cv = $("screenCanvas");
-  if (!cv.getContext) return;
-  const ctx = cv.getContext("2d");
-  if (!ctx) return;
-  const roundRectPath = o => {
-    const r = Math.max(0, Math.min(o.r || 0, o.w / 2, o.h / 2));
-    ctx.beginPath();
-    ctx.moveTo(o.x + r, o.y);
-    ctx.arcTo(o.x + o.w, o.y, o.x + o.w, o.y + o.h, r);
-    ctx.arcTo(o.x + o.w, o.y + o.h, o.x, o.y + o.h, r);
-    ctx.arcTo(o.x, o.y + o.h, o.x, o.y, r);
-    ctx.arcTo(o.x, o.y, o.x + o.w, o.y, r);
-    ctx.closePath();
-  };
-  const texts = [];
+// Extract crisp text lines from draw ops: text ops (fn14-17) grouped
+// into rows by y, segments ordered by x; images become placeholders;
+// wide short filled rects become progress bars. Shapes/pixels are
+// dropped on purpose — readable text beats a blurry scaled canvas.
+function screenLinesFromOps(ops) {
+  const items = [];
   for (const o of ops) {
-    ctx.lineWidth = 1;
-    switch (o.fn) {
-      case 99:  // SCREEN_INFO: size the canvas (CSS scales to phone width)
-        if (o.w > 0 && o.h > 0) {
-          screenState.w = o.w; screenState.h = o.h;
-          if (cv.width !== o.w) cv.width = o.w;
-          if (cv.height !== o.h) cv.height = o.h;
-        }
-        ctx.fillStyle = "#000"; ctx.fillRect(0, 0, cv.width, cv.height);
-        break;
-      case 0:
-        ctx.fillStyle = color565css(o.fg); ctx.fillRect(0, 0, cv.width, cv.height);
-        break;
-      case 1: ctx.strokeStyle = color565css(o.fg); ctx.strokeRect(o.x, o.y, o.w, o.h); break;
-      case 2: ctx.fillStyle = color565css(o.fg); ctx.fillRect(o.x, o.y, o.w, o.h); break;
-      case 3: ctx.strokeStyle = color565css(o.fg); roundRectPath(o); ctx.stroke(); break;
-      case 4: ctx.fillStyle = color565css(o.fg); roundRectPath(o); ctx.fill(); break;
-      case 5: case 6:
-        ctx.beginPath(); ctx.arc(o.x, o.y, Math.max(0, o.r), 0, Math.PI * 2);
-        if (o.fn === 5) { ctx.strokeStyle = color565css(o.fg); ctx.stroke(); }
-        else { ctx.fillStyle = color565css(o.fg); ctx.fill(); }
-        break;
-      case 7: case 8:
-        ctx.beginPath(); ctx.moveTo(o.x, o.y); ctx.lineTo(o.x2, o.y2);
-        ctx.lineTo(o.x3, o.y3); ctx.closePath();
-        if (o.fn === 7) { ctx.strokeStyle = color565css(o.fg); ctx.stroke(); }
-        else { ctx.fillStyle = color565css(o.fg); ctx.fill(); }
-        break;
-      case 9: case 10:
-        ctx.beginPath();
-        if (ctx.ellipse) ctx.ellipse(o.x, o.y, Math.max(0, o.rx), Math.max(0, o.ry), 0, 0, Math.PI * 2);
-        else ctx.arc(o.x, o.y, Math.max(0, o.rx), 0, Math.PI * 2);
-        if (o.fn === 9) { ctx.strokeStyle = color565css(o.fg); ctx.stroke(); }
-        else { ctx.fillStyle = color565css(o.fg); ctx.fill(); }
-        break;
-      case 11:
-        ctx.strokeStyle = color565css(o.fg); ctx.beginPath();
-        ctx.moveTo(o.x, o.y); ctx.lineTo(o.x1, o.y1); ctx.stroke();
-        break;
-      case 12: {  // DRAWARC
-        ctx.strokeStyle = color565css(o.fg);
-        ctx.lineWidth = Math.max(1, o.r - o.ir);
-        ctx.beginPath();
-        ctx.arc(o.x, o.y, Math.max(0, (o.r + o.ir) / 2),
-          (o.startAngle + 90) * Math.PI / 180, (o.endAngle + 90) * Math.PI / 180);
-        ctx.stroke(); ctx.lineWidth = 1;
-        break;
-      }
-      case 13:
-        ctx.strokeStyle = color565css(o.fg); ctx.lineWidth = Math.max(1, o.wd);
-        ctx.beginPath(); ctx.moveTo(o.x, o.y); ctx.lineTo(o.bx, o.by); ctx.stroke();
-        ctx.lineWidth = 1;
-        break;
-      case 14: case 15: case 16: case 17: {  // centre/right/left/print text
-        const txt = String(o.txt || "").replaceAll("\\n", "").replace(/[\r\n]/g, "");
-        if (txt) texts.push(txt);
-        const size = Math.max(1, o.size || 1);
-        const fw = size === 3 ? 13.5 : size === 2 ? 9 : 4.5 * size;
-        const bg = o.bg === o.fg ? 0 : o.bg;
-        ctx.fillStyle = color565css(bg);
-        const ox = o.fn === 15 ? txt.length * fw : o.fn === 14 ? txt.length * fw / 2 : 0;
-        ctx.fillRect(o.x - ox, o.y, txt.length * fw, size * 8);
-        ctx.fillStyle = color565css(o.fg);
-        ctx.font = (size * 8) + "px monospace";
-        ctx.textBaseline = "top";
-        ctx.textAlign = o.fn === 14 ? "center" : o.fn === 15 ? "right" : "left";
-        ctx.fillText(txt, o.x, o.y);
-        break;
-      }
-      case 18: {  // DRAWIMAGE: placeholder, never fetched over USB
-        const name = String(o.file || "image").split("/").pop() || "image";
-        const w = Math.min(cv.width, Math.max(64, name.length * 7 + 16)), h = 30;
-        const x = o.center === 1 ? Math.max(0, (cv.width - w) / 2) : o.x;
-        const y = o.center === 1 ? Math.max(0, (cv.height - h) / 2) : o.y;
-        ctx.strokeStyle = "#22c55e"; ctx.fillStyle = "#0e1620";
-        ctx.fillRect(x, y, w, h); ctx.strokeRect(x, y, w, h);
-        ctx.fillStyle = "#9fb0c0"; ctx.font = "10px monospace";
-        ctx.textBaseline = "top"; ctx.textAlign = "left";
-        ctx.fillText("🖼 " + name, x + 6, y + 9);
-        texts.push("[image " + name + "]");
-        break;
-      }
-      case 19: ctx.fillStyle = color565css(o.fg); ctx.fillRect(o.x, o.y, 1, 1); break;
-      case 20: ctx.fillStyle = color565css(o.fg); ctx.fillRect(o.x, o.y, 1, o.h); break;
-      case 21: ctx.fillStyle = color565css(o.fg); ctx.fillRect(o.x, o.y, o.w, 1); break;
+    if (o.fn >= 14 && o.fn <= 17) {
+      const txt = String(o.txt || "").replaceAll("\\n", " ").replace(/[\r\n]+/g, " ").trim();
+      if (!txt) continue;
+      const size = Math.max(1, o.size || 1);
+      const approxW = txt.length * (size === 3 ? 13.5 : size === 2 ? 9 : 4.5 * size);
+      const x = o.fn === 14 ? o.x - approxW / 2 : o.fn === 15 ? o.x - approxW : o.x;
+      items.push({ y: o.y || 0, x, size, fg: o.fg, bg: o.bg, txt });
+    } else if (o.fn === 18) {
+      const name = String(o.file || "image").split("/").pop() || "image";
+      items.push({ y: o.y || 0, x: o.x || 0, size: 1, fg: null, bg: null,
+        txt: "🖼 " + name });
+    } else if (o.fn === 2 && o.w >= 24 && o.h >= 4 && o.h <= 16 &&
+               o.w < screenState.w && o.y > 20) {
+      items.push({ y: o.y || 0, x: o.x || 0, size: 1, bar: Math.min(100,
+        Math.round(o.w / Math.max(1, screenState.w) * 100)) });
     }
   }
-  screenState.texts = texts;
+  items.sort((a, b) => a.y - b.y || a.x - b.x);
+  const lines = [];
+  for (const it of items) {
+    const last = lines[lines.length - 1];
+    const tol = Math.max(5, (it.size || 1) * 5);
+    if (last && Math.abs(it.y - last.y) <= tol && !it.bar && !last.bar) {
+      last.segments.push(it);
+      last.size = Math.max(last.size, it.size || 1);
+    } else if (it.bar) {
+      if (!lines.some(l => l.bar && Math.abs(l.y - it.y) <= 5))
+        lines.push({ y: it.y, size: 1, bar: it.bar, segments: [] });
+    } else {
+      lines.push({ y: it.y, size: it.size || 1, segments: [it] });
+    }
+  }
+  for (const l of lines) {
+    l.segments.sort((a, b) => a.x - b.x);
+    // Drop exact duplicate segments (redrawn text in one frame).
+    l.segments = l.segments.filter((seg, i) =>
+      i === 0 || seg.txt !== l.segments[i - 1].txt);
+    l.text = l.bar ? "" : l.segments.map(seg => seg.txt).join("  ");
+  }
+  return lines.filter((l, i) => l.bar || (l.text &&
+    (i === 0 || l.text !== lines[i - 1].text))).slice(0, 40);
+}
+function segStyle(seg) {
+  // Bright bg (highlight/header bar) -> dark text on a colored chip.
+  // Dark bg -> fg color, unless fg is near-black (invisible on dark).
+  const lum = v => { const n = Number(v) || 0;
+    return 0.299 * ((n >> 11) & 31) / 31 + 0.587 * ((n >> 5) & 63) / 63 +
+           0.114 * (n & 31) / 31; };
+  if (seg.bg !== null && seg.bg !== undefined && seg.bg !== seg.fg && lum(seg.bg) > 0.35)
+    return { chip: true, background: color565css(seg.bg),
+      color: lum(seg.fg) > 0.6 ? "#fff" : "#052e12" };
+  if (seg.fg === null || seg.fg === undefined || lum(seg.fg) < 0.12) return {};
+  return { color: color565css(seg.fg) };
+}
+function renderScreenText() {
+  const box = $("screenLines");
+  box.innerHTML = "";
+  if (!screenState.lines.length) {
+    const div = document.createElement("div");
+    div.className = "status";
+    div.textContent = screenState.frames
+      ? "Tool screen has no text right now — Back/Home above still drive it."
+      : "Waiting for the tool screen…";
+    box.appendChild(div);
+    return;
+  }
+  screenState.lines.forEach((l, i) => {
+    const div = document.createElement("div");
+    div.className = "screenline" + (i === 0 && !l.bar ? " head" : "");
+    if (l.size >= 3) div.style.fontSize = "24px";
+    else if (l.size === 2) div.style.fontSize = "20px";
+    if (l.bar) {
+      const bar = document.createElement("div");
+      bar.className = "screenbar";
+      const fill = document.createElement("div");
+      fill.style.width = l.bar + "%";
+      bar.appendChild(fill);
+      div.appendChild(bar);
+    } else {
+      for (const seg of l.segments) {
+        const span = document.createElement("span");
+        const st = segStyle(seg);
+        span.className = "seg" + (st.chip ? " chip" : "");
+        if (st.color) span.style.color = st.color;
+        if (st.background) span.style.background = st.background;
+        span.textContent = seg.txt;
+        div.appendChild(span);
+      }
+    }
+    box.appendChild(div);
+  });
 }
 function handleScreen(j, force) {
   if (!j || j.ok === false) {
@@ -1147,21 +1246,17 @@ function handleScreen(j, force) {
   let bytes;
   try { bytes = b64decodeBytes(j.data || ""); }
   catch { $("screenState").textContent = "screen: bad base64 frame"; return; }
-  const cv = $("screenCanvas");
-  if (j.w > 0 && j.h > 0) {
-    screenState.w = j.w; screenState.h = j.h;
-    if (cv.width !== j.w) cv.width = j.w;
-    if (cv.height !== j.h) cv.height = j.h;
-  }
+  if (j.w > 0 && j.h > 0) { screenState.w = j.w; screenState.h = j.h; }
   const { ops, errors } = parseBinlog(bytes);
-  renderScreenOps(ops);
+  screenState.lines = screenLinesFromOps(ops);
+  screenState.texts = screenState.lines.filter(l => l.text).map(l => l.text);
+  renderScreenText();
   if (seq !== null) screenState.seq = Math.max(screenState.seq, seq);
   screenState.frames++;
   screenState.errors += errors;
-  $("screenState").textContent = "seq " + (seq === null ? "?" : seq) + " · " +
-    screenState.w + "×" + screenState.h + " · frame " + screenState.frames +
-    (demoBoard ? " · DEMO" : "");
-  updateMirrorUi();
+  $("screenState").textContent = "screen text · seq " + (seq === null ? "?" : seq) +
+    " · frame " + screenState.frames + (demoBoard ? " · DEMO" : "");
+  updateNavUi();
 }
 
 // ---- dedicated tool panels ----
@@ -1184,27 +1279,13 @@ function effectiveTool() {
   if (toolState.running && TOOLS[toolState.tool]) return toolState.tool;
   return MENU_TOOL_PANELS[menuRunning] || "";
 }
-function updateToolUi() {
-  const eff = effectiveTool();
-  for (const [name, t] of Object.entries(TOOLS)) {
-    setPressed($(t.btn), eff === name && connectedNow());
-    $(t.panel).style.display = eff === name && connectedNow() ? "block" : "none";
-  }
-  setPressed($("toolStop"), connectedNow() && !eff);
-  const hint = toolState.hint ? " " + toolState.hint : "";
-  $("toolState").textContent = !connectedNow()
-    ? "Not connected."
-    : eff
-      ? "▶ " + TOOLS[eff].label + " running — detector stopped (radio has one owner)." + hint
-      : menuRunning
-        ? "▶ " + menuRunning + " running (no dedicated panel — use the screen mirror)." + hint
-        : "No tool running. Starting a panel stops the detector — the radio has one owner at a time." + hint;
-}
 function resetScreenToolUi() {
   screenStreamSent = false;
   screenState.seq = -1; screenState.frames = 0; screenState.texts = [];
+  screenState.lines = [];
   toolState.tool = ""; toolState.running = false; toolState.hint = "";
-  toolState.data = {}; waterfallRows = 0; menuRunning = "";
+  toolState.data = {}; waterfallRows = 0; menuRunning = ""; navPath = [];
+  renderScreenText();
 }
 function startTool(name) { send("tool start " + name); }
 for (const [name, t] of Object.entries(TOOLS))
@@ -1365,14 +1446,14 @@ function handleToolEvent(j) {
     scanRunning = false; updateScanUi();   // arbitration: detector stopped
     TOOL_RENDERERS[j.tool](j);
   }
-  updateToolUi(); updateMirrorUi();
+  updateNavUi();
 }
 function handleToolReply(j) {
   resolvePending(j);
   if (!j.ok) {
     toolState.hint = j.error || j.hint || "";
     log("error: " + (j.error || "tool command failed"), "err");
-    updateToolUi();
+    updateNavUi();
     return;
   }
   if (j.hint) toolState.hint = j.hint;
@@ -1383,7 +1464,7 @@ function handleToolReply(j) {
   }
   if (j.tool === "sdr" && typeof j.freqMHz === "number")
     $("sdrFreq").textContent = j.freqMHz.toFixed(2) + " MHz";
-  updateToolUi(); updateMirrorUi();
+  updateNavUi();
 }
 
 // ---- Files ----
@@ -1869,7 +1950,7 @@ function demoSelect(n) {
   demoMenuChanged();
 }
 
-// ---- demo screen mirror + tool panels (simulated, clearly fake) ----
+// ---- demo tool-screen frames + tool panels (simulated, clearly fake) ----
 function demoPkt(fn, fields, extra) {
   const tail = extra ? (typeof extra === "string"
     ? new TextEncoder().encode(extra) : extra) : new Uint8Array(0);

@@ -93,20 +93,20 @@ so it can channel-hop and scan full-time.
 4b. **Full phone page (Phase 2).** The phone is the only screen and
    controls everything over USB; compute-heavy work is offloaded to the
    phone. Tabs: **Detector** (scan/hunt + history/stats/export, GPS
-   tagging, HIGH alerts, hunt RSSI graph), **Navigator** (live menu
-   mirror, tap to launch, live device-screen mirror, dedicated
-   SDR/Channel/Sniffer/Evil Portal/BLE tool panels), **Files**
+   tagging, HIGH alerts, hunt RSSI graph), **Navigator** (ONE unified view: breadcrumb + menu, swapping in
+   place to a dedicated SDR/Channel/Sniffer/Evil Portal/BLE/Detector
+   panel or crisp native tool-screen text), **Files**
    (LittleFS/SD browse, edit, upload/download, rename/delete/mkdir),
    **System** (sys info, settings — screen-related ones in a collapsed
    "Screen settings (no display on this device)" section, since this
-   board has no display; theme colors there still drive the screen
-   mirror — saved WiFi, AP + AP-login creds, reboot),
+   board has no display; theme colors there still tint the tool-screen
+   text — saved WiFi, AP + AP-login creds, reboot),
    **Terminal** (raw CLI + history). Demo mode simulates the whole
    board (menus/files/settings/sys), so every tab is testable with no
    hardware: `?demo=1`.
    - **Boot:** this board now boots to the **main menu**
      (`startupApp=""` board default) instead of sitting in the AP
-     config page Esc-wait, so the Navigator mirror is live at plug-in.
+     config page Esc-wait, so the Navigator is live at plug-in.
      A `startupApp` saved in `/bruce.conf` still overrides.
    - **Navigator:** `loopOptions()` publishes a thread-safe snapshot
      (seq/type/title/index/labels/enabled/selected/active/running) on
@@ -136,13 +136,21 @@ so it can channel-hop and scan full-time.
      graph over the last 60 s. **Future candidates:** raw scan
      streaming with phone-side signature matching, SDR FFT waterfall
      rendering, pcap analysis on the phone.
-   - **Screen mirror + tool panels (Navigator):** the board display
-     is mirrored live under the menu: `screen stream on|off` /
-     `screen get` stream the tft_logger draw-call binlog (same bytes
-     the WebUI `/getscreen` serves), base64 in
+   - **Unified Navigator + tool panels:** one card — breadcrumb /
+     title / state / radio-owner header, one control bar
+     (Back/Home/Refresh, plus Stop for panels and a Screen-text
+     toggle for panel-less tools), and one content area that swaps
+     in place: menu list while browsing, the dedicated panel while
+     its tool runs, a Detector link panel while the detector runs,
+     otherwise the tool's screen as **crisp native HTML text lines**
+     parsed page-side from the tft_logger draw-call binlog
+     (`screen stream on|off` / `screen get`, same bytes the WebUI
+     `/getscreen` serves, base64 in
      `{"ev":"screen","seq":n,"w":W,"h":H,"data":"<b64 binlog>"}`,
-     ≤4 Hz and only when the frame changed; the page renders it to a
-     canvas (Navigator tab only, pauses when the tab is hidden).
+     ≤4 Hz, only when changed, Navigator tab only, pauses when the
+     tab is hidden). No scaled-canvas mirror: text ops are grouped
+     into rows, images become placeholders, wide short rects become
+     progress bars, shapes/pixels are dropped.
      Dedicated panels (`tool start <sdr|channel|sniffer|evilportal|ble>`,
      `tool stop`, `tool status`, `tool set freq_up|freq_down <steps>`
      for SDR; unsolicited `{"ev":"tool",...}` ~2 Hz, SDR up to 5 Hz)
@@ -158,12 +166,14 @@ so it can channel-hop and scan full-time.
      selecting a menu tool stops any panel except navigation / the
      path into the armed sdr/evilportal tool. Stop tool / Back
      returns to the parent menu.
-   - **Mirror/panel limits (honest):** the mirror is draw calls, not
-     pixels — images drawn on-device (binlog fn18) show as
-     placeholders (not fetched over USB), and if tft logging was off
-     the log holds only SCREEN_INFO until the next redraw. Text
-     entry inside tools (on-screen keyboard, file picker) is visible
-     in the mirror but not typeable from the page yet. The Sniffer
+   - **Screen-text/panel limits (honest):** native text is draw
+     calls, not pixels — images drawn on-device (binlog fn18) show
+     as placeholders (not fetched over USB), purely graphical
+     screens (graphs drawn as shapes) show little or no text, and
+     if tft logging was off the log holds only SCREEN_INFO until
+     the next redraw. Text entry inside tools (on-screen keyboard,
+     file picker) is readable as text but not typeable from the
+     page yet. The Sniffer
      panel is counters only (packets/EAPOL/handshakes/deauth/
      beacons) — **no pcap**; pcap capture stays with the Bruce
      Sniffer tool. Evil Portal captured credentials are masked per
@@ -180,8 +190,8 @@ so it can channel-hop and scan full-time.
    | Capability | Phone page (USB) | AP config page (radio) |
    |---|---|---|
    | Detector live data/hunt | yes, while scanning full-time | no (starting detector stops it) |
-   | Menu navigation / launch tools | yes (mirror + inject, Back = one level, Home = main) | partial remote |
-   | Device-screen mirror | yes (binlog, ≤4 Hz, Navigator tab) | yes (`/getscreen`) |
+   | Menu navigation / launch tools | yes (unified view + inject, Back = one level, Home = main) | partial remote |
+   | Tool screen | yes (native text from binlog, ≤4 Hz, Navigator tab) | yes (canvas `/getscreen`) |
    | Tool panels (SDR/Channel/Sniffer/Evil Portal/BLE) | yes (see limits) | no |
    | Files browse/edit/upload | yes | yes |
    | Settings / WiFi / AP creds | yes | yes |
@@ -308,7 +318,7 @@ tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
   hunt, combined Start/Stop toggle, tooltips on hover/touch/`? Tips`,
   Main Menu + Back display filtering with firmware-index mapping,
   demo Back/Home one-level semantics, SquachBruce branding, collapsed
-  screen settings, screen mirror + tool panels,
+  screen settings, unified Navigator + tool panels,
   tabs/navigator/files/system/terminal against the demo board, history
   export, byte-exact commands), and protocol conformance extracted
   from the C++ source at test time.
@@ -341,8 +351,8 @@ tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
    Or try every tab first with no board: open `?demo=1` / tap **Demo**.
    Tabs: Detector / Navigator (tap items directly — no Up/Down/Select
    buttons needed; e.g. tap WiFi, then Sniffer, and watch arbitration;
-   Back returns one level, Home to main; screen mirror + tool panels
-   below the menu) / Files (edit notes.txt, save) / System (load settings,
+   Back returns one level, Home to main; the same view becomes
+   the tool panel / native screen text) / Files (edit notes.txt, save) / System (load settings,
    save) / Terminal (`sys info`, `menu get`).
 3. Or from any computer terminal: open the CDC port at 115200 and type
    `detector start`, then watch JSON events; `detector list` any time.
@@ -366,7 +376,7 @@ tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
   stops it automatically (arbitration above), and `detector start` is
   refused while a menu tool runs. Back/Home from the Navigator, or
   `detector stop`, hands the radio back.
-- Navigator mirrors menus *and* the device screen (binlog draw
+- Navigator is one unified view (menu / panel / native tool-screen text from binlog draw
   calls, ≤4 Hz; on-device images are placeholders), and five tools
   have dedicated panels — but text entry inside tools (on-screen
   keyboard, file picker) is visible, not typeable from the page yet.

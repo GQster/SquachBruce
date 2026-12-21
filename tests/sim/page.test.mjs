@@ -1224,7 +1224,7 @@ test("binlog parser: fn codes, signed coords, image/text/pixel, unknown+truncate
   assert.deepEqual([...resync.ops.map(o => o.fn)], [0]);
 });
 
-test("screen mirror: frame renders to canvas, image placeholder, stale seq dropped, get forces", async t => {
+test("tool-screen text: frame parses to crisp native lines, image placeholder, stale seq dropped, get forces", async t => {
   const p = await connected(t);
   await p.els.tabNavigator.click(); await tick();
   const frame = screenFrame(5, [
@@ -1232,16 +1232,21 @@ test("screen mirror: frame renders to canvas, image placeholder, stale seq dropp
     pkt(19, [3, 4, 0x07E0]),
   ]);
   await p.feed(frame + "\n");
-  assert.equal(p.els.screenCanvas.width, 240);
-  assert.equal(p.els.screenCanvas.height, 135);
+  assert.equal(p.api.screenState.w, 240);
+  assert.equal(p.api.screenState.h, 135);
   assert.equal(p.api.screenState.frames, 1);
-  assert.ok(p.api.screenState.texts.includes("Sniffer"));
-  const calls = p.els.screenCanvas.getContext().calls;
-  assert.ok(calls.some(c => c[0] === "fillText" && /Sniffer/.test(c[1])));
-  assert.ok(calls.some(c => c[0] === "fillText" && /logo\.png/.test(c[1])),
+  assert.ok(p.api.screenState.texts.some(x => /Sniffer/.test(x)),
+    "header text extracted: " + p.api.screenState.texts.join("|"));
+  assert.ok(p.api.screenState.texts.some(x => /logo\.png/.test(x)),
     "fn18 placeholder labelled, not fetched");
-  assert.match(p.els.screenState.textContent, /seq 5 · 240×135 · frame 1/);
-  assert.equal(p.els.screenWrap.style.display, "block");
+  // rendered as native HTML lines (crisp), not a scaled canvas
+  const lineTexts = p.els.screenLines.children.map(d =>
+    d.children.map(c => c.textContent).join(" "));
+  assert.ok(lineTexts.some(x => /Sniffer/.test(x)), lineTexts.join("|"));
+  assert.ok(lineTexts.some(x => /logo\.png/.test(x)), lineTexts.join("|"));
+  assert.match(p.els.screenState.textContent, /screen text · seq 5 · frame 1/);
+  // browsing a menu: menu list is the content, screen text stays hidden
+  assert.equal(p.els.navScreen.style.display, "none");
   // log carries a summary, not the base64 payload
   assert.match(p.logText(), /\[screen seq=5 240x135 b64 \d+ chars\]/);
   // stale + duplicate streamed frames dropped
@@ -1275,25 +1280,25 @@ test("screen stream lifecycle: on in Navigator, off leaving/toggle/disconnect", 
   p.device.sent.length = 0;
   await p.els.tabNavigator.click(); await tick();
   assert.ok(p.device.sentText().includes("screen stream on\n"));
-  // toggle off: stream off + mirror hidden; toggle on: stream on + get
+  // toggle off: stream off; toggle on: stream on + get
   p.device.sent.length = 0;
   await p.els.screenToggle.click(); await tick();
   assert.deepEqual(p.device.sentText(), ["screen stream off\n"]);
-  assert.equal(p.els.screenWrap.style.display, "none");
-  assert.match(p.els.screenToggle.textContent, /mirror: off/);
+  assert.equal(p.els.navScreen.style.display, "none");
+  assert.match(p.els.screenToggle.textContent, /Screen text: off/);
   assert.doesNotMatch(p.els.screenToggle.className, /state-on/);
   p.device.sent.length = 0;
   await p.els.screenToggle.click(); await tick();
   assert.deepEqual(p.device.sentText(), ["screen stream on\n", "screen get\n"]);
-  assert.equal(p.els.screenWrap.style.display, "block");
-  // disconnect resets mirror/tool state without sending
+  assert.match(p.els.screenToggle.textContent, /Screen text: on/);
+  // disconnect resets screen/tool state without sending
   await p.feed(screenFrame(1) + "\n");
   assert.equal(p.api.screenState.frames, 1);
   p.device.sent.length = 0;
   p.listeners.disconnect({ device: p.device }); await tick();
   assert.deepEqual(p.device.sentText(), []);
   assert.equal(p.api.screenState.frames, 0);
-  assert.equal(p.els.screenWrap.style.display, "none");
+  assert.equal(p.els.navScreen.style.display, "none");
   assert.match(p.els.screenState.textContent, /not connected/);
 });
 
@@ -1363,7 +1368,7 @@ test("tool panels: buttons send start/stop/set; events auto-show + render per to
   assert.equal(p.els.toolPanelBle.style.display, "none");
   assert.doesNotMatch(p.els.toolBle.className, /state-on/);
   assert.match(p.els.toolState.textContent, /No tool running/);
-  assert.match(p.els.toolStop.className, /state-on/);
+  assert.equal(p.els.toolStop.style.display, "none", "Stop only in control bar while a panel runs");
 });
 
 test("tool replies: status/start arbitration + hint, error surfaced", async t => {
@@ -1389,12 +1394,13 @@ test("tool replies: status/start arbitration + hint, error surfaced", async t =>
   assert.match(p.els.menuState.textContent, /running: Evil Portal/);
 });
 
-test("demo panels: mirror + every panel streams, arbitration, stop returns to menu", async t => {
+test("demo panels: unified view + every panel streams, arbitration, stop returns to menu", async t => {
   const p = await demoPage(t);
   await p.els.tabNavigator.click(); await tick();
   assert.ok(p.api.screenState.frames >= 1, "demo screen frame received");
-  assert.ok(p.api.screenState.texts.includes("WiFi"), "mirror shows demo menu");
-  assert.equal(p.els.screenWrap.style.display, "block");
+  assert.ok(p.api.screenState.texts.some(x => /WiFi/.test(x)), "screen text has demo menu");
+  assert.equal(p.els.menuList.style.display, "block", "menu is the unified content");
+  assert.equal(p.els.navScreen.style.display, "none");
   // WiFi submenu: UI filters Main Menu, device screen still draws it
   await p.els.menuList.children[0].click(); await tick();
   assert.ok(!p.els.menuList.children.some(b => /Main Menu/.test(b.textContent)));
@@ -1418,9 +1424,9 @@ test("demo panels: mirror + every panel streams, arbitration, stop returns to me
   await runPanel("toolSdr", "toolPanelSdr", 1000, () => {
     assert.equal(p.els.sdrFreq.textContent, "433.92 MHz");
     assert.match(p.els.sdrStatus.textContent, /128 bins · peak \d+% · waterfall [1-9]\d* rows · DEMO/);
-    assert.ok(p.api.screenState.texts.some(x => /MHz/.test(x)), "mirror shows SDR screen");
-    assert.ok(p.api.screenState.texts.some(x => /\[image logo\.png\]/.test(x)),
-      "mirror image placeholder");
+    assert.ok(p.api.screenState.texts.some(x => /MHz/.test(x)), "screen text has SDR freq");
+    assert.ok(p.api.screenState.texts.some(x => /logo\.png/.test(x)),
+      "screen-text image placeholder");
   });
   // freq +/- through tool set
   await p.els.toolSdr.click(); await tick();
@@ -1596,4 +1602,79 @@ test("system: screen settings collapsed by default, expandable, still work", asy
   assert.equal(p.api.demoBoard.cfg.bright, 55);
   assert.equal(p.api.demoBoard.cfg.dimmerSet, 30);
   assert.equal(p.api.demoBoard.cfg.priColor, 0x07E0);
+});
+
+test("navigator unified: one card, breadcrumb, content swaps menu->panel/native/detector, back one level", async t => {
+  // Structure: single navCard, no separate mirror/tools cards, no canvas mirror.
+  assert.match(html, /id="navCard"/);
+  assert.doesNotMatch(html, /screenCanvas|screenCard|toolsCard|Screen mirror/);
+  const navSection = html.slice(html.indexOf('id="panelNavigator"'),
+    html.indexOf('id="panelFiles"'));
+  for (const id of ["navCrumb", "menuTitle", "menuState", "navRadio",
+      "navBack", "navHome", "menuRefresh", "toolStop", "screenToggle",
+      "menuList", "toolLaunch", "toolPanelSdr", "toolPanelDetector", "navScreen"])
+    assert.ok(navSection.includes(`id="${id}"`), id + " inside unified Navigator");
+
+  const p = await demoPage(t);
+  await p.els.tabNavigator.click(); await tick();
+  assert.equal(p.els.navCrumb.textContent, "Main Menu");
+  assert.equal(p.els.menuTitle.textContent, "Main Menu");
+  assert.match(p.els.menuState.textContent, /browsing/);
+  assert.equal(p.els.menuList.style.display, "block");
+  assert.equal(p.els.toolLaunch.style.display, "flex");
+
+  // descend: breadcrumb grows, menu swaps in place
+  const clickLabel = async label => {
+    const b = p.els.menuList.children.find(x => x.textContent.includes(label));
+    assert.ok(b, label + " in menu: " +
+      p.els.menuList.children.map(x => x.textContent).join());
+    await b.click(); await tick();
+  };
+  await clickLabel("Bluetooth");
+  assert.equal(p.els.navCrumb.textContent, "Main Menu › Bluetooth");
+  assert.equal(p.els.menuTitle.textContent, "Bluetooth");
+
+  // panel-less tool: SAME content area becomes native screen text
+  await clickLabel("BLE Spam");
+  assert.equal(p.els.menuTitle.textContent, "BLE Spam");
+  assert.equal(p.els.navCrumb.textContent, "Main Menu › Bluetooth › BLE Spam");
+  assert.match(p.els.menuState.textContent, /running: BLE Spam/);
+  assert.equal(p.els.menuList.style.display, "none");
+  assert.equal(p.els.toolLaunch.style.display, "none");
+  assert.equal(p.els.navScreen.style.display, "block");
+  assert.equal(p.els.screenToggle.style.display, "");
+  const lines = p.els.screenLines.children.map(d =>
+    d.children.map(c => c.textContent).join(" "));
+  assert.ok(lines.some(x => /BLE Spam/.test(x)), lines.join("|"));
+  assert.ok(lines.some(x => /running/.test(x)), lines.join("|"));
+
+  // Back = exactly one level (parent menu), breadcrumb shrinks
+  await p.els.navBack.click(); await tick();
+  assert.equal(p.els.menuTitle.textContent, "Bluetooth");
+  assert.equal(p.els.navCrumb.textContent, "Main Menu › Bluetooth");
+  assert.equal(p.els.menuList.style.display, "block");
+  assert.equal(p.els.navScreen.style.display, "none");
+
+  // dedicated panel swaps into the same content area
+  await clickLabel("BLE Scan");
+  assert.equal(p.els.toolPanelBle.style.display, "block");
+  assert.equal(p.els.menuList.style.display, "none");
+  assert.equal(p.els.toolStop.style.display, "");
+  assert.match(p.els.navRadio.textContent, /radio: BLE Scan/);
+  await p.els.navBack.click(); await tick();
+  assert.equal(p.els.menuTitle.textContent, "Bluetooth");
+  assert.equal(p.els.toolPanelBle.style.display, "none");
+
+  // Home from deep: straight to Main Menu, breadcrumb resets
+  await p.els.navHome.click(); await tick();
+  assert.equal(p.els.menuTitle.textContent, "Main Menu");
+  assert.equal(p.els.navCrumb.textContent, "Main Menu");
+
+  // Detector via menu: detector link panel in the same view
+  await clickLabel("WiFi");
+  await clickLabel("Detector");
+  assert.equal(p.els.toolPanelDetector.style.display, "block");
+  assert.match(p.els.navRadio.textContent, /Detector scanning/);
+  await p.els.navDetectorGo.click(); await tick();
+  assert.equal(p.api.currentTab, "Detector");
 });

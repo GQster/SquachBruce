@@ -1,5 +1,5 @@
 // Offline cache for the SquachBruce phone page (GitHub Pages hosting).
-const CACHE = "bruce-detector-v8";
+const CACHE = "bruce-detector-v9";
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(["./", "./index.html", "./manifest.webmanifest"])).then(() => self.skipWaiting()));
 });
