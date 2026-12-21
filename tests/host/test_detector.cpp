@@ -517,10 +517,8 @@ static void testFmdnServiceDataAxon() {
     // Unknown service-data UUID first, known second: scan continues.
     auto two = concat({serviceDataAd(0x1234), serviceDataAd(0xFD5A)});
     CHECK_EQ(serviceDataUuid(two.data(), (uint8_t)two.size()), 0xFD5A);
-    // CHARACTERIZES (suspected gap): 0xFFFA OpenDroneID service data is
-    // skipped by serviceDataUuid ("their own checks") but no DroneID
-    // frame check exists in detector.cpp, so ODID-via-service-data —
-    // the standard ODID BLE form — matches nothing. See README.
+    // 0xFFFA OpenDroneID service data is skipped by serviceDataUuid
+    // ("their own checks"): extractBleRemoteId decodes it (testRemoteId).
     auto droneId = serviceDataAd(0xFFFA, {0x0D, 0x00});
     CHECK_EQ(serviceDataUuid(droneId.data(), (uint8_t)droneId.size()), 0);
     auto feaaSd = serviceDataAd(0xFEAA, {0x40});
@@ -1435,8 +1433,8 @@ static void testBleMatching() {
     CHECK_TYPE(d.type, DetectionType::TILE);
     CHECK_CONF(d.conf, Confidence::HIGH_CONF);
     CHECK_STR(d.vendor, "Tile");
-    // CHARACTERIZES (see testFmdnServiceDataAxon): OpenDroneID service
-    // data matches nothing, but the same UUID in the UUID list does.
+    // Truncated OpenDroneID service data matches nothing; a full
+    // message decodes in testRemoteId. UUID-list form still matches.
     CHECK(!runBle(pubMac, -70, serviceDataAd(0xFFFA, {0x0D}), d));
     CHECK(runBle(pubMac, -70, uuidListAd(0xFFFA), d));
     CHECK_TYPE(d.type, DetectionType::DRONE);
@@ -1545,6 +1543,216 @@ static void testAdHelpers() {
     CHECK(!uuid128Matches(le, "e8ccbb38-9532-46a8-9fe5-1814df172e6e"));
 }
 
+// ---- Remote ID (ASTM F3411 / OpenDroneID) --------------------------------------
+// Basic/Location/System vectors are the reference encoder's output
+// (opendroneid-core-c): serial 1581F5FKD229400QZ0F7, airborne at
+// 40.7484405,-73.9856644 heading 215 speed 6.25, operator live at
+// 40.7479,-73.9862 alt 12.5 m.
+static std::vector<uint8_t> hexBytes(const char *hex) {
+    std::vector<uint8_t> out;
+    for (size_t i = 0; hex[i] && hex[i + 1]; i += 2) {
+        auto v = [](char c) { return c <= '9' ? c - '0' : (c | 32) - 'a' + 10; };
+        out.push_back((uint8_t)(v(hex[i]) * 16 + v(hex[i + 1])));
+    }
+    return out;
+}
+static const char *RID_BASIC = "0212313538314635464b44323239343030515a304637000000";
+static const char *RID_LOC = "12222319fdf5b74918fcaee6d3c108bc084b080000a7470000";
+static const char *RID_SYS = "4201d8a24918109ae6d30100000000000000e9078085b50d00";
+static std::vector<uint8_t> ridPack() {
+    std::vector<uint8_t> pack = {0xF2, 25, 5};
+    for (const char *h : {RID_BASIC, RID_LOC, RID_SYS}) {
+        auto m = hexBytes(h);
+        pack.insert(pack.end(), m.begin(), m.end());
+    }
+    // Self ID (type 3): description type 0 + text.
+    std::vector<uint8_t> self(25, 0);
+    self[0] = 0x32;
+    std::memcpy(self.data() + 2, "survey flight", 13);
+    pack.insert(pack.end(), self.begin(), self.end());
+    // Operator ID (type 5).
+    std::vector<uint8_t> op(25, 0);
+    op[0] = 0x52;
+    std::memcpy(op.data() + 2, "FA3OPERATOR1", 12);
+    pack.insert(pack.end(), op.begin(), op.end());
+    return pack;
+}
+#define CHECK_NEAR(actual, expected, eps)                                        \
+    do {                                                                         \
+        g_checks++;                                                              \
+        double a_ = (actual), e_ = (expected);                                   \
+        if (a_ < e_ - (eps) || a_ > e_ + (eps)) {                                \
+            g_failures++;                                                        \
+            std::printf("FAIL [%s] %s:%d: %s == %f, expected %f\n", g_section,   \
+                        __FILE__, __LINE__, #actual, a_, e_);                    \
+        }                                                                        \
+    } while (0)
+
+static void testRemoteId() {
+    SECTION("remote id: message + pack decoding");
+    RemoteIdInfo r;
+    auto basic = hexBytes(RID_BASIC);
+    CHECK(parseRemoteIdMessages(basic.data(), basic.size(), r));
+    CHECK(r.valid && r.hasBasic);
+    CHECK_STR(r.uasId, "1581F5FKD229400QZ0F7");
+    CHECK_EQ(r.idType, 1); // serial
+    CHECK_EQ(r.uaType, 2); // multirotor
+
+    auto pack = ridPack();
+    RemoteIdInfo p;
+    CHECK(parseRemoteIdMessages(pack.data(), pack.size(), p));
+    CHECK(p.hasBasic && p.hasLocation && p.hasSystem && p.hasSelfId && p.hasOperatorId);
+    CHECK_EQ(p.status, 2); // airborne
+    CHECK_EQ(p.latE7, 407484405);
+    CHECK_EQ(p.lonE7, -739856644);
+    CHECK_NEAR(p.altitudeM, 118.0, 0.01);
+    CHECK_NEAR(p.heightM, 61.5, 0.01);
+    CHECK_EQ(p.headingDeg, 215);
+    CHECK_NEAR(p.speedMs, 6.25, 0.01);
+    CHECK_NEAR(p.vspeedMs, -1.5, 0.01);
+    CHECK_NEAR(p.timestampSec, 1834.3, 0.01);
+    CHECK_EQ(p.opLocType, 1); // live operator
+    CHECK_EQ(p.opLatE7, 407479000);
+    CHECK_EQ(p.opLonE7, -739862000);
+    CHECK_NEAR(p.opAltitudeM, 12.5, 0.01);
+    CHECK(p.systemTimestamp > 0);
+    CHECK_STR(p.selfId, "survey flight");
+    CHECK_STR(p.operatorId, "FA3OPERATOR1");
+
+    // Invalid / truncated rejection.
+    RemoteIdInfo bad;
+    CHECK(!parseRemoteIdMessages(basic.data(), 24, bad));       // truncated
+    CHECK(!parseRemoteIdMessages(nullptr, 25, bad));
+    auto badVer = basic; badVer[0] = 0x0F;                      // version 15
+    CHECK(!parseRemoteIdMessages(badVer.data(), badVer.size(), bad));
+    auto badPack = pack; badPack[2] = 9;                        // count overruns
+    CHECK(!parseRemoteIdMessages(badPack.data(), badPack.size(), bad));
+    auto badSize = pack; badSize[1] = 24;                       // single size != 25
+    CHECK(!parseRemoteIdMessages(badSize.data(), badSize.size(), bad));
+    auto badLat = hexBytes(RID_LOC);
+    badLat[8] = 0x7F;                                           // latitude way out of range
+    CHECK(!parseRemoteIdMessages(badLat.data(), badLat.size(), bad));
+    auto auth = std::vector<uint8_t>(25, 0); auth[0] = 0x22;   // auth: skipped
+    CHECK(!parseRemoteIdMessages(auth.data(), auth.size(), bad));
+    CHECK(!bad.valid);
+
+    SECTION("remote id: BLE / beacon / NAN extraction");
+    // BLE service data 0xFFFA + app code + counter + pack. Legacy adv
+    // carries one message; extended carries the pack — both must work.
+    std::vector<uint8_t> bleRest = {0x0D, 0x07};
+    bleRest.insert(bleRest.end(), pack.begin(), pack.end());
+    auto bleAd = concat({ad(0x01, {0x06}), serviceDataAd(0xFFFA, bleRest)});
+    RemoteIdInfo br;
+    CHECK(extractBleRemoteId(bleAd.data(), bleAd.size(), br));
+    CHECK_STR(br.source, "ble");
+    CHECK_STR(br.uasId, "1581F5FKD229400QZ0F7");
+    CHECK(br.hasLocation && br.hasSystem);
+    auto bleSingle = serviceDataAd(0xFFFA, concat({{0x0D, 0x00}, basic}));
+    RemoteIdInfo bs;
+    CHECK(extractBleRemoteId(bleSingle.data(), bleSingle.size(), bs));
+    CHECK(bs.hasBasic && !bs.hasLocation);
+    auto bleBad = serviceDataAd(0xFFFA, {0x0E, 0x00}); // wrong app code
+    RemoteIdInfo bb;
+    CHECK(!extractBleRemoteId(bleBad.data(), bleBad.size(), bb));
+
+    // WiFi beacon vendor IE FA:0B:BC type 0x0D.
+    std::vector<uint8_t> frame(36, 0);
+    frame[0] = 0x80;
+    auto addIe = [&](uint8_t id, const std::vector<uint8_t> &v) {
+        frame.push_back(id);
+        frame.push_back((uint8_t)v.size());
+        frame.insert(frame.end(), v.begin(), v.end());
+    };
+    addIe(0x00, {'D', 'r', 'o', 'n', 'e'});
+    std::vector<uint8_t> vsie = {0xFA, 0x0B, 0xBC, 0x0D, 0x2A};
+    vsie.insert(vsie.end(), pack.begin(), pack.end());
+    // Vendor IE length is one byte: a 5-message pack (128B) fits.
+    addIe(0xDD, vsie);
+    RemoteIdInfo wr;
+    CHECK(extractWifiBeaconRemoteId(frame.data(), frame.size(), wr));
+    CHECK_STR(wr.source, "wifi-beacon");
+    CHECK_STR(wr.uasId, "1581F5FKD229400QZ0F7");
+    CHECK_EQ(wr.latE7, 407484405);
+    // Wrong OUI: no decode.
+    auto frame2 = frame;
+    frame2[36 + 2 + 5 + 2] = 0x00; // first OUI byte of the vendor IE value
+    RemoteIdInfo w2;
+    CHECK(!extractWifiBeaconRemoteId(frame2.data(), frame2.size(), w2));
+
+    // WiFi NAN public action frame.
+    std::vector<uint8_t> nan(24, 0);
+    nan[0] = 0xD0; // action subtype
+    const uint8_t nanDst[6] = {0x51, 0x6F, 0x9A, 0x01, 0x00, 0x00};
+    std::memcpy(nan.data() + 4, nanDst, 6);
+    std::vector<uint8_t> nanBody = {0x04, 0x09, 0x50, 0x6F, 0x9A, 0x13,
+                                    0x03, 0x00, 0x00, // SDA id + length placeholder
+                                    0x88, 0x69, 0x19, 0x9D, 0x92, 0x09,
+                                    0x01, 0x00, 0x00, 0x00};
+    nanBody.push_back(0x0D);
+    nanBody.push_back(0x11); // counter
+    nanBody.insert(nanBody.end(), pack.begin(), pack.end());
+    nan.insert(nan.end(), nanBody.begin(), nanBody.end());
+    RemoteIdInfo nr;
+    CHECK(extractWifiNanRemoteId(nan.data(), nan.size(), nr));
+    CHECK_STR(nr.source, "wifi-nan");
+    CHECK_STR(nr.uasId, "1581F5FKD229400QZ0F7");
+    CHECK(nr.hasLocation);
+    auto nanBad = nan;
+    nanBad[24] = 0x7F; // not public category
+    RemoteIdInfo nb;
+    CHECK(!extractWifiNanRemoteId(nanBad.data(), nanBad.size(), nb));
+
+    SECTION("remote id: detector integration, dedupe by UAS ID, JSON");
+    resetEngine();
+    Detection d;
+    const uint8_t droneMac1[6] = {0x60, 0x60, 0x1F, 0x0A, 0x0B, 0x0C};
+    CHECK(runBle(droneMac1, -70, bleAd, d));
+    CHECK_TYPE(d.type, DetectionType::DRONE);
+    CHECK_CONF(d.conf, Confidence::HIGH_CONF);
+    CHECK_STR(d.vendor, "RemoteID");
+    CHECK(d.rid.valid);
+    upsert(d);
+    CHECK_EQ(store.size(), 1);
+    CHECK_EQ(countEvents(DetectorEvent::DETECTED), 1);
+    // Same drone, rotated BLE address, moved: one entry, MAC updated,
+    // enriched update event after the 1s throttle window.
+    const uint8_t droneMac2[6] = {0x5C, 0xE5, 0x0C, 0x1A, 0x2B, 0x3C};
+    Detection d2;
+    CHECK(runBle(droneMac2, -65, bleAd, d2));
+    d2.rid.latE7 += 10000; // moved ~111 m
+    g_fakeMillis += 1500;
+    upsert(d2);
+    CHECK_EQ(store.size(), 1);
+    CHECK(macEq(store[0].mac, droneMac2));
+    CHECK_EQ(store[0].rid.latE7, 407484405 + 10000);
+    CHECK_EQ(countEvents(DetectorEvent::DETECTED), 2);
+    // Immediate re-sighting inside throttle: no extra event.
+    upsert(d2);
+    CHECK_EQ(countEvents(DetectorEvent::DETECTED), 2);
+    // JSON carries the rid object, backward-compatible fields intact.
+    std::string j = DetectorEngine::detectionJson(store[0]).c_str();
+    CHECK(j.find("\"type\":\"DRONE\"") != std::string::npos);
+    CHECK(j.find("\"rid\":{") != std::string::npos);
+    CHECK(j.find("\"id\":\"1581F5FKD229400QZ0F7\"") != std::string::npos);
+    CHECK(j.find("\"lat\":40.7494405") != std::string::npos);
+    CHECK(j.find("\"opLat\":40.7479000") != std::string::npos);
+    CHECK(j.find("\"operatorId\":\"FA3OPERATOR1\"") != std::string::npos);
+    CHECK(j.find("\"source\":\"ble\"") != std::string::npos);
+    // Non-drone JSON has no rid key.
+    Detection plain = mkDet(droneMac1, DetectionType::FLOCK, Confidence::HIGH_CONF, -50);
+    CHECK(std::string(DetectorEngine::detectionJson(plain).c_str()).find("rid") == std::string::npos);
+    // Hunt follows the latest address.
+    DetectorEngine::instance().hunt(droneMac2);
+    noteHunt(droneMac2, -60);
+    CHECK(huntSeen);
+    // Expiry still applies.
+    g_fakeMillis += 61000;
+    expireStale();
+    CHECK_EQ(store.size(), 0);
+    CHECK_EQ(countEvents(DetectorEvent::LOST), 1);
+}
+
+
 int main() {
     testOui();
     testTableInvariants();
@@ -1569,6 +1777,7 @@ int main() {
     testWifiRxCb();
     testBleMatching();
     testAdHelpers();
+    testRemoteId();
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

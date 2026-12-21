@@ -63,6 +63,17 @@ DEFAULT_SCENARIO = {
         {"atMs": 1500, "mac": "00:25:DF:AA:BB:CC", "type": "AXON",
          "conf": "high", "rssi": -64, "ch": 0, "ble": True,
          "name": "Axon Body 3", "vendor": "Axon"},
+        {"atMs": 1800, "mac": "60:60:1F:0A:0B:0C", "type": "DRONE",
+         "conf": "high", "rssi": -70, "ch": 0, "ble": True,
+         "name": "1581F5FKD229400QZ0F7", "vendor": "RemoteID",
+         "rid": {"source": "ble", "id": "1581F5FKD229400QZ0F7",
+                 "idType": 1, "uaType": 2, "selfId": "demo survey flight",
+                 "operatorId": "FA3OPERATOR1", "status": 2,
+                 "lat": 40.7484405, "lon": -73.9856644, "altM": 118.0,
+                 "heightM": 61.5, "headingDeg": 215, "speedMs": 6.25,
+                 "vspeedMs": -1.5, "timestampSec": 1834.3, "opLocType": 1,
+                 "opLat": 40.7479, "opLon": -73.9862, "opAltM": 12.5,
+                 "systemTimestamp": 230000000}},
         {"atMs": 2200, "mac": "DE:AD:BE:EF:00:01", "type": "HACKER",
          "conf": "med", "rssi": -77, "ch": 1, "ble": False,
          "name": "pwnagotchi", "vendor": "", "lostAfterMs": 20000},
@@ -186,7 +197,7 @@ class BoardSimulator:
 
     # ---- JSON shapes (field order exactly as firmware) ----
     def _detection_obj(self, d):
-        return {
+        obj = {
             "mac": d["mac"], "type": d["type"], "conf": d["conf"],
             "rssi": int(d["rssi"]), "peak": int(d["peak"]),
             "ch": int(d["ch"]), "ble": bool(d["ble"]),
@@ -194,6 +205,9 @@ class BoardSimulator:
             "seen": int(d["seen"]),
             "ageMs": max(0, self.now_ms - d["lastSeenMs"]),
         }
+        if d.get("rid"):
+            obj["rid"] = d["rid"]  # conditional, like firmware rid.valid
+        return obj
 
     def status_json(self):
         obj = {
@@ -227,6 +241,13 @@ class BoardSimulator:
         """Insert/refresh one detection now (upsert). Returns event lines."""
         key = (det["mac"].upper(), det["type"])
         lines = []
+        # Drones dedupe by Remote ID UAS ID across rotating addresses.
+        rid_id = (det.get("rid") or {}).get("id")
+        if det["type"] == "DRONE" and rid_id:
+            for k, d in self._store.items():
+                if d["type"] == "DRONE" and (d.get("rid") or {}).get("id") == rid_id:
+                    key = k
+                    break
         if key in self._store:
             d = self._store[key]
             d["rssi"] = (d["rssi"] * 3 + det["rssi"]) // 4   # smoothing
@@ -241,6 +262,14 @@ class BoardSimulator:
                 d["vendor"] = det["vendor"]
             if CONF_ORDER[det["conf"]] > CONF_ORDER[d["conf"]]:
                 d["conf"] = det["conf"]
+            if det.get("rid"):
+                moved = (d.get("rid") or {}).get("lat") != det["rid"].get("lat")
+                d["rid"] = det["rid"]
+                d["mac"] = det["mac"].upper()
+                if moved:
+                    ev = self._event("detect", d)
+                    if ev:
+                        lines.append(ev)
         else:
             if len(self._store) >= MAX_DETECTIONS:
                 victim = min(self._store.values(),

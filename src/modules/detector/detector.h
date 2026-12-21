@@ -15,6 +15,7 @@
 #pragma once
 
 #include "detector_types.h"
+#include "remote_id.h"
 #include <Arduino.h>
 #include <functional>
 #include <vector>
@@ -32,6 +33,8 @@ struct Detection {
     uint32_t firstSeenMs = 0;
     uint32_t lastSeenMs = 0;
     uint32_t sightings = 0;
+    RemoteIdInfo rid;        // decoded Remote ID, valid only for DRONE
+    uint32_t ridEmitMs = 0;  // last enriched-update event (throttle)
 };
 
 enum class DetectorMode : uint8_t { STOPPED, FIXED_CHANNEL, FULL_SCAN };

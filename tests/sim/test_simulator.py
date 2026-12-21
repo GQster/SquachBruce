@@ -278,9 +278,9 @@ class TestScriptedScenario(unittest.TestCase):
         events = jlines(s.advance(3000))
         detects = [e for e in events if e["ev"] == "detect"]
         self.assertEqual([d["type"] for d in detects],
-                         ["FLOCK", "AIRTAG", "CAMERA", "AXON", "HACKER"])
+                         ["FLOCK", "AIRTAG", "CAMERA", "AXON", "DRONE", "HACKER"])
         self.assertEqual(json.loads(
-            s.handle_line("detector status")[0])["count"], 5)
+            s.handle_line("detector status")[0])["count"], 6)
         later = jlines(s.advance(25000))         # HACKER lostAfterMs=20000
         self.assertIn("lost", [e["ev"] for e in later])
 

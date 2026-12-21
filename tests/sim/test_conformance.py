@@ -97,12 +97,30 @@ class TestFirmwareSchemas(unittest.TestCase):
         fw_keys = json_keys_in_order(body)
         s = started_sim()
         d = json.loads(s.handle_line("detector list")[0])["detections"][0]
-        self.assertEqual(list(d.keys()), fw_keys)
+        # rid is conditional (only Remote ID drones carry it).
+        self.assertEqual(fw_keys[-1], "rid")
+        self.assertIn('if (d.rid.valid) j += ",\\"rid\\":', body)
+        self.assertEqual(list(d.keys()), fw_keys[:-1])
         for k in ("mac", "type", "conf", "name", "vendor"):
             self.assertIsInstance(d[k], str, k)
         for k in ("rssi", "peak", "ch", "seen", "ageMs"):
             self.assertIsInstance(d[k], int, k)
         self.assertIsInstance(d["ble"], bool)
+
+    def test_remote_id_fields(self):
+        body = function_body(DET_CPP, "remoteIdJson")
+        fw_keys = json_keys_in_order(body)
+        sim = BoardSimulator()  # default scenario includes a RID drone
+        sim.handle_line("detector start")
+        sim.advance(3000)
+        dets = json.loads(sim.handle_line("detector list")[0])["detections"]
+        drone = [d for d in dets if d["type"] == "DRONE"][0]
+        self.assertEqual(list(drone["rid"].keys()), fw_keys)
+        self.assertEqual(drone["rid"]["id"], "1581F5FKD229400QZ0F7")
+        self.assertAlmostEqual(drone["rid"]["lat"], 40.7484405)
+        self.assertAlmostEqual(drone["rid"]["opLat"], 40.7479)
+        # Non-drone detections carry no rid key.
+        self.assertTrue(all("rid" not in d for d in dets if d["type"] != "DRONE"))
 
     def test_status_fields_order_and_types(self):
         body = function_body(DET_CPP, "DetectorEngine::statusJson")

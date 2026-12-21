@@ -20,6 +20,7 @@ SANITIZE="${SANITIZE--fsanitize=address,undefined -fno-sanitize-recover=all}"
     -I "$ROOT/src/modules/detector" \
     test_detector.cpp \
     "$ROOT/src/modules/detector/signatures.cpp" \
+    "$ROOT/src/modules/detector/remote_id.cpp" \
     -o "$BIN"
 
 "$BIN"

@@ -79,6 +79,8 @@
   .med  { background:#5b431a; color:#ffd9a2; }
   .low  { background:#243447; color:#a9c6e8; }
   .mac { font-family:ui-monospace, monospace; font-size:13px; color:#9fb0c0; }
+  .rid { font-size:13px; color:#c7d2de; margin-top:3px; line-height:1.45; }
+  .rid a { color:#4ade80; }
 
   a.btnlink { display:inline-flex; align-items:center; min-height:44px; padding:10px 14px;
     background:#16202b; color:#e6edf3; border:1px solid #2b3a4a; border-radius:10px;
@@ -719,10 +721,10 @@ const b64dec = s => new TextDecoder().decode(b64decodeBytes(s));
 // [what, [steps], output, limits]. Detail lives here so the chrome
 // above stays terse. Keyed by menu label / panel label / tab name.
 const ABOUT = {
-"Detector": ["Passive WiFi + BLE scan for trackers and surveillance gear (Flock/ALPR, Axon, Meta glasses, AirTags, Tile/Samsung/Google tags, skimmers, drones) using SquachWatch signatures.",
+"Detector": ["Passive WiFi + BLE scan for trackers and surveillance gear (Flock/ALPR, Axon, Meta glasses, AirTags, Tile/Samsung/Google tags, skimmers, drones) using SquachWatch signatures. Drones broadcasting Remote ID (ASTM F3411/OpenDroneID over BLE, WiFi beacon or WiFi NAN) are decoded: serial, position, altitude, speed, heading and operator position.",
   ["Start scan on the Detector tab.", "Filter Med + High unless hunting something faint.", "Tap a row to Hunt it; walk and watch RSSI rise toward the device.", "Export history (JSON/CSV) or GPS-tag from the Detector tab."],
-  "Type = matched signature, Conf = match confidence, RSSI closer to 0 = stronger. HIGH rows are the ones to act on.",
-  "LOW matches use shared module-vendor address blocks and false-positive on ordinary dev boards. Passive only: it hears beacons, it cannot see silent devices."],
+  "Type = matched signature, Conf = match confidence, RSSI closer to 0 = stronger. HIGH rows are the ones to act on. DRONE rows with Remote ID show the drone serial, live position/altitude/speed/heading and the operator (or takeoff) position, with map links; updates arrive about once a second while it moves.",
+  "LOW matches use shared module-vendor address blocks and false-positive on ordinary dev boards. Passive only: it hears beacons, it cannot see silent devices. Remote ID is unauthenticated — a transmitter can claim any identity or position. 2.4 GHz only: 5 GHz Remote ID and BLE long-range coded PHY are not heard. Operator position may be the takeoff point, not the pilot, on broadcast modules."],
 "Sniffer": ["Counts WiFi frames in promiscuous mode: packets, beacons, EAPOL, handshakes, deauths.",
   ["WiFi → Sniffer.", "Watch counters; channel hops 1–13.", "Back to stop."],
   "Handshakes = distinct APs with a full EAPOL M1–M4 exchange seen. A deauth counter climbing fast means someone is deauthing nearby.",
@@ -1080,6 +1082,48 @@ function resolvePending(j) {
 }
 
 // ---- detector rendering + phone offload ----
+// Remote ID detail block for DRONE rows: serial, position, motion,
+// operator position, map links. All values via textContent (untrusted
+// broadcast data), links only from numeric coordinates.
+function ridDetail(r) {
+  const div = document.createElement("div");
+  div.className = "rid";
+  const line = (txt) => { const e = document.createElement("div"); e.textContent = txt; div.appendChild(e); return e; };
+  const span = (txt) => { const e = document.createElement("span"); e.textContent = txt; return e; };
+  const mapLink = (lat, lon, label) => {
+    const a = document.createElement("a");
+    a.href = "https://www.google.com/maps?q=" + lat + "," + lon;
+    a.target = "_blank"; a.rel = "noopener";
+    a.textContent = label;
+    a.onclick = ev => ev.stopPropagation(); // don't trigger row hunt
+    return a;
+  };
+  const num = v => typeof v === "number" && isFinite(v);
+  if (r.id) line("ID " + r.id + (r.source ? " · " + r.source : ""));
+  if (r.selfId) line("“" + r.selfId + "”");
+  if (num(r.lat) && num(r.lon)) {
+    const e = line("");
+    e.appendChild(span("Drone ")); e.appendChild(mapLink(r.lat, r.lon, r.lat.toFixed(6) + ", " + r.lon.toFixed(6)));
+    const bits = [];
+    if (num(r.altM)) bits.push("alt " + r.altM.toFixed(0) + " m");
+    if (num(r.heightM)) bits.push("hgt " + r.heightM.toFixed(0) + " m");
+    if (num(r.speedMs)) bits.push(r.speedMs.toFixed(1) + " m/s");
+    if (num(r.headingDeg)) bits.push("hdg " + r.headingDeg + "°");
+    if (r.status === 2) bits.push("airborne");
+    else if (r.status === 1) bits.push("ground");
+    else if (r.status === 3) bits.push("EMERGENCY");
+    if (bits.length) e.appendChild(span(" · " + bits.join(" · ")));
+  }
+  if (num(r.opLat) && num(r.opLon)) {
+    const kind = r.opLocType === 1 ? "Operator" : r.opLocType === 2 ? "Fixed operator" : "Takeoff";
+    const e = line("");
+    e.appendChild(span(kind + " ")); e.appendChild(mapLink(r.opLat, r.opLon, r.opLat.toFixed(6) + ", " + r.opLon.toFixed(6)));
+    if (num(r.opAltM)) e.appendChild(span(" · alt " + r.opAltM.toFixed(0) + " m"));
+  }
+  if (r.operatorId) line("Operator ID " + r.operatorId);
+  return div;
+}
+
 function render() {
   const rows = [...detections.values()].sort((a,b) => (b._t||0) - (a._t||0));
   const tb = $("rows");
@@ -1098,6 +1142,7 @@ function render() {
       `<td class="mac"></td><td>${Number(d.seen)||1}×</td>`;
     tr.children[0].querySelector("b").textContent = d.type;
     tr.children[3].textContent = name || "—";
+    if (d.rid) tr.children[3].appendChild(ridDetail(d.rid));
     tr.children[4].textContent = d.mac;
     tr.setAttribute("data-tip", "Tap to hunt " + d.mac + " — locks RSSI tracking onto this device.");
     if (huntMacActive && d.mac && d.mac.toUpperCase() === huntMacActive) tr.className = "hunted";
@@ -1109,6 +1154,14 @@ function recordHistory(ev, d) {
   const rec = { ts: new Date().toISOString(), ev, mac: d.mac, type: d.type,
     conf: d.conf, rssi: d.rssi, peak: d.peak, ch: d.ch, ble: !!d.ble,
     name: d.name || "", vendor: d.vendor || "", seen: d.seen || 1 };
+  if (d.rid) {
+    rec.rid = d.rid;
+    rec.ridId = d.rid.id || ""; rec.ridSource = d.rid.source || "";
+    rec.ridLat = d.rid.lat; rec.ridLon = d.rid.lon; rec.ridAltM = d.rid.altM;
+    rec.ridSpeedMs = d.rid.speedMs; rec.ridHeadingDeg = d.rid.headingDeg;
+    rec.ridOpLat = d.rid.opLat; rec.ridOpLon = d.rid.opLon;
+    rec.ridOperatorId = d.rid.operatorId || "";
+  }
   if ($("gpsToggle").checked && gpsPos) { rec.lat = gpsPos.lat; rec.lon = gpsPos.lon; rec.acc = gpsPos.acc; }
   history.push(rec);
   if (history.length > 5000) history.shift();
@@ -1147,7 +1200,7 @@ function download(name, text, type) {
 }
 $("exportJson").onclick = () => download("bruce-history.json", JSON.stringify(history, null, 2), "application/json");
 $("exportCsv").onclick = () => {
-  const cols = ["ts","ev","mac","type","conf","rssi","peak","ch","ble","name","vendor","seen","lat","lon","acc"];
+  const cols = ["ts","ev","mac","type","conf","rssi","peak","ch","ble","name","vendor","seen","lat","lon","acc","ridId","ridSource","ridLat","ridLon","ridAltM","ridSpeedMs","ridHeadingDeg","ridOpLat","ridOpLon","ridOperatorId"];
   const esc = v => '"' + String(v === undefined ? "" : v).replace(/"/g, '""') + '"';
   download("bruce-history.csv",
     cols.join(",") + "\n" + history.map(r => cols.map(c => esc(r[c])).join(",")).join("\n"),
@@ -2990,7 +3043,7 @@ const DEMO_SCENARIO = [
   { at:7500,  life:30000, gap:40000, mac:"DE:AD:BE:EF:00:02", type:"DEAUTH",    conf:"high", rssi:-69, ch:6,  ble:false, name:"",             vendor:"Deauth flood" },
   { at:9000,  life:65000, gap:30000, mac:"02:11:22:33:44:55", type:"EVIL TWIN", conf:"high", rssi:-62, ch:1,  ble:false, name:"HomeWiFi",     vendor:"Evil twin?" },
   { at:11000, life:55000, gap:28000, mac:"9C:8E:CD:12:34:56", type:"RING",      conf:"med",  rssi:-74, ch:0,  ble:true,  name:"",             vendor:"Ring" },
-  { at:13000, life:45000, gap:35000, mac:"60:60:1F:0A:0B:0C", type:"DRONE",     conf:"med",  rssi:-76, ch:0,  ble:true,  name:"",             vendor:"DJI" },
+  { at:13000, life:90000, gap:35000, mac:"60:60:1F:0A:0B:0C", type:"DRONE",     conf:"high", rssi:-70, ch:0,  ble:true,  name:"1581F5FKD229400QZ0F7", vendor:"RemoteID", rid:true },
 ];
 const DEMO_MENUS = {
   "Main Menu": { type: 0, items: ["WiFi", "BLE", "RF", "NRF24", "IR", "RFID", "Files", "Config"] },
@@ -3006,9 +3059,20 @@ const DEMO_MENUS = {
 };
 const DEMO_MENU_ALIAS = { "BLE": "Bluetooth", "RF": "Radio Frequency" };
 function demoObj(sim) {
-  return { mac:sim.mac, type:sim.type, conf:sim.conf, rssi:Math.round(sim.rssi),
+  const o = { mac:sim.mac, type:sim.type, conf:sim.conf, rssi:Math.round(sim.rssi),
     peak:Math.round(sim.peak), ch:sim.ch, ble:sim.ble, name:sim.name, vendor:sim.vendor,
     seen:sim.seen, ageMs:Math.max(0, demoBoard.elapsed - sim.lastSeen) };
+  if (sim.rid) {
+    // Simulated Remote ID track: slow circle, operator fixed nearby.
+    const t = demoBoard.elapsed / 1000;
+    o.rid = { source:"ble", id:"1581F5FKD229400QZ0F7", idType:1, uaType:2,
+      selfId:"demo survey flight", operatorId:"FA3OPERATOR1", status:2,
+      lat:40.7484405 + 0.0012 * Math.sin(t / 18), lon:-73.9856644 + 0.0016 * Math.cos(t / 18),
+      altM:118 + 6 * Math.sin(t / 9), heightM:61.5, speedMs:6.25, vspeedMs:0,
+      headingDeg:Math.round((215 + t * 3) % 360), timestampSec:t % 3600,
+      opLocType:1, opLat:40.7479, opLon:-73.9862, opAltM:12.5 };
+  }
+  return o;
 }
 function demoVisible(sim) { return DEMO_CONF[sim.conf] >= DEMO_CONF[demoBoard.filter]; }
 function demoEmit(obj) { handleLine(JSON.stringify(obj)); }
@@ -3707,6 +3771,7 @@ function demoTick(ms) {
           sim.peak = Math.max(sim.peak, sim.rssi);
           sim.lastSeen = b.elapsed;
           if (b.elapsed % 2000 < 250) sim.seen++;
+          if (sim.rid && b.elapsed % 1000 < 250) demoEvent("detect", sim);
         }
       }
     }

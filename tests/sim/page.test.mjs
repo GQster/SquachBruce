@@ -39,13 +39,15 @@ class El {
   constructor(tag, id = "") {
     this.tagName = tag; this.id = id; this.children = []; this.parent = null;
     this.style = {}; this.disabled = false; this.value = "";
-    this.textContent = ""; this.className = ""; this.title = "";
+    this._text = ""; this.className = ""; this.title = "";
     this.onclick = null; this.onchange = null; this.attrs = {};
     this.scrollTop = 0; this.scrollHeight = 999; this._html = ""; this._b = null;
     this.checked = false; this.files = []; this.width = 800; this.height = 180;
     this.dataset = {};
     this.href = ""; this.download = "";
   }
+  get textContent() { return this._text + this.children.map(c => c.textContent).join(""); }
+  set textContent(v) { this._text = String(v); this.children = []; }
   getAttribute(n) { return Object.prototype.hasOwnProperty.call(this.attrs, n) ? this.attrs[n] : null; }
   setAttribute(n, v) { this.attrs[n] = String(v); }
   get childNodes() { return this.children; }
@@ -780,6 +782,62 @@ test("render: name/vendor/type go through textContent, not innerHTML", async t =
   assert.doesNotMatch(row.innerHTML, /<img/);
 });
 
+
+test("render: Remote ID drone detail, map links, history export fields", async t => {
+  const p = await connected(t);
+  const rid = { source:"ble", id:"1581F5FKD229400QZ0F7", idType:1, uaType:2,
+    selfId:"<b>survey</b>", operatorId:"FA3OPERATOR1", status:2,
+    lat:40.7484405, lon:-73.9856644, altM:118, heightM:61.5, speedMs:6.25,
+    vspeedMs:-1.5, headingDeg:215, opLocType:1, opLat:40.7479,
+    opLon:-73.9862, opAltM:12.5 };
+  await p.feed(det({ type:"DRONE", ble:true, ch:0, name:rid.id,
+                     vendor:"RemoteID", rid }) + "\n");
+  const cell = p.els.rows.children[0].children[3];
+  assert.match(cell.textContent, /ID 1581F5FKD229400QZ0F7 · ble/);
+  assert.match(cell.textContent, /Drone 40\.748441, -73\.985664/);
+  assert.match(cell.textContent, /alt 118 m/);
+  assert.match(cell.textContent, /6\.3 m\/s/);
+  assert.match(cell.textContent, /hdg 215°/);
+  assert.match(cell.textContent, /airborne/);
+  assert.match(cell.textContent, /Operator 40\.747900, -73\.986200/);
+  assert.match(cell.textContent, /Operator ID FA3OPERATOR1/);
+  assert.doesNotMatch(cell.innerHTML, /<b>survey/, "selfId is text, not HTML");
+  const links = [];
+  (function walk(e) { if (String(e.tagName).toLowerCase() === "a") links.push(e);
+                      for (const c of e.children || []) walk(c); })(cell);
+  assert.equal(links.length, 2);
+  assert.match(links[0].href, /google\.com\/maps\?q=40\.7484405,-73\.9856644/);
+  assert.match(links[1].href, /q=40\.7479,-73\.9862/);
+  // History record + exports carry the Remote ID fields.
+  const rec = p.api.history[p.api.history.length - 1];
+  assert.equal(rec.ridId, rid.id);
+  assert.equal(rec.ridLat, rid.lat);
+  assert.equal(rec.ridOpLon, rid.opLon);
+  await p.els.exportCsv.click(); await tick();
+  const csv = p.downloads[p.downloads.length - 1].parts[0];
+  assert.match(csv, /ridId,ridSource,ridLat/);
+  assert.match(csv, /1581F5FKD229400QZ0F7/);
+  await p.els.exportJson.click(); await tick();
+  const json = JSON.parse(p.downloads[p.downloads.length - 1].parts[0]);
+  assert.equal(json[json.length - 1].rid.operatorId, "FA3OPERATOR1");
+});
+
+test("demo: Remote ID drone appears with moving track updates", async t => {
+  const p = await demoPage(t);
+  p.api.demoTick(14000); await tick();   // drone spawns at 13 s
+  const drone = [...p.api.detections.values()].find(d => d.type === "DRONE");
+  assert.ok(drone && drone.rid, "demo drone carries rid");
+  assert.equal(drone.rid.id, "1581F5FKD229400QZ0F7");
+  const lat0 = drone.rid.lat;
+  const hist0 = p.api.history.filter(r => r.type === "DRONE").length;
+  p.api.demoTick(5000); await tick();    // ~1 Hz enriched updates
+  const drone2 = [...p.api.detections.values()].find(d => d.type === "DRONE");
+  assert.notEqual(drone2.rid.lat, lat0, "track moves");
+  assert.ok(p.api.history.filter(r => r.type === "DRONE").length > hist0);
+  const row = p.els.rows.children.find(r => r.children[0].querySelector("b").textContent === "DRONE");
+  assert.match(row.children[3].textContent, /Operator 40\.747900/);
+});
+
 // ---------- hunt meter + status ----------
 test("hunt meter maps -100..-30 dBm to 0..100% and clamps", async t => {
   const p = await connected(t);
@@ -869,7 +927,7 @@ test("demo: filter low reveals skimmer/camera via list; high narrows", async t =
   assert.equal(types.length, 11);
   await p.els.filter.onchange({ target: { value: "high" } }); await tick();
   types = [...p.api.detections.values()].map(d => d.type).sort();
-  assert.deepEqual(types, ["AXON", "DEAUTH", "EVIL TWIN", "FLOCK"]);
+  assert.deepEqual(types, ["AXON", "DEAUTH", "DRONE", "EVIL TWIN", "FLOCK"]);
 });
 
 test("demo: hunt produces ~4Hz RSSI updates; hunt off stops them", async t => {

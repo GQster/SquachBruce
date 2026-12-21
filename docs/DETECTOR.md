@@ -334,12 +334,15 @@ tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
 
 ## Tests (host-side, all passing at last run)
 
-- `tests/host/run.sh` — 610 checks, ASan+UBSan. Compiles the real
-  `signatures.cpp` and `#include`s the real `detector.cpp` against stubs;
+- `tests/host/run.sh` — 682 checks, ASan+UBSan. Compiles the real
+  `signatures.cpp` + `remote_id.cpp` and `#include`s the real `detector.cpp` against stubs;
   nothing replicated. Covers signature tables (all 338 OUI rows
   reachable), dedupe/expiry/filter/eviction, deauth, evil-twin, BLE/WiFi
-  callback matching, JSON/parseMac.
-- `tests/sim/run.sh` — 147 tests (75 python + 72 node): python board
+  callback matching, JSON/parseMac, Remote ID decoding against
+  reference-encoder vectors (Basic/Location/System) plus constructed
+  Self/Operator messages, BLE/beacon/NAN extraction, invalid/truncated
+  rejection, dedupe by UAS ID, rid JSON.
+- `tests/sim/run.sh` — 158 tests (79 python + 79 node): python board
   simulator speaking the exact JSON protocol incl. sys/menu/files/cfg/
   screen/tool (stdio/pty; menu stack: Back pops one level, Home goes
   straight to main, tool exit returns to parent menu), page logic
@@ -360,8 +363,8 @@ tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
 - Bugs found by tests and fixed: stale hunt RSSI, lenient parseMac,
   invalid-UTF8 JSON, LOW→HIGH upgrade event, evil-twin record expiry,
   deauth cooldown slot theft, page status/filter/stream/connect bugs.
-  Known remaining (documented in tests): OpenDroneID service-data not
-  decoded, AirPods-block early return in isAirTagPayload, refresh
+  Known remaining (documented in tests): AirPods-block early return
+  in isAirTagPayload, refresh
   sightings don't stream (page RSSI updates on List), FS-<hex> name
   graded HIGH.
 
@@ -400,8 +403,21 @@ tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
   I2C for PN532, an RMT-capable GPIO pair for IR.
 - **2.4 GHz only** (S3). 5 GHz needs an ESP32-C5 board, which trades away
   native-USB BadUSB.
-- **Drone Remote ID payloads aren't decoded yet** — drones are caught by
-  OUI/SSID signatures only. Best next detector add.
+- **Drone Remote ID is decoded** (ASTM F3411/OpenDroneID,
+  `src/modules/detector/remote_id.cpp`): BLE service data 0xFFFA,
+  WiFi beacon vendor IE (OUI FA:0B:BC / Parrot 90:3A:E6) and WiFi NAN
+  action frames. Basic ID, Location/Vector, Self ID, System (operator/
+  takeoff position) and Operator ID messages, single or message pack.
+  DRONE detections gain a `rid` JSON object (serial, lat/lon, altitude,
+  height, speed, heading, status, operator position/ID, source);
+  dedupe is by UAS ID across rotating BLE/WiFi addresses, enriched
+  updates stream at most 1 Hz, hunt/expiry unchanged. Page shows the
+  detail with map links; history JSON/CSV exports carry the fields;
+  demo mode flies a simulated Remote ID track. Limits: Remote ID is
+  unauthenticated (claims, not proof); operator position may be the
+  takeoff point on broadcast modules; 5 GHz Remote ID and BLE
+  long-range coded PHY are not heard on this board; Authentication
+  messages are skipped, not verified.
 - LOW-confidence rows are shared module-vendor OUIs and false-positive on
   dev boards; that's why the default filter is MED+.
 - Power: scanning draw estimated ~1–1.5 W (roughly 5%/hr of phone battery

@@ -7,6 +7,7 @@
 // USB CDC, never the radio, so WiFi channel-hops freely. Starting the
 // detector stops the WebUI/AP if they were up.
 #include "detector.h"
+#include "remote_id.h"
 #include "signatures.h"
 
 #include "core/display.h"
@@ -43,6 +44,7 @@ struct WifiObs {
     uint8_t kind; // 0=MAC only, 1=beacon, 2=deauth/disassoc, 3=pwnagotchi beacon
     bool flag;    // beacon: encrypted; deauth: broadcast destination
     char ssid[33];
+    RemoteIdInfo rid; // decoded Remote ID (beacon/NAN), if any
 };
 
 QueueHandle_t wifiQ = nullptr;
@@ -88,12 +90,18 @@ void fireEvent(DetectorEvent ev, const Detection &d) {
 void upsert(Detection det) {
     noteHunt(det.mac, det.rssi);
     if (det.type == DetectionType::UNKNOWN) return;
-    bool isNew = false, upgraded = false;
+    bool isNew = false, upgraded = false, ridUpdate = false;
     Detection snapshot;
     {
         StoreLock lock;
         auto it = std::find_if(store.begin(), store.end(), [&](const Detection &d) {
-            return d.type == det.type && memcmp(d.mac, det.mac, 6) == 0;
+            if (d.type != det.type) return false;
+            // Drones dedupe by Remote ID serial when known: BLE/WiFi
+            // addresses rotate, the UAS ID does not.
+            if (det.type == DetectionType::DRONE && det.rid.hasBasic && det.rid.uasId[0] &&
+                d.rid.hasBasic && strcmp(d.rid.uasId, det.rid.uasId) == 0)
+                return true;
+            return memcmp(d.mac, det.mac, 6) == 0;
         });
         if (it == store.end()) {
             if (store.size() >= MAX_DETECTIONS) {
@@ -106,6 +114,7 @@ void upsert(Detection det) {
                 store.erase(victim);
             }
             det.firstSeenMs = det.lastSeenMs = millis();
+            det.ridEmitMs = det.lastSeenMs;
             det.sightings = 1;
             det.rssiPeak = det.rssi;
             store.push_back(det);
@@ -120,10 +129,20 @@ void upsert(Detection det) {
             if (det.name[0]) strlcpy(it->name, det.name, sizeof(it->name));
             if (det.vendor) it->vendor = det.vendor;
             if (det.conf > it->conf) { upgraded = it->conf < DetectorEngine::instance().minConfidence() && det.conf >= DetectorEngine::instance().minConfidence(); it->conf = det.conf; }
+            if (det.rid.valid) {
+                bool changed = mergeRemoteId(it->rid, det.rid);
+                memcpy(it->mac, det.mac, 6); // track latest address for hunt
+                it->ble = det.ble;
+                // Enriched updates (moving drone) at most 1 Hz.
+                if (changed && millis() - it->ridEmitMs >= 1000) {
+                    it->ridEmitMs = millis();
+                    ridUpdate = true;
+                }
+            }
             snapshot = *it;
         }
     }
-    if (isNew || upgraded) fireEvent(DetectorEvent::DETECTED, snapshot);
+    if (isNew || upgraded || ridUpdate) fireEvent(DetectorEvent::DETECTED, snapshot);
 }
 
 // ---- Evil-twin tracking (SquachWatch noteApBeacon rules) ----
@@ -241,6 +260,16 @@ void processWifiObs(const WifiObs &o) {
     d.channel = o.channel;
     strlcpy(d.name, o.ssid, sizeof(d.name));
 
+    if (o.rid.valid) { // decoded Remote ID beacon/NAN: definitive drone
+        d.type = DetectionType::DRONE;
+        d.conf = Confidence::HIGH_CONF;
+        d.vendor = "RemoteID";
+        d.rid = o.rid;
+        if (o.rid.uasId[0]) strlcpy(d.name, o.rid.uasId, sizeof(d.name));
+        upsert(d);
+        return;
+    }
+
     if (o.kind == 3) { // pwnagotchi beacon, name already extracted
         d.type = DetectionType::HACKER;
         d.conf = Confidence::HIGH_CONF;
@@ -306,6 +335,7 @@ void IRAM_ATTR wifiRxCb(void *buf, wifi_promiscuous_pkt_type_t type) {
                 o.ssid[sl] = 0;
             }
         }
+        extractWifiBeaconRemoteId(f, len, o.rid);
         char pwn[33];
         if (pwnagotchiName(f, len, pwn, sizeof(pwn))) {
             memcpy(o.mac, f + 10, 6);
@@ -313,6 +343,10 @@ void IRAM_ATTR wifiRxCb(void *buf, wifi_promiscuous_pkt_type_t type) {
             strlcpy(o.ssid, pwn, sizeof(o.ssid));
         }
         xQueueSendFromISR(wifiQ, &o, nullptr);
+    } else if (ftype == 0 && subtype == 13) { // action: WiFi NAN Remote ID
+        memcpy(o.mac, f + 10, 6);
+        o.kind = 1;
+        if (extractWifiNanRemoteId(f, len, o.rid)) xQueueSendFromISR(wifiQ, &o, nullptr);
     } else if (ftype == 0 && (subtype == 12 || subtype == 10)) { // deauth/disassoc
         memcpy(o.mac, f + 10, 6);
         o.kind = 2;
@@ -396,6 +430,14 @@ class DetectorBleCallbacks : public NimBLEScanCallbacks {
         d.rssi = rssi;
         d.ble = true;
         adCopyName(p, plen, d.name, sizeof(d.name));
+        if (extractBleRemoteId(p, pl.size(), d.rid)) {
+            d.type = DetectionType::DRONE;
+            d.conf = Confidence::HIGH_CONF;
+            d.vendor = "RemoteID";
+            if (d.rid.uasId[0]) strlcpy(d.name, d.rid.uasId, sizeof(d.name));
+            xQueueSend(bleQ, &d, 0);
+            return;
+        }
         const char *label = nullptr;
         bool matchedByName = false;
 
@@ -745,6 +787,45 @@ static const char *confName(Confidence c) {
     return c == Confidence::HIGH_CONF ? "high" : c == Confidence::MED_CONF ? "med" : "low";
 }
 
+
+static String remoteIdJson(const RemoteIdInfo &r) {
+    char buf[96];
+    auto num = [&](const char *fmt, double v) {
+        snprintf(buf, sizeof(buf), fmt, v);
+        return String(buf);
+    };
+    String j = "{\"source\":\"" + jsonEscape(r.source) + "\"";
+    if (r.hasBasic) {
+        j += ",\"id\":\"" + jsonEscape(r.uasId) + "\"";
+        j += ",\"idType\":" + String((int)r.idType);
+        j += ",\"uaType\":" + String((int)r.uaType);
+    }
+    if (r.hasSelfId) j += ",\"selfId\":\"" + jsonEscape(r.selfId) + "\"";
+    if (r.hasOperatorId) j += ",\"operatorId\":\"" + jsonEscape(r.operatorId) + "\"";
+    if (r.hasLocation) {
+        j += ",\"status\":" + String((int)r.status);
+        j += ",\"lat\":" + num("%.7f", r.latE7 / 1e7);
+        j += ",\"lon\":" + num("%.7f", r.lonE7 / 1e7);
+        j += ",\"altM\":" + (r.hasAltitude ? num("%.1f", r.altitudeM) : String("null"));
+        j += ",\"heightM\":" + (r.hasHeight ? num("%.1f", r.heightM) : String("null"));
+        j += ",\"headingDeg\":" + (r.hasHeading ? String((int)r.headingDeg) : String("null"));
+        j += ",\"speedMs\":" + (r.hasSpeed ? num("%.2f", r.speedMs) : String("null"));
+        j += ",\"vspeedMs\":" + num("%.1f", r.vspeedMs);
+        j += ",\"timestampSec\":" + (r.hasTimestamp ? num("%.1f", r.timestampSec) : String("null"));
+    }
+    if (r.hasSystem) {
+        j += ",\"opLocType\":" + String((int)r.opLocType);
+        if (r.hasOpPosition) {
+            j += ",\"opLat\":" + num("%.7f", r.opLatE7 / 1e7);
+            j += ",\"opLon\":" + num("%.7f", r.opLonE7 / 1e7);
+        }
+        j += ",\"opAltM\":" + (r.hasOpAltitude ? num("%.1f", r.opAltitudeM) : String("null"));
+        if (r.systemTimestamp) j += ",\"systemTimestamp\":" + String(r.systemTimestamp);
+    }
+    j += "}";
+    return j;
+}
+
 String DetectorEngine::detectionJson(const Detection &d) {
     uint32_t now = millis();
     String j = "{\"mac\":\"" + macString(d.mac) + "\"";
@@ -758,6 +839,7 @@ String DetectorEngine::detectionJson(const Detection &d) {
     j += ",\"vendor\":\"" + jsonEscape(d.vendor ? d.vendor : "") + "\"";
     j += ",\"seen\":" + String(d.sightings);
     j += ",\"ageMs\":" + String(now >= d.lastSeenMs ? now - d.lastSeenMs : 0);
+    if (d.rid.valid) j += ",\"rid\":" + remoteIdJson(d.rid);
     j += "}";
     return j;
 }
