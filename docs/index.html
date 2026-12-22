@@ -423,11 +423,18 @@
     </ul>
   </div>
   <div class="card">
-    <div class="big">Quick check (common passwords)</div>
-    <p class="status">Tries a short built-in list right here in the browser (PBKDF2 + MIC check, nothing leaves the page). Trivial passwords fall on the phone; everything else goes to hashcat.</p>
+    <div class="big">Crack in this browser (no PC)</div>
+    <p class="status">PBKDF2 + MIC/PMKID check runs on this device via WebCrypto — nothing leaves the page, no board radio. A trivial password falls instantly; a focused wordlist (up to tens of thousands of lines) is practical on a phone. Rockyou-scale (millions) still wants a PC GPU — export .hc22000 above for that.</p>
     <div class="row">
       <input id="crackPw" placeholder="extra password (optional)" data-tip="One extra password to try in addition to the built-in common list.">
-      <button id="crackCheck" disabled data-tip="Try the common-password list against the capture in this browser (no upload, no board radio).">Check common passwords</button>
+      <button id="crackCheck" disabled data-tip="Try the built-in common-password list against the capture, in this browser.">Check common passwords</button>
+    </div>
+    <label class="field" data-tip="Pick a wordlist file (one password per line) to try against the capture, entirely in this browser. Streamed line-by-line, so large files don't have to fit in memory.">Wordlist file<input type="file" id="crackWordlist" accept=".txt,.lst,.dic,.dict,text/plain" data-tip="Pick a wordlist file (one password per line, 8–63 chars). Tried against the capture entirely in this browser; streamed line-by-line so large files need not fit in memory."></label>
+    <textarea id="crackWordPaste" placeholder="…or paste candidate passwords here, one per line (used instead of the file)" data-tip="Paste candidate passwords, one per line. If this has any text, it is used instead of the wordlist file. Only 8–63 character lines (valid WPA keys) are tried."></textarea>
+    <div class="row">
+      <button id="crackRunWordlist" disabled data-tip="Run the wordlist / pasted candidates against the capture in this browser (PBKDF2 + MIC, 8–63 char lines). Stays responsive; Stop cancels.">▶ Run wordlist</button>
+      <button id="crackStopWordlist" disabled data-tip="Stop the running in-browser wordlist attack.">■ Stop</button>
+      <span class="status" id="crackWordProgress"></span>
     </div>
     <div class="status" id="crackCheckResult">Capture a handshake first.</div>
   </div>
@@ -902,8 +909,8 @@ const ABOUT = {
   ["Tap a tool to launch it in this view.", "Back = one level, Home = RF root."],
   "SDR spectrum panel shows here; RF tools show native screen text.",
   "Most RF tools need a CC1101 module wired; pins in System → Advanced."],
-"Crack": ["Capture a WiFi handshake or PMKID from a target AP, export it as hashcat .hc22000, and quick-check common passwords in the browser. The board only captures; real cracking runs on your PC.",
-  ["Scan APs, then tap the target.", "Start capture; turn on Deauth only if no handshake shows up (it kicks real clients).", "When a handshake/PMKID is ready, Export .hc22000 and run hashcat on a PC.", "The quick check tries a short common-password list right here."],
+"Crack": ["Capture a WiFi handshake or PMKID from a target AP, then crack it right here (common list or your own wordlist, via WebCrypto) or export .hc22000 for hashcat on a PC. The board only captures.",
+  ["Scan APs, then tap the target (it stays highlighted once selected).", "Start capture; turn on Deauth only if no handshake shows up — it kicks real clients, but WPA3/PMF (802.11w) APs ignore it, and a client on 5 GHz is invisible to this 2.4 GHz-only board.", "When a handshake/PMKID is ready: check common passwords, run a wordlist in-browser, or Export .hc22000 for hashcat.", "A focused wordlist is practical on a phone; rockyou-scale wants a PC GPU."],
   "Live status: beacons heard, EAPOL frames, M1/M2, PMKID, handshake ready, deauth frames sent, and the .hc22000 line.",
   "Deauth disrupts real clients: only use it on your own or authorized networks. Only one tool can use the WiFi radio at a time, so the detector stops while capturing. The quick check is only as good as its short list; a real wordlist + GPU is what cracks a decent password."],
 "System": ["Board info, all settings (incl. former Config menu), files and power.",
@@ -1876,6 +1883,7 @@ const CRACK_COMMON_PASSWORDS = [
   "abc12345", "password123", "letmein1", "qwertyuiop", "welcome1",
 ];
 let crackTarget = null, crackRunning = false, crackLine = "", crackFilename = "handshake.hc22000";
+let crackWordRunning = false, crackWordCancel = false;
 function crackSetStatus(text) { $("crackStatus").textContent = text; }
 function crackFileName() {
   if (crackFilename) return crackFilename;
@@ -1898,6 +1906,9 @@ function updateCrackUi() {
   $("crackStop").disabled = !connected || !crackRunning;
   $("crackExport").disabled = !crackLine;
   $("crackCheck").disabled = !crackLine;
+  $("crackRunWordlist").disabled = !crackLine || crackWordRunning;
+  $("crackStopWordlist").disabled = !crackWordRunning;
+  setPressed($("crackRunWordlist"), crackWordRunning);
   $("crackDeauth").disabled = !connected;
   setPressed($("crackStart"), crackRunning);
   setPressed($("crackStop"), false);
@@ -1919,12 +1930,21 @@ function renderCrackAps(aps) {
   }
   for (const ap of aps) {
     const btn = document.createElement("button");
-    btn.className = "menuitem";
+    btn._bssid = ap.bssid;
+    // Keep the chosen AP highlighted (green cursor) across re-renders, not
+    // just while pressed: selection must stay visible once tapped.
+    btn.className = "menuitem" + (crackTarget && crackTarget.bssid === ap.bssid ? " cursor" : "");
     btn.textContent = (ap.ssid || "(hidden)") + " · " + ap.bssid + " · " +
       ap.rssi + " dBm · ch " + ap.channel + " · " + ap.auth;
     btn.setAttribute("data-tip", "Use " + (ap.ssid || "this hidden AP") + " (" +
       ap.bssid + ", ch " + ap.channel + ") as the capture target.");
-    btn.onclick = () => { crackTarget = ap; updateCrackUi(); };
+    btn.onclick = () => {
+      crackTarget = ap;
+      for (const b of box.children)
+        if (b.tagName === "button")
+          b.className = "menuitem" + (b._bssid === ap.bssid ? " cursor" : "");
+      updateCrackUi();
+    };
     box.appendChild(btn);
   }
 }
@@ -2106,8 +2126,87 @@ $("crackCheck").onclick = async () => {
     catch (e) { out.textContent = "check failed: " + e.message; return; }
     if (hit) { out.textContent = '✔ "' + list[i] + '" matches the capture!'; return; }
   }
-  out.textContent = "✘ No common password matched. Export the .hc22000 and run hashcat with a real wordlist.";
+  out.textContent = "✘ No common password matched. Try a wordlist below, or export the .hc22000 for hashcat.";
 };
+// Wordlist (dictionary) attack: same WebCrypto PMK/PTK/MIC check as the
+// quick check, over a user-supplied wordlist file (streamed line-by-line,
+// so the whole file never has to fit in memory) or a pasted list -- so any
+// device can crack without a PC. Only 8..63-char lines (valid WPA PSKs) are
+// tried; progress updates ~20x and yields so the UI stays live and Stop works.
+async function* crackCandidates() {
+  const paste = $("crackWordPaste").value || "";
+  if (paste.trim()) {
+    for (const line of paste.split(/\r?\n/)) {
+      const w = line.replace(/\r$/, "");
+      if (w.length >= 8 && w.length <= 63) yield w;
+    }
+    return;
+  }
+  const f = $("crackWordlist").files && $("crackWordlist").files[0];
+  if (!f) return;
+  const reader = f.stream().getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const w = buf.slice(0, nl).replace(/\r$/, "");
+      buf = buf.slice(nl + 1);
+      if (w.length >= 8 && w.length <= 63) yield w;
+    }
+  }
+  const last = (buf + dec.decode()).replace(/\r$/, "");
+  if (last.length >= 8 && last.length <= 63) yield last;
+}
+async function crackRunWordlistAttack() {
+  if (crackWordRunning) return;
+  const out = $("crackWordProgress");
+  const c = parseHc22000(crackLine);
+  if (!c) { out.textContent = "Capture a handshake first."; return; }
+  if (!(typeof crypto !== "undefined" && crypto.subtle)) {
+    out.textContent = "WebCrypto unavailable (needs HTTPS)."; return;
+  }
+  if (!($("crackWordPaste").value || "").trim() &&
+      !($("crackWordlist").files && $("crackWordlist").files[0])) {
+    out.textContent = "Pick a wordlist file or paste candidates first."; return;
+  }
+  crackWordRunning = true; crackWordCancel = false; updateCrackUi();
+  const t0 = Date.now();
+  let tried = 0, found = null;
+  try {
+    for await (const pw of crackCandidates()) {
+      if (crackWordCancel) break;
+      let hit = false;
+      try { hit = await crackTryPassword(c, pw); }
+      catch (e) { out.textContent = "check failed: " + e.message; return; }
+      tried++;
+      if (hit) { found = pw; break; }
+      if (tried % 20 === 0) {
+        const rate = tried / Math.max(0.001, (Date.now() - t0) / 1000);
+        out.textContent = "tried " + tried + " · " + rate.toFixed(0) + "/s…";
+        await new Promise(r => setTimeout(r, 0)); // repaint + let Stop land
+      }
+    }
+    if (found !== null) {
+      out.textContent = '✔ FOUND after ' + tried + ': "' + found + '"';
+      $("crackCheckResult").textContent = out.textContent;
+    } else if (crackWordCancel) {
+      out.textContent = "Stopped after " + tried + " candidates.";
+    } else if (tried === 0) {
+      out.textContent = "No 8–63 char candidates in that wordlist.";
+    } else {
+      out.textContent = "✘ Not found in " + tried + " candidates.";
+    }
+  } finally {
+    crackWordRunning = false; updateCrackUi();
+  }
+}
+$("crackRunWordlist").onclick = crackRunWordlistAttack;
+$("crackStopWordlist").onclick = () => { crackWordCancel = true; };
+$("crackWordlist").onchange = () => updateCrackUi();
 updateCrackCmd();
 
 // ---- Files ----
