@@ -1971,7 +1971,7 @@ function renderCrackAps(aps) {
   }
 }
 function renderCrackStats(j) {
-  const rows = [["Beacons", j.beacons], ["EAPOL", j.eapol],
+  const rows = [["Beacons", j.beacons], ["Data frames", j.data], ["EAPOL", j.eapol],
     ["M1", j.m1 ? "yes" : "no"], ["M2", j.m2 ? "yes" : "no"],
     ["PMKID", j.pmkid ? "yes" : "no"],
     ["Handshake", j.handshake ? "ready" : "waiting"], ["Deauth sent", j.deauthSent]];
@@ -2002,6 +2002,13 @@ function renderCrack(j) {
   if (typeof j.deauth === "boolean") state.push("deauth " + (j.deauth ? "ON" : "off"));
   if (j.handshake) state.push("handshake ready");
   else if (j.pmkid) state.push("PMKID ready");
+  // Diagnose a stalled capture using the data-frame counter.
+  if (j.running && !j.handshake && !j.pmkid && typeof j.data === "number") {
+    if (j.beacons > 0 && j.data === 0)
+      state.push("⚠ no 2.4 GHz client data — clients likely on 5 GHz (this board is 2.4 GHz-only) or none; no handshake possible");
+    else if (j.data > 0 && j.eapol === 0)
+      state.push("client data seen but no EAPOL — AP may use PMF/802.11w (deauth ignored); force/await a real reconnect");
+  }
   crackSetStatus(state.join(" · ") || "Idle.");
   updateCrackUi();
 }
@@ -3588,7 +3595,7 @@ function demoStatus() {
 function demoCrackBody() {
   const c = demoBoard.crack;
   return { running:c.running, bssid:c.bssid, ssid:c.ssid, channel:c.channel,
-    deauth:c.deauth, beacons:c.beacons, eapol:c.eapol, m1:c.m1, m2:c.m2,
+    deauth:c.deauth, beacons:c.beacons, data:c.data, eapol:c.eapol, m1:c.m1, m2:c.m2,
     pmkid:c.pmkid, handshake:c.m1 && c.m2, deauthSent:c.deauthSent,
     hash:c.m1 && c.m2 ? DEMO_HC22000 : "" };
 }
@@ -4262,7 +4269,7 @@ function demoCommand(line) {
       try { ssid = t[5] ? b64dec(t[5]) : ""; } catch { return err("crack.start", "bad base64 ssid"); }
       b.running = false;                       // arbitration: detector stops
       Object.assign(c, { running:true, bssid, ssid, channel, deauth:want === "on",
-        beacons:0, eapol:0, m1:false, m2:false, pmkid:false, deauthSent:0, tick:0 });
+        beacons:0, data:0, eapol:0, m1:false, m2:false, pmkid:false, deauthSent:0, tick:0 });
       return reply({ ok:true, cmd:"crack.start", bssid:t[2], ssid, channel,
         deauth:want === "on" });
     }
@@ -4341,6 +4348,7 @@ function demoTick(ms) {
    if (b.crack.running) {
      b.crack.tick++;
      b.crack.beacons += 9;
+     b.crack.data += 4;
      if (b.crack.tick >= 3) b.crack.m1 = true;
      if (b.crack.tick >= 6) b.crack.m2 = true;
      b.crack.eapol = (b.crack.m1 ? 1 : 0) + (b.crack.m2 ? 1 : 0);
@@ -4358,7 +4366,7 @@ async function startDemo() {
     menuStack:[],
     tool:"", toolRunning:false, toolTick:0, sdrFreq:433.92,
     crack:{ running:false, bssid:"", ssid:"", channel:0, deauth:false, beacons:0,
-      eapol:0, m1:false, m2:false, pmkid:false, deauthSent:0, tick:0 },
+      data:0, eapol:0, m1:false, m2:false, pmkid:false, deauthSent:0, tick:0 },
     channelPeak:Array(11).fill(0),
     sniffer:{ packets:0, eapol:0, handshakes:0, deauth:0, beacons:0 },
     screenStream:false, screenSeq:0, screenDirty:true,

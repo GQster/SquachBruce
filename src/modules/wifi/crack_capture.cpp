@@ -43,6 +43,7 @@ struct CrackState {
     uint8_t channel;
     bool deauth;
     uint32_t beacons;
+    uint32_t dataFrames; // all data frames from the target (EAPOL or not)
     uint32_t eapol;
     uint32_t deauthSent;
     bool m1;
@@ -161,6 +162,14 @@ void crackRxCb(void *buf, wifi_promiscuous_pkt_type_t type) {
         return;
     }
     if (ftype != 2 || !matches) return;
+
+    // Count every data frame from the target, EAPOL or not. beacons>0 with
+    // dataFrames==0 means no 2.4 GHz client traffic on this AP (clients are
+    // on 5 GHz, which this radio can't hear, or there are none) -- so no
+    // handshake can ever appear, however many deauths are sent.
+    portENTER_CRITICAL(&crackMux);
+    crackState.dataFrames++;
+    portEXIT_CRITICAL(&crackMux);
 
     int qos = qosOffset(f);
     if (len < 24 + qos + 8) return;
@@ -318,6 +327,7 @@ String statusBody(const CrackState &s) {
     j += ",\"channel\":" + String((int)s.channel);
     j += ",\"deauth\":" + String(s.deauth ? "true" : "false");
     j += ",\"beacons\":" + String((unsigned)s.beacons);
+    j += ",\"data\":" + String((unsigned)s.dataFrames);
     j += ",\"eapol\":" + String((unsigned)s.eapol);
     j += ",\"m1\":" + String(s.m1 ? "true" : "false");
     j += ",\"m2\":" + String(s.m2 ? "true" : "false");
