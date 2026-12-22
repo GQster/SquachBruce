@@ -1031,6 +1031,10 @@ function advanceCategoryNav(j) {
 }
 function showTab(name) {
   currentTab = name;
+  // P1 (RC-A): drop any stale native menu/screen state so a previous tab's
+  // tool mirror can't flash before this tab's fresh snapshot lands. A genuinely
+  // running panel is in toolState and survives; goCategory re-syncs the menu.
+  menuRunning = ""; screenState.lines = []; screenState.texts = [];
   for (const t of TABS) {
     $("tab" + t).className = t === name ? "active" : "";
     $("tab" + t).ariaPressed = t === name ? "true" : "false";
@@ -1403,6 +1407,7 @@ function updateNavUi() {
     : mode === "tool" || mode === "native"
       ? "▶ running" + (toolState.hint ? " · " + toolState.hint : "")
     : mode === "waiting" ? "waiting…"
+    : toolStartErr ? "⚠ " + toolStartErr
     : scanRunning ? "▶ detector scanning" : "";
   $("menuList").style.display = mode === "menu" || mode === "waiting" || mode === "off" ? "block" : "none";
   for (const [name, t] of Object.entries(TOOLS))
@@ -1460,7 +1465,9 @@ function renderMenu(j) {
   if (selectRetry && j.active) {
     const again = (j.options || []).find(o => o.label === selectRetry && o.enabled);
     selectRetry = ""; lastSelect = null;   // one-shot: never auto-retry a retry
-    if (again) { send("menu select " + again.n + " " + j.seq); return; }
+    // Fall through (don't return) so advanceCategoryNav/updateNavUi still run on
+    // this snapshot -- the retry's own snapshot follows immediately.
+    if (again) send("menu select " + again.n + " " + j.seq);
   }
   advanceCategoryNav(j);
   updateNavUi();
@@ -1732,15 +1739,21 @@ const MENU_ENGINE_PANELS = { "Sniffer": "sniffer", "Channel Analyzer": "channel"
 // P5 (RC-JAM): tools that open a blocking on-screen keyboard/file prompt the
 // headless board cannot satisfy -- they wedge the menu until a reboot. Confirm
 // before launching so a tap can't silently brick the session.
-const JAM_LABELS = new Set(["Listen TCP", "Client TCP", "TelNET", "SSH",
-  "SOCKS4 Proxy", "Wireguard", "Bad BLE"]);
+const JAM_LABELS = new Set(["Connect to Wifi", "Start WiFi AP", "Listen TCP",
+  "Client TCP", "TelNET", "SSH", "SOCKS4 Proxy", "Wireguard", "Bad BLE"]);
 let lastSelect = null;   // {label,seq} of the last menu.select, for P3 retry
 let selectRetry = "";    // label to re-select once a fresh snapshot lands (P3)
+let toolStartErr = "";   // last `tool start` failure, surfaced in the menu state
 // Launch a menu item: engine panels via `tool start`, JAM tools behind a
 // confirm, everything else a normal seq-guarded `menu select`.
 function launchMenuItem(label, n, seq) {
+  toolStartErr = "";
   const eng = MENU_ENGINE_PANELS[label];
-  if (eng) { lastSelect = null; send("tool start " + eng); return; }
+  if (eng) {
+    // P2: run the engine, then pull tool status so a refusal (e.g. low RAM, or
+    // a menu tool still running) surfaces instead of a silently empty panel.
+    lastSelect = null; send("tool start " + eng); send("tool status"); return;
+  }
   if (JAM_LABELS.has(label) &&
       !confirm(label + " needs on-device buttons and can hang the headless " +
                "board (use Reboot to recover). Launch anyway?")) return;
@@ -1910,6 +1923,7 @@ function handleToolEvent(j) {
   toolState.running = !!j.running;
   if (j.hint) toolState.hint = cleanHint(j.hint);
   if (j.running) {
+    toolStartErr = "";                      // the engine is live; clear any error
     toolState.data[j.tool] = j;
     scanRunning = false; updateScanUi();   // arbitration: detector stopped
     TOOL_RENDERERS[j.tool](j);
@@ -1926,6 +1940,9 @@ function handleToolReply(j) {
   resolvePending(j);
   if (!j.ok) {
     toolState.hint = j.error || j.hint || "";
+    // P2: a `tool start` refusal (low RAM, menu tool running, ...) stays visible
+    // in the menu state line, not just the terminal log.
+    if (j.cmd === "tool.start") toolStartErr = j.error || "tool start failed";
     log("error: " + (j.error || "tool command failed"), "err");
     updateNavUi();
     return;

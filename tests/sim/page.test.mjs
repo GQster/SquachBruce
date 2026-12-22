@@ -1334,16 +1334,21 @@ test("menu: Sniffer/Channel Analyzer launch via tool start; BLE Scan keeps menu 
   const byText = s => [...p.els.menuList.children].find(b => b.textContent.includes(s));
   p.device.sent.length = 0;
   await byText("Sniffer").click(); await tick();
-  assert.deepEqual(p.device.sentText(), ["tool start sniffer\n"]);
+  assert.deepEqual(p.device.sentText(), ["tool start sniffer\n", "tool status\n"]);
   p.device.sent.length = 0;
   await byText("Channel Analyzer").click(); await tick();
-  assert.deepEqual(p.device.sentText(), ["tool start channel\n"]);
+  assert.deepEqual(p.device.sentText(), ["tool start channel\n", "tool status\n"]);
   p.device.sent.length = 0;
   await byText("BLE Scan").click(); await tick();          // not an engine panel
   assert.deepEqual(p.device.sentText(), ["menu select 2 3\n"]);
   p.device.sent.length = 0;
   await byText("Jam Detect").click(); await tick();         // plain native tool
   assert.deepEqual(p.device.sentText(), ["menu select 3 3\n"]);
+  // A `tool start` refusal is surfaced in the menu state line, not just logged.
+  await byText("Sniffer").click(); await tick();
+  await p.feed(JSON.stringify({ ok: false, cmd: "tool.start",
+    error: "Low RAM: free WiFi/SD first" }) + "\n");
+  assert.match(p.els.menuState.textContent, /Low RAM/);
 });
 
 // P1 (RC-A): a snapshot carrying both an active menu and a stray `running`
