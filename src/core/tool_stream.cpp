@@ -22,9 +22,18 @@
 #include <nvs_flash.h>
 #include <string.h>
 
+// Defined in crack_capture.cpp: brings WiFi up (STA, no promiscuous) so the
+// signal monitor can call WiFi.scanNetworks(). Declared here at global scope so
+// it links to that definition, not a new anonymous-namespace symbol.
+bool wifiBringUp(bool promiscuous, wifi_promiscuous_cb_t cb, bool apsta, String &err);
+
 namespace {
 
-enum class Panel : uint8_t { None, Sdr, Channel, Sniffer, EvilPortal, Ble };
+// Signal = a general RSSI monitor: scans ALL nearby WiFi APs + BLE devices at
+// once (not just detector signatures) and streams their signal strength, for
+// Faraday-cage testing, tracking, etc. BLE reuses the Ble engine's NimBLE
+// callback (panels are mutually exclusive, so the shared bleDevs never races).
+enum class Panel : uint8_t { None, Sdr, Channel, Sniffer, EvilPortal, Ble, Signal };
 
 SemaphoreHandle_t mx = nullptr;    // guards panel/feed/engine state below
 SemaphoreHandle_t opMx = nullptr;  // serializes start/stop/menu-select ops
@@ -101,6 +110,17 @@ struct BleDev {
 };
 std::map<uint64_t, BleDev> bleDevs;
 
+// signal monitor (Panel::Signal): every nearby WiFi AP by BSSID (big-endian),
+// refreshed by a scan task; the BLE side reuses bleDevs via the NimBLE callback.
+struct SigAp {
+    String ssid;
+    int rssi = -127;
+    uint8_t ch = 0;
+    uint32_t lastMs = 0;
+};
+std::map<uint64_t, SigAp> sigAps;
+volatile bool sigScanning = false;
+
 // ---- publish-hook feeds (sdr/evilportal) ----
 float sdrFreqMHz = 0;
 uint8_t sdrBins[128] = {0};
@@ -118,6 +138,7 @@ const char *panelName(Panel p) {
         case Panel::Sniffer: return "sniffer";
         case Panel::EvilPortal: return "evilportal";
         case Panel::Ble: return "ble";
+        case Panel::Signal: return "signal";
         default: return "none";
     }
 }
@@ -134,6 +155,7 @@ bool runningLocked() {
         case Panel::Channel:
         case Panel::Sniffer: return engineRun && engineTask != nullptr;
         case Panel::Ble: return engineRun;
+        case Panel::Signal: return engineRun;
         default: return false;
     }
 }
@@ -396,7 +418,7 @@ class ToolBleCallbacks : public NimBLEScanCallbacks {
     void onDiscovered(const NimBLEAdvertisedDevice *adv) override { handle(adv); }
     void onResult(const NimBLEAdvertisedDevice *adv) override { handle(adv); }
     void handle(const NimBLEAdvertisedDevice *adv) {
-        if (!engineRun || enginePanel != Panel::Ble) return;
+        if (!engineRun || (enginePanel != Panel::Ble && enginePanel != Panel::Signal)) return;
         // NimBLE address is LSB-first; flip to printed order (detector).
         const uint8_t *raw = adv->getAddress().getBase()->val;
         uint64_t key = 0;
@@ -425,6 +447,55 @@ class ToolBleCallbacks : public NimBLEScanCallbacks {
     }
 };
 ToolBleCallbacks bleCallbacks;
+
+// Signal-monitor WiFi side: async full scans on a loop, so the task notices
+// engineRun=false within ~50 ms (a sync scan blocks 2-4 s). Results merge into
+// sigAps keyed by BSSID and age out. BLE runs concurrently via the NimBLE
+// callback; WiFi scan with the BLE controller up is the memory-tight RC-MEM
+// case, so we cap the emitted lists and tolerate WIFI_SCAN_FAILED.
+void signalWifiTaskFn(void *) {
+    WiFi.scanNetworks(true, true); // async, include hidden
+    sigScanning = true;
+    while (engineRun) {
+        int n = WiFi.scanComplete();
+        if (n == WIFI_SCAN_FAILED) {
+            WiFi.scanDelete();
+            if (engineRun) WiFi.scanNetworks(true, true);
+        } else if (n >= 0) {
+            uint32_t now = millis();
+            {
+                Lock lock;
+                for (int i = 0; i < n; i++) {
+                    uint8_t *b = WiFi.BSSID(i);
+                    uint64_t key = 0;
+                    if (b)
+                        for (int k = 0; k < 6; k++) key = (key << 8) | b[k];
+                    SigAp &a = sigAps[key];
+                    a.ssid = WiFi.SSID(i);
+                    a.rssi = WiFi.RSSI(i);
+                    a.ch = WiFi.channel(i);
+                    a.lastMs = now;
+                }
+                for (auto it = sigAps.begin(); it != sigAps.end();) {
+                    if (now - it->second.lastMs > 20000) it = sigAps.erase(it);
+                    else ++it;
+                }
+            }
+            WiFi.scanDelete();
+            sigScanning = false;
+            for (int w = 0; w < 50 && engineRun; w++) vTaskDelay(pdMS_TO_TICKS(20)); // ~1 s gap
+            if (engineRun) {
+                sigScanning = true;
+                WiFi.scanNetworks(true, true);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    WiFi.scanDelete();
+    sigScanning = false;
+    engineTask = nullptr;
+    vTaskDelete(nullptr);
+}
 
 bool startEngine(Panel p, String &err) {
     enginePanel = p;
@@ -487,6 +558,50 @@ bool startEngine(Panel p, String &err) {
         scan->start(0, false, false); // scan forever
         return true;
     }
+    if (p == Panel::Signal) {
+        {
+            Lock lock;
+            bleDevs.clear();
+            sigAps.clear();
+        }
+        sigScanning = false;
+        // BLE side: same NimBLE bring-up as Panel::Ble.
+        if (NimBLEDevice::getAdvertising() && NimBLEDevice::getAdvertising()->isAdvertising())
+            NimBLEDevice::getAdvertising()->stop();
+        NimBLEDevice::init("");
+        NimBLEScan *scan = NimBLEDevice::getScan();
+        if (!scan) {
+            engineRun = false;
+            enginePanel = Panel::None;
+            err = "ble scan unavailable";
+            return false;
+        }
+        scan->setScanCallbacks(&bleCallbacks);
+        scan->setActiveScan(true);
+        scan->setInterval(100);
+        scan->setWindow(99);
+        scan->setDuplicateFilter(false);
+        scan->setMaxResults(0);
+        scan->start(0, false, false);
+        // WiFi side: bring up STA, then scan on a task.
+        String werr;
+        if (!wifiBringUp(false, nullptr, false, werr)) {
+            scan->stop();
+            engineRun = false;
+            enginePanel = Panel::None;
+            err = "wifi bring-up failed: " + werr;
+            return false;
+        }
+        xTaskCreatePinnedToCore(signalWifiTaskFn, "tool-signal", 4096, nullptr, 1, &engineTask, 1);
+        if (!engineTask) {
+            scan->stop();
+            engineRun = false;
+            enginePanel = Panel::None;
+            err = "engine task create failed";
+            return false;
+        }
+        return true;
+    }
     engineRun = false;
     enginePanel = Panel::None;
     err = "not a direct engine panel";
@@ -501,6 +616,13 @@ void stopEngine() {
     if (p == Panel::Channel || p == Panel::Sniffer) stopWifiPromiscuous();
     if (p == Panel::Ble) {
         if (NimBLEScan *scan = NimBLEDevice::getScan()) scan->stop();
+    }
+    if (p == Panel::Signal) {
+        // engineRun=false (above) lets signalWifiTaskFn exit; stop BLE + drop any
+        // pending scan results.
+        if (NimBLEScan *scan = NimBLEDevice::getScan()) scan->stop();
+        WiFi.scanDelete();
+        sigScanning = false;
     }
     enginePanel = Panel::None;
 }
@@ -653,6 +775,65 @@ String toolEventJson() {
                  ",\"rssi\":" + String(rows[i].rssi) + "}";
         }
         j += "]";
+    } else if (p == Panel::Signal) {
+        struct WRow { uint64_t mac; String ssid; int rssi; uint8_t ch; uint32_t age; };
+        struct BRow { uint64_t mac; String name; int rssi; uint32_t age; };
+        std::vector<WRow> wrows;
+        std::vector<BRow> brows;
+        bool scanning;
+        {
+            Lock lock;
+            uint32_t now = millis();
+            scanning = sigScanning;
+            for (auto &kv : sigAps) {
+                if (now - kv.second.lastMs > 20000) continue;
+                wrows.push_back(
+                    {kv.first, kv.second.ssid, kv.second.rssi, kv.second.ch, now - kv.second.lastMs}
+                );
+            }
+            for (auto &kv : bleDevs) {
+                if (now - kv.second.lastMs > 15000) continue;
+                brows.push_back({kv.first, kv.second.name, kv.second.rssi, now - kv.second.lastMs});
+            }
+        }
+        std::sort(wrows.begin(), wrows.end(), [](const WRow &a, const WRow &b) {
+            return a.rssi > b.rssi;
+        });
+        std::sort(brows.begin(), brows.end(), [](const BRow &a, const BRow &b) {
+            return a.rssi > b.rssi;
+        });
+        if (wrows.size() > 20) wrows.resize(20);
+        if (brows.size() > 20) brows.resize(20);
+        j += ",\"scanning\":" + String(scanning ? "true" : "false");
+        j += ",\"wifi\":[";
+        for (size_t i = 0; i < wrows.size(); i++) {
+            if (i) j += ",";
+            char mac[18];
+            uint64_t m = wrows[i].mac;
+            snprintf(
+                mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X", (unsigned)(m >> 40) & 0xFF,
+                (unsigned)(m >> 32) & 0xFF, (unsigned)(m >> 24) & 0xFF, (unsigned)(m >> 16) & 0xFF,
+                (unsigned)(m >> 8) & 0xFF, (unsigned)m & 0xFF
+            );
+            j += "{\"mac\":" + jsonStr(mac) + ",\"ssid\":" + jsonStr(wrows[i].ssid) +
+                 ",\"ch\":" + String(wrows[i].ch) + ",\"rssi\":" + String(wrows[i].rssi) +
+                 ",\"age\":" + String((unsigned)wrows[i].age) + "}";
+        }
+        j += "],\"ble\":[";
+        for (size_t i = 0; i < brows.size(); i++) {
+            if (i) j += ",";
+            char mac[18];
+            uint64_t m = brows[i].mac;
+            snprintf(
+                mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X", (unsigned)(m >> 40) & 0xFF,
+                (unsigned)(m >> 32) & 0xFF, (unsigned)(m >> 24) & 0xFF, (unsigned)(m >> 16) & 0xFF,
+                (unsigned)(m >> 8) & 0xFF, (unsigned)m & 0xFF
+            );
+            j += "{\"mac\":" + jsonStr(mac) + ",\"name\":" + jsonStr(brows[i].name) +
+                 ",\"rssi\":" + String(brows[i].rssi) + ",\"age\":" + String((unsigned)brows[i].age) +
+                 "}";
+        }
+        j += "]";
     }
     return j + "}";
 }
@@ -773,8 +954,9 @@ bool toolPanelStart(const String &nameIn, String &err, String &hint, bool &runni
     else if (name == "sniffer") want = Panel::Sniffer;
     else if (name == "evilportal") want = Panel::EvilPortal;
     else if (name == "ble") want = Panel::Ble;
+    else if (name == "signal") want = Panel::Signal;
     else {
-        err = "tool start sdr|channel|sniffer|evilportal|ble";
+        err = "tool start sdr|channel|sniffer|evilportal|ble|signal";
         return false;
     }
     err = "";
@@ -792,7 +974,8 @@ bool toolPanelStart(const String &nameIn, String &err, String &hint, bool &runni
             return true;
         }
     }
-    bool direct = want == Panel::Channel || want == Panel::Sniffer || want == Panel::Ble;
+    bool direct = want == Panel::Channel || want == Panel::Sniffer || want == Panel::Ble ||
+                  want == Panel::Signal;
     if (direct) {
         MenuSnapshot snap = menuSnapshotGet();
         if (!snap.active && snap.runningLabel.length() && snap.runningLabel != "Detector") {
@@ -888,6 +1071,15 @@ bool toolPanelSet(const String &keyIn, const String &valueIn, String &err) {
             return false;
         case Panel::EvilPortal:
             err = "evilportal panel has no settable keys";
+            return false;
+        case Panel::Signal:
+            if (key == "clear") {
+                Lock lock;
+                bleDevs.clear();
+                sigAps.clear();
+                return true;
+            }
+            err = "signal set clear";
             return false;
     }
     err = "unknown key";
