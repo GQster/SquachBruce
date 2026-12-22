@@ -22,6 +22,7 @@ const scriptSrc = html.match(/<script>([\s\S]*)<\/script>/)[1];
 const HOOK = `
 ;globalThis.__test = { handleLine, connect, send, render, detections, history,
   huntPoints, showTab, fsList, request, b64enc, b64dec,
+  catShown, get alertRules() { return alertRules; }, matchesAlertRules, typeToCat, sigHistory,
   startDemo, stopDemo, demoTick, parseBinlog, screenState, toolState,
   goCategory, updateAbout, b64encodeBytes, COMMAND_REFERENCE, renderCmdRef,
   get aboutLabel() { return aboutLabel; },
@@ -475,6 +476,55 @@ test("Signal tab: a different tool starting stops the signal monitor (arbitratio
   // sniffer engine takes the radio
   p.api.handleLine(JSON.stringify({ ev: "tool", tool: "sniffer", running: true, packets: 3 }));
   assert.match(p.els.sigToggle.textContent, /Start/, "signal toggle resets when another tool runs");
+});
+
+test("Signal tab: locking a signal charts it over time (history + legend)", async t => {
+  const p = loadPage(t);
+  await p.els.connect.click(); await tick();
+  p.api.showTab("Signal");
+  await p.els.sigToggle.click();
+  const mac = "AA:AA:AA:AA:AA:AA";
+  p.api.handleLine(JSON.stringify({ ev: "tool", tool: "signal", running: true, scanning: true,
+    wifi: [{ mac, ssid: "Watched", ch: 6, rssi: -55, age: 10 }], ble: [] }));
+  p.els.sigWifiList.children[0].onclick();   // lock it
+  // next tick supplies a fresh RSSI sample for the locked signal
+  p.api.handleLine(JSON.stringify({ ev: "tool", tool: "signal", running: true, scanning: true,
+    wifi: [{ mac, ssid: "Watched", ch: 6, rssi: -50, age: 5 }], ble: [] }));
+  assert.ok(p.api.sigHistory.has(mac), "locked signal is tracked in the graph history");
+  assert.ok(p.api.sigHistory.get(mac).length >= 1, "history has samples");
+  assert.match(p.els.sigLegend.textContent, /Watched/, "legend names the locked signal");
+  // unlocking drops it from the history
+  p.els.sigWifiList.children[0].onclick();
+  assert.ok(!p.api.sigHistory.has(mac), "unlocked signal is dropped from the graph");
+});
+
+test("Detector: type filter hides a category from the list but keeps logging", async t => {
+  const p = await connected(t);
+  p.api.handleLine(JSON.stringify({ ev: "detect", mac: "AA:BB:CC:DD:EE:01", type: "FLOCK",
+    conf: "high", rssi: -50, ble: false, ch: 6, name: "", vendor: "Flock Safety", seen: 1 }));
+  p.api.handleLine(JSON.stringify({ ev: "detect", mac: "AA:BB:CC:DD:EE:02", type: "AIRTAG",
+    conf: "med", rssi: -60, ble: true, name: "Tag", vendor: "Apple", seen: 1 }));
+  assert.equal(p.els.rows.children.length, 2, "both shown by default");
+  p.api.catShown.Tags = false; p.api.render();
+  const types = p.els.rows.children.map(r => r.children[0].querySelector("b").textContent);
+  assert.equal(p.els.rows.children.length, 1, "only one row shown after hiding Tags");
+  assert.ok(types.includes("FLOCK"), "Flock still shown");
+  assert.ok(!types.includes("AIRTAG"), "Tags hidden from the list");
+  assert.equal(p.api.detections.size, 2, "everything is still logged (filter is display-only)");
+});
+
+test("Detector: alert rules match by category and minimum confidence", async t => {
+  const p = await connected(t);
+  p.api.alertRules.length = 0;
+  p.api.alertRules.push({ cat: "Flock", minConf: "low" });
+  assert.equal(p.api.typeToCat("FLOCK"), "Flock");
+  assert.ok(p.api.matchesAlertRules({ type: "FLOCK", conf: "low" }), "flock low matches flock·low");
+  assert.ok(p.api.matchesAlertRules({ type: "FLOCK", conf: "high" }), "flock high matches flock·low");
+  assert.ok(!p.api.matchesAlertRules({ type: "AIRTAG", conf: "high" }), "airtag ignored by a flock rule");
+  p.api.alertRules.length = 0;
+  p.api.alertRules.push({ cat: "Any", minConf: "high" });
+  assert.ok(p.api.matchesAlertRules({ type: "DRONE", conf: "high" }), "any·high fires on high");
+  assert.ok(!p.api.matchesAlertRules({ type: "DRONE", conf: "med" }), "any·high ignores med");
 });
 
 test("connect: selectConfiguration(1) only when configuration is null", async t => {

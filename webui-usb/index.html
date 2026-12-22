@@ -81,6 +81,10 @@
   .sigrow .mac { grid-column:1 / -1; color:#9fb0c0; font-size:12px; overflow-wrap:anywhere; }
   .sigbar { grid-column:1 / -1; height:7px; margin-top:3px; border-radius:4px; background:#16202b; overflow:hidden; }
   .sigbar > i { display:block; height:100%; background:var(--green-bright); transition:width .2s; }
+  canvas#sigGraph { width:100%; max-width:100%; height:150px; background:#070b10; border:1px solid #1a2431; border-radius:8px; margin:4px 0; }
+  #sigLegend { display:flex; flex-wrap:wrap; gap:6px 14px; margin:2px 0 8px; }
+  #sigLegend .lg { display:inline-flex; align-items:center; gap:6px; }
+  #sigLegend .sw { width:12px; height:12px; border-radius:3px; display:inline-block; flex:0 0 auto; }
   h3 { margin:18px 0 6px; }
   main { padding:10px 14px calc(30px + env(safe-area-inset-bottom)); max-width:900px; margin:0 auto; }
   button, select, input, textarea { font:inherit; font-size:16px; background:#16202b; color:#e6edf3;
@@ -178,6 +182,19 @@
   label.field input, label.field select { width:100%; min-width:0; }
   textarea { width:100%; min-height:160px; font-family:ui-monospace, monospace; font-size:14px; }
   canvas#huntgraph { width:100%; max-width:100%; height:90px; background:#070b10; border:1px solid #1a2431; border-radius:8px; }
+  /* Detector: collapsible hunt, type-filter chips, alert-rule pills. */
+  details#huntBox { border:1px solid #1f2937; border-radius:10px; padding:2px 10px; margin:8px 0; }
+  details#huntBox > summary { cursor:pointer; min-height:40px; display:flex; align-items:center; gap:8px; }
+  #typeFilters { flex-wrap:wrap; align-items:center; gap:6px; }
+  .chip { min-height:34px; padding:5px 11px; border:1px solid #2b3a4a; border-radius:16px;
+    background:#0e1620; color:#9fb0c0; font-size:13px; cursor:pointer; }
+  .chip.on { background:#13351f; border-color:#4ade80; color:#eafff0; }
+  #alertRuleEditor { flex-wrap:wrap; align-items:center; gap:6px; }
+  #alertRules { flex-wrap:wrap; align-items:center; gap:6px; min-height:0; }
+  #alertRules:empty::before { content:"No alert rules — add one above."; color:#9fb0c0; font-size:13px; }
+  #alertRules .arule { display:inline-flex; align-items:center; gap:6px; padding:5px 11px; border:1px solid #2b3a4a;
+    border-radius:16px; background:#0e1620; color:#e6edf3; font-size:13px; cursor:pointer; }
+  #alertRules .arule:hover, #alertRules .arule:active { border-color:#f87171; color:#f87171; }
   .big { font-size:18px; font-weight:700; overflow-wrap:anywhere; }
   #fsRows button, #wifiList button { margin:2px 4px 2px 0; }
   /* Category tabs: ONE unified card, moved into the active tab. Header (breadcrumb+title+state),
@@ -278,7 +295,7 @@
     <div class="sheet" id="connectSheet" hidden role="menu" aria-label="Connection options">
       <label data-tip="Transport to the board: Auto (Web Serial on PC, WebUSB on Android), WebUSB (CDC-ACM over bulk endpoints; Android Chrome), or Web Serial (OS COM port; PC Chrome/Edge).">Transport
         <select id="transport" data-tip="Transport to the board: Auto (Web Serial on PC, WebUSB on Android), WebUSB (CDC-ACM over bulk endpoints; Android Chrome), or Web Serial (OS COM port; PC Chrome/Edge).">
-          <option value="auto" selected>Auto (PC → Web Serial · Android → WebUSB)</option>
+          <option value="auto" selected>Auto</option>
           <option value="webserial">Web Serial — PC / Mac (Chrome/Edge)</option>
           <option value="webusb">WebUSB — Android (experimental)</option>
         </select>
@@ -317,14 +334,24 @@
     </label>
     <span class="status" id="devstatus"></span>
   </div>
-  <div class="row">
-    <input id="huntmac" placeholder="Hunt MAC AA:BB:CC:DD:EE:FF" size="24" disabled data-tip="MAC of the device to track (AA:BB:CC:DD:EE:FF). Tap a detection row to fill this in.">
-    <button id="hunt" disabled data-tip="Lock onto the hunt MAC and stream its RSSI ~4×/s. Auto-starts the scan if stopped.">Hunt</button>
-    <button id="huntoff" disabled data-tip="Stop hunting and reset the RSSI meter.">Hunt off</button>
-    <div id="huntbar" data-tip="Live RSSI of the hunted device: -100 dBm = 0%, -30 dBm = 100%."><div id="huntfill"></div></div>
-    <span class="status" id="huntval">—</span>
+  <div class="row" id="exportRow">
+    <button id="exportJson" data-tip="Download this session's phone-side detection history as JSON (includes GPS fields if tagged).">⬇ Export JSON</button>
+    <button id="exportCsv" data-tip="Download this session's phone-side detection history as CSV.">⬇ Export CSV</button>
+    <button id="clearHistory" data-tip="Clear the phone-side history and stats (does not clear the board's list).">Clear history</button>
+    <span class="status" id="exportStat"></span>
   </div>
-  <canvas id="huntgraph" width="800" height="180" data-tip="RSSI of the hunted device over the last 60 seconds."></canvas>
+  <details id="huntBox">
+    <summary data-tip="Track one device's live signal strength. Opens automatically while hunting.">🎯 Hunt a device<span class="status" id="huntSummary"></span></summary>
+    <div class="row">
+      <input id="huntmac" placeholder="Hunt MAC AA:BB:CC:DD:EE:FF" size="24" disabled data-tip="MAC of the device to track (AA:BB:CC:DD:EE:FF). Tap a detection row to fill this in.">
+      <button id="hunt" disabled data-tip="Lock onto the hunt MAC and stream its RSSI ~4×/s. Auto-starts the scan if stopped.">Hunt</button>
+      <button id="huntoff" disabled data-tip="Stop hunting and reset the RSSI meter.">Hunt off</button>
+      <div id="huntbar" data-tip="Live RSSI of the hunted device: -100 dBm = 0%, -30 dBm = 100%."><div id="huntfill"></div></div>
+      <span class="status" id="huntval">—</span>
+    </div>
+    <canvas id="huntgraph" width="800" height="180" data-tip="RSSI of the hunted device over the last 60 seconds."></canvas>
+  </details>
+  <div class="row" id="typeFilters" data-tip="Show only these kinds in the list below. Everything is still logged and exported — this only filters what's displayed."><span class="status">Show:</span></div>
   <table>
     <thead><tr>
       <th data-tip="Matched surveillance/tracker signature (FLOCK, AIRTAG, AXON, …).">Type</th>
@@ -337,18 +364,24 @@
     <tbody id="rows"><tr><td colspan="6" class="status">No detections yet. Connect, then Start scan.</td></tr></tbody>
   </table>
   <div class="card">
-    <div class="big">Phone offload</div>
+    <div class="big">Alerts &amp; history</div>
     <div class="row">
       <label class="toggle" id="gpsLabel" data-tip="Attach the phone's GPS coordinates (lat/lon/accuracy) to new history entries. Needs location permission."><input type="checkbox" id="gpsToggle" data-tip="Attach the phone's GPS coordinates to new history entries."> GPS-tag detections</label>
       <span class="status" id="gpsStatus">off</span>
-      <label class="toggle" id="alertLabel" data-tip="Vibrate the phone and show a notification when a HIGH-confidence device is detected."><input type="checkbox" id="alertToggle" data-tip="Vibrate + notify on HIGH-confidence detections."> Vibrate/notify on HIGH</label>
+      <label class="toggle" id="alertLabel" data-tip="Master switch for detection alerts (vibrate + notification). Add rules below to choose which kinds and confidence levels alert."><input type="checkbox" id="alertToggle" data-tip="Turn detection alerts on or off."> Alert on detections</label>
     </div>
+    <div class="row" id="alertRuleEditor">
+      <span class="status">Alert when</span>
+      <select id="alertCat" data-tip="Which kind of detection should raise an alert. 'Any' matches all kinds."></select>
+      <select id="alertConf" data-tip="Minimum confidence that triggers the alert — this level or better.">
+        <option value="low">low or better</option>
+        <option value="med" selected>med or better</option>
+        <option value="high">high only</option>
+      </select>
+      <button id="alertAddRule" data-tip="Add this alert rule.">+ Add rule</button>
+    </div>
+    <div class="row" id="alertRules" data-tip="Active alert rules — tap one to remove it."></div>
     <div class="status" id="stats">No history yet this session.</div>
-    <div class="row">
-      <button id="exportJson" data-tip="Download this session's phone-side detection history as JSON (includes GPS fields if tagged).">Export history JSON</button>
-      <button id="exportCsv" data-tip="Download this session's phone-side detection history as CSV.">Export history CSV</button>
-      <button id="clearHistory" data-tip="Clear the phone-side history and stats (does not clear the board's list).">Clear history</button>
-    </div>
   </div>
   <p class="status" id="transportHint"></p>
 </section>
@@ -365,7 +398,9 @@
     <button id="sigClear" disabled data-tip="Clear both lists and unlock everything.">Clear</button>
     <span class="status" id="sigStatus">Idle. Tap Start to scan WiFi + BLE signal strength.</span>
   </div>
-  <p class="status">Tap any row to <b>lock</b> it — locked signals pin to the top and stay highlighted so you can keep watching them (e.g. moving a device into a Faraday bag, or tracking a tag).</p>
+  <p class="status">Tap any row to <b>lock</b> it — locked signals pin to the top, stay highlighted, and are charted below so you can watch their strength over time (e.g. moving a device into a Faraday bag, or tracking a tag).</p>
+  <canvas id="sigGraph" width="800" height="170" data-tip="Signal strength (RSSI) of every locked signal over the last 60 seconds. Lock rows below to add lines."></canvas>
+  <div id="sigLegend" class="status">Lock a signal (tap a row) to chart its strength here.</div>
   <div class="subtabs" role="tablist">
     <button id="sigTabWifi" class="subtab active" role="tab" aria-selected="true" data-tip="Show the WiFi signal list.">📶 WiFi <span class="status" id="sigWifiCount"></span></button>
     <button id="sigTabBle" class="subtab" role="tab" aria-selected="false" data-tip="Show the BLE signal list.">🔵 BLE <span class="status" id="sigBleCount"></span></button>
@@ -686,7 +721,7 @@
     <div id="fl_fwInfo" class="status">Loading manifest…</div>
     <label>Transport
       <select id="fl_transportSel" data-tip="How the flasher talks to the board: Auto (Web Serial on PC, WebUSB on Android), Web Serial (PC/Mac Chrome/Edge — recommended), or WebUSB (Android Chrome, experimental).">
-        <option value="auto" selected>Auto (PC → Web Serial · Android → WebUSB)</option>
+        <option value="auto" selected>Auto</option>
         <option value="webserial">Web Serial — PC / Mac (Chrome/Edge)</option>
         <option value="webusb">WebUSB — Android (experimental)</option>
       </select>
@@ -1180,7 +1215,7 @@ function showTab(name) {
       .catch(e => { flashInited = false; const s = $("fl_status");
         if (s) { s.textContent = "Flasher failed to load: " + e.message; s.className = "bad"; } });
   }
-  if (name === "Signal") { updateSignalUi(); renderSignal(); }
+  if (name === "Signal") { updateSignalUi(); renderSignal(); updateSigGraph(); }
   if (!CATEGORIES.includes(name)) updateAbout(name);
   else if (!menuRunning && !effectiveTool()) updateAbout(name);
   updateNavUi();
@@ -1388,12 +1423,82 @@ function ridDetail(r) {
   return div;
 }
 
+// ---- Detection categories: group the firmware's DetectionType names into the
+// kinds a user thinks in (Flock, Cameras, Tags, Drones, …). Used by the display
+// filter (#typeFilters) and the alert rules. Everything is always logged and
+// exported; the filter only changes which rows are shown.
+const DET_CATS = {
+  "Flock":   ["FLOCK"],
+  "Cameras": ["CAMERA", "AXON", "ALPR", "RING"],
+  "Tags":    ["AIRTAG", "SAMSUNG_TAG", "GOOGLE_TAG", "TILE"],
+  "Drones":  ["DRONE"],
+  "Attacks": ["DEAUTH", "EVIL TWIN", "HACKER", "SKIMMER"],
+  "Glasses/Audio": ["META", "LISTENER", "RAVEN"],
+  "Beacons": ["IBEACON", "LORAWAN"],
+  "Other":   ["UNKNOWN", "MY ALERT"],
+};
+const TYPE_TO_CAT = (() => { const m = {}; for (const c in DET_CATS) for (const t of DET_CATS[c]) m[t] = c; return m; })();
+const DET_CAT_NAMES = Object.keys(DET_CATS);
+function typeToCat(type) { return TYPE_TO_CAT[String(type || "").toUpperCase()] || "Other"; }
+const catShown = {};                              // category -> shown in the list (default all on)
+for (const c of DET_CAT_NAMES) catShown[c] = true;
+const CONF_RANK = { low: 0, med: 1, high: 2 };
+function buildTypeFilters() {
+  const box = $("typeFilters");
+  if (!box) return;
+  for (const c of DET_CAT_NAMES) {
+    const chip = document.createElement("button");
+    chip.id = "catchip_" + c;
+    chip.className = "chip" + (catShown[c] ? " on" : "");
+    chip.textContent = c;
+    chip.setAttribute("data-tip", "Toggle showing " + c + " in the list below (still logged either way).");
+    chip.onclick = () => { catShown[c] = !catShown[c]; setClass(chip, "on", catShown[c]); render(); };
+    box.appendChild(chip);
+  }
+}
+// ---- Alert rules: {cat, minConf}. Fire vibrate/notify when a detection matches
+// any rule (its category, at that confidence or better) and alerts are on.
+let alertRules = [{ cat: "Any", minConf: "high" }];
+function populateAlertCat() {
+  const sel = $("alertCat");
+  if (!sel) return;
+  sel.innerHTML = ["Any", ...DET_CAT_NAMES].map(c => `<option value="${c}">${c}</option>`).join("");
+}
+function renderAlertRules() {
+  const box = $("alertRules");
+  if (!box) return;
+  box.innerHTML = "";
+  alertRules.forEach((r, i) => {
+    const pill = document.createElement("button");
+    pill.className = "arule";
+    pill.textContent = "✕ " + r.cat + " · " + (r.minConf === "high" ? "high only" : r.minConf + "+");
+    pill.setAttribute("data-tip", "Remove this alert rule.");
+    pill.onclick = () => { alertRules.splice(i, 1); renderAlertRules(); };
+    box.appendChild(pill);
+  });
+}
+function addAlertRule() {
+  const cat = ($("alertCat") && $("alertCat").value) || "Any";
+  const minConf = ($("alertConf") && $("alertConf").value) || "high";
+  if (!alertRules.some(r => r.cat === cat && r.minConf === minConf)) { alertRules.push({ cat, minConf }); renderAlertRules(); }
+}
+function matchesAlertRules(d) {
+  const conf = CONF_RANK[d.conf] ?? 0;
+  const cat = typeToCat(d.type);
+  return alertRules.some(r => (r.cat === "Any" || r.cat === cat) && conf >= (CONF_RANK[r.minConf] ?? 2));
+}
 function render() {
-  const rows = [...detections.values()].sort((a,b) => (b._t||0) - (a._t||0));
+  const all = [...detections.values()];
+  const counts = {}; for (const c of DET_CAT_NAMES) counts[c] = 0;
+  for (const d of all) counts[typeToCat(d.type)]++;
+  for (const c of DET_CAT_NAMES) { const chip = $("catchip_" + c); if (chip) chip.textContent = c + (counts[c] ? " " + counts[c] : ""); }
+  const rows = all.filter(d => catShown[typeToCat(d.type)]).sort((a,b) => (b._t||0) - (a._t||0));
   const tb = $("rows");
   tb.innerHTML = "";
   if (!rows.length) {
-    tb.innerHTML = '<tr><td colspan="6" class="status">No detections yet.</td></tr>';
+    tb.innerHTML = '<tr><td colspan="6" class="status">' +
+      (all.length ? "All " + all.length + " detection(s) hidden by the Show filter." : "No detections yet.") +
+      '</td></tr>';
     return;
   }
   for (const d of rows) {
@@ -1430,10 +1535,11 @@ function recordHistory(ev, d) {
   history.push(rec);
   if (history.length > 5000) history.shift();
   renderStats();
-  if (ev === "detect" && d.conf === "high" && $("alertToggle").checked) {
+  if (ev === "detect" && $("alertToggle").checked && matchesAlertRules(d)) {
     if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
     if (typeof Notification !== "undefined" && Notification.permission === "granted")
-      new Notification("HIGH: " + d.type, { body: (d.name || d.vendor || d.mac) + " " + d.rssi + " dBm" });
+      new Notification(String(d.conf || "").toUpperCase() + " " + d.type,
+        { body: (d.name || d.vendor || d.mac) + " " + d.rssi + " dBm" });
   }
 }
 function renderStats() {
@@ -1489,6 +1595,8 @@ $("alertToggle").onchange = e => { updateToggleUi();
   if (e.target.checked && typeof Notification !== "undefined" && Notification.permission === "default")
     Notification.requestPermission();
 };
+$("alertAddRule").onclick = addAlertRule;
+buildTypeFilters(); populateAlertCat(); renderAlertRules();
 function drawHuntGraph() {
   const cv = $("huntgraph");
   if (!cv.getContext) return;
@@ -1948,6 +2056,83 @@ const sigLock = { wifi: new Set(), ble: new Set() };
 let sigData = { wifi: [], ble: [], scanning: false };
 let sigRunning = false;
 const sigRssiPct = rssi => clamp100(Math.round((Number(rssi) + 100) * (100 / 70))); // -100..-30 -> 0..100
+// Live chart of every locked signal's RSSI over the last 60 s (same idea as the
+// hunt graph, one coloured line per locked signal, WiFi + BLE together).
+const sigHistory = new Map();   // mac -> [{t, rssi}] (locked signals only)
+const sigMeta = new Map();      // mac -> {name, kind} for the legend
+const sigColorIdx = new Map();  // mac -> stable palette slot
+const SIG_COLORS = ["#4ade80","#60a5fa","#f472b6","#fbbf24","#22d3ee","#f87171","#a78bfa","#34d399","#fb923c","#e879f9"];
+function sigColor(mac) {
+  if (!sigColorIdx.has(mac)) sigColorIdx.set(mac, sigColorIdx.size % SIG_COLORS.length);
+  return SIG_COLORS[sigColorIdx.get(mac)];
+}
+function lockedMacs() { return [...sigLock.wifi, ...sigLock.ble]; }
+function pruneSigHistory() {
+  const locked = new Set(lockedMacs());
+  for (const mac of [...sigHistory.keys()]) if (!locked.has(mac)) {
+    sigHistory.delete(mac); sigColorIdx.delete(mac); sigMeta.delete(mac);
+  }
+}
+function sampleSigHistory() {
+  const now = Date.now();
+  const find = mac => (sigData.wifi || []).find(r => r.mac === mac) ||
+                      (sigData.ble || []).find(r => r.mac === mac);
+  for (const kind of ["wifi", "ble"]) for (const mac of sigLock[kind]) {
+    const r = find(mac);
+    if (!r) continue;   // not in this tick's top-20 (out of range) — leave a gap
+    sigMeta.set(mac, { name: kind === "wifi" ? (r.ssid || "(hidden)") : (r.name || "(unnamed)"), kind });
+    const arr = sigHistory.get(mac) || [];
+    arr.push({ t: now, rssi: Number(r.rssi) });
+    while (arr.length && now - arr[0].t > 60000) arr.shift();
+    sigHistory.set(mac, arr);
+  }
+  pruneSigHistory();
+}
+function drawSigGraph() {
+  const cv = $("sigGraph"); if (!cv || !cv.getContext) return;
+  const ctx = cv.getContext("2d"); if (!ctx) return;
+  const W = cv.width, H = cv.height;
+  ctx.fillStyle = "#070b10"; ctx.fillRect(0, 0, W, H);
+  ctx.lineWidth = 1;
+  for (const dbm of [-90, -70, -50, -30]) {
+    const y = H - (dbm + 100) / 70 * H;
+    ctx.strokeStyle = "#1f2937"; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    ctx.fillStyle = "#8b98a5"; ctx.fillText(dbm + "", 4, y - 3);
+  }
+  const now = Date.now(), span = 60000;
+  for (const [mac, arr] of sigHistory) {
+    if (!arr.length) continue;
+    ctx.strokeStyle = sigColor(mac); ctx.lineWidth = 2; ctx.beginPath();
+    let started = false;
+    for (const p of arr) {
+      const x = W - (now - p.t) / span * W;
+      const y = H - sigRssiPct(p.rssi) / 100 * H;
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    const last = arr[arr.length - 1];
+    const lx = W - (now - last.t) / span * W, ly = H - sigRssiPct(last.rssi) / 100 * H;
+    ctx.fillStyle = sigColor(mac); ctx.beginPath(); ctx.arc(lx, ly, 3, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.lineWidth = 1;
+}
+function renderSigLegend() {
+  const box = $("sigLegend"); if (!box) return;
+  const macs = lockedMacs();
+  box.innerHTML = "";
+  if (!macs.length) { box.textContent = "Lock a signal (tap a row) to chart its strength here."; return; }
+  for (const mac of macs) {
+    const meta = sigMeta.get(mac) || {};
+    const hist = sigHistory.get(mac);
+    const dbm = hist && hist.length ? hist[hist.length - 1].rssi + " dBm" : "…";
+    const lg = document.createElement("span"); lg.className = "lg";
+    const sw = document.createElement("span"); sw.className = "sw"; sw.style.background = sigColor(mac);
+    const tx = document.createElement("span");
+    tx.textContent = (meta.kind === "ble" ? "🔵 " : "📶 ") + (meta.name || mac) + " · " + dbm;
+    lg.appendChild(sw); lg.appendChild(tx); box.appendChild(lg);
+  }
+}
+function updateSigGraph() { drawSigGraph(); renderSigLegend(); }
 function renderSignalList(kind) {
   const rows = Array.isArray(sigData[kind]) ? [...sigData[kind]] : [];
   const locks = sigLock[kind];
@@ -1980,7 +2165,7 @@ function renderSignalList(kind) {
     row.appendChild(nm); row.appendChild(rssi); row.appendChild(mac); row.appendChild(bar);
     row.onclick = () => {
       if (locks.has(r.mac)) locks.delete(r.mac); else locks.add(r.mac);
-      renderSignalList(kind);
+      renderSignal(); pruneSigHistory(); updateSigGraph();
     };
     box.appendChild(row);
   }
@@ -2005,16 +2190,19 @@ function handleSignalEvent(j) {
     sigData = { wifi: Array.isArray(j.wifi) ? j.wifi : [],
                 ble: Array.isArray(j.ble) ? j.ble : [], scanning: !!j.scanning };
   }
+  if (j.running) sampleSigHistory();
   updateSignalUi();
   renderSignal();
+  updateSigGraph();
 }
 if ($("sigToggle")) $("sigToggle").onclick = () =>
   sigRunning ? send("tool stop") : send("tool start signal");
 if ($("sigClear")) $("sigClear").onclick = () => {
   sigLock.wifi.clear(); sigLock.ble.clear();
+  sigHistory.clear(); sigColorIdx.clear(); sigMeta.clear();
   sigData = { wifi: [], ble: [], scanning: false };
   if (sigRunning) send("tool set signal clear");
-  renderSignal(); updateSignalUi();
+  renderSignal(); updateSignalUi(); updateSigGraph();
 };
 // WiFi / BLE sub-tabs inside the Signal panel (one list at a time — fits mobile).
 function showSigSubtab(kind) {
@@ -3788,6 +3976,8 @@ function handleLine(line) {
     $("huntfill").style.width = pct + "%";
     $("huntval").textContent = j.mac + "  " + j.rssi + " dBm";
     huntMacActive = String(j.mac).toUpperCase(); scanRunning = true; updateScanUi();
+    if ($("huntBox")) $("huntBox").open = true;   // pop the hunt panel open while tracking
+    if ($("huntSummary")) $("huntSummary").textContent = " · " + j.rssi + " dBm";
     lastHuntMs = Date.now();
     huntPoints.push({ t: Date.now(), rssi: j.rssi });
     while (huntPoints.length && Date.now() - huntPoints[0].t > 60000) huntPoints.shift();
@@ -5025,6 +5215,7 @@ $("hunt").onclick = () => {
 $("huntoff").onclick = () => {
   huntMacActive = null; updateScanUi(); render();
   $("huntfill").style.width = "0%"; $("huntval").textContent = "—";
+  if ($("huntSummary")) $("huntSummary").textContent = "";
   send("detector hunt off");
 };
 navigator.usb && navigator.usb.addEventListener("disconnect", e => {
