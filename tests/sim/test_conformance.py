@@ -653,7 +653,8 @@ class TestBrowserFlasher(unittest.TestCase):
         self.assertEqual(read("webui-usb/esptool-js.bundle.js"),
                          read("docs/esptool-js.bundle.js"))
         self.assertIn("Apache License", read("webui-usb/esptool-js.LICENSE"))
-        self.assertIn('href="flash.html"', PAGE)
+        # The flasher lives in the Flash tab (import below); the standalone
+        # flash.html still exists and is precached, but the page no longer links it.
         flash_html = read("webui-usb/flash.html")
         self.assertIn("flash.js", flash_html)        # page imports the module
         flash = read("webui-usb/flash.js")
