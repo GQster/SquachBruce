@@ -12,6 +12,7 @@
 
 #include "core/display.h"
 #include "core/mykeyboard.h"
+#include "core/radio_mem.h"
 #include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h"
 #include "modules/ble/ble_common.h"
@@ -20,8 +21,11 @@
 #include <NimBLEDevice.h>
 #include <NimBLEScan.h>
 #include <algorithm>
+#include <esp32-hal-psram.h>
+#include <esp_heap_caps.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
+#include <freertos/idf_additions.h>
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -49,10 +53,24 @@ struct WifiObs {
 
 QueueHandle_t wifiQ = nullptr;
 QueueHandle_t bleQ = nullptr; // Detection, matched in the NimBLE callback
+
+// FreeRTOS objects always come from internal RAM (heap_idf.c), and these two
+// queues live for the whole session (~21 KiB together), permanently eating the
+// DMA-capable pool that BLE tools later need. WithCaps puts them in PSRAM.
+QueueHandle_t createQueue(size_t len, size_t item) {
+    if (!psramFound()) return xQueueCreate(len, item);
+    QueueHandle_t q = xQueueCreateWithCaps(len, item, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return q ? q : xQueueCreate(len, item);
+}
+
 SemaphoreHandle_t storeMx = nullptr;
 std::vector<Detection> store;
 TaskHandle_t detectorTask = nullptr;
 volatile bool taskRun = false;
+volatile bool taskExited = false;
+bool detectorTaskPsram = false; // stack came from xTaskCreatePinnedToCoreWithCaps
+bool wifiUp = false;            // esp_wifi driver initialized by startWifi()
+bool bleUp = false;             // NimBLE host initialized by startBle()
 uint8_t fixedChannel = 6;
 
 // Hunt state shared with callbacks.
@@ -556,18 +574,58 @@ class DetectorBleCallbacks : public NimBLEScanCallbacks {
 };
 DetectorBleCallbacks bleCallbacks;
 
+void stopBle() {
+    if (!bleUp) return;
+    if (NimBLEScan *scan = NimBLEDevice::getScan()) scan->stop();
+    // Full host+controller teardown. Measured on ESP32-S3: leaving NimBLE
+    // "initialized" keeps ~58 KiB of internal RAM hostage, and later BLE
+    // tools then die at radioHasMemForBle() (48 KiB contiguous gate).
+    NimBLEDevice::deinit(true);
+    bleUp = false;
+}
+
+void stopWifi() {
+    if (!wifiUp) return;
+    esp_wifi_set_promiscuous(false);
+    esp_wifi_set_promiscuous_rx_cb(nullptr);
+    esp_wifi_stop();
+    // Raw esp_wifi_init() bypasses Arduino's WiFi bookkeeping, so
+    // WiFi.mode(WIFI_OFF) cannot deinit it: call the driver directly or
+    // ~60 KiB of WiFi buffers stay hostage (measured on ESP32-S3).
+    esp_wifi_deinit();
+    wifiUp = false;
+}
+
 bool startWifi() {
+    if (!radioHasMemForWifi()) {
+        Serial.println("[detector] not enough contiguous DMA memory for WiFi");
+        return false;
+    }
     ensureWifiPlatform();
     nvs_flash_init();
+    // Passive-listener init config: the sdkconfig defaults (static_rx 4,
+    // dynamic_rx 16, static_tx 4, mgmt_sbuf 16, rx_mgmt 5) spend most of the
+    // internal DMA pool on buffers a promiscuous sniffer never needs.
+    // dynamic_rx stays >= rx_ba_win (6); mgmt_sbuf 6 is the driver minimum.
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    cfg.dynamic_rx_buf_num = 6;
+    cfg.static_tx_buf_num = 2;
+    cfg.mgmt_sbuf_num = 6;
     esp_err_t e = esp_wifi_init(&cfg);
-    if (e != ESP_OK && e != ESP_ERR_WIFI_INIT_STATE)
+    if (e != ESP_OK && e != ESP_ERR_WIFI_INIT_STATE) {
         Serial.printf("[detector] wifi_init: %s\n", esp_err_to_name(e));
+        return false;
+    }
+    // Initialized: stop() must deinit even if start() below fails.
+    wifiUp = true;
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
     esp_wifi_set_mode(WIFI_MODE_STA);
     e = esp_wifi_start();
-    if (e != ESP_OK && e != ESP_ERR_WIFI_INIT_STATE)
+    if (e != ESP_OK && e != ESP_ERR_WIFI_INIT_STATE) {
         Serial.printf("[detector] wifi_start: %s\n", esp_err_to_name(e));
+        stopWifi();
+        return false;
+    }
     wifi_promiscuous_filter_t filt = {};
     filt.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA;
     esp_wifi_set_promiscuous_filter(&filt);
@@ -579,16 +637,27 @@ bool startWifi() {
 bool startBle() {
     if (NimBLEDevice::getAdvertising() && NimBLEDevice::getAdvertising()->isAdvertising())
         NimBLEDevice::getAdvertising()->stop();
-    NimBLEDevice::init("");
+    if (!NimBLEDevice::init("")) {
+        Serial.println("[detector] BLE init failed (memory)");
+        return false;
+    }
+    bleUp = true;
     NimBLEScan *scan = NimBLEDevice::getScan();
-    if (!scan) return false;
+    if (!scan) {
+        stopBle();
+        return false;
+    }
     scan->setScanCallbacks(&bleCallbacks);
     scan->setActiveScan(true);
     scan->setInterval(100);
     scan->setWindow(99);
     scan->setDuplicateFilter(false);
     scan->setMaxResults(0);
-    scan->start(0, false, false); // 0 = scan forever
+    if (!scan->start(0, false, false)) { // 0 = scan forever
+        Serial.println("[detector] BLE scan start failed");
+        stopBle();
+        return false;
+    }
     return true;
 }
 
@@ -641,8 +710,11 @@ void detectorTaskFn(void *) {
         }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
-    detectorTask = nullptr;
-    vTaskDelete(nullptr);
+    taskExited = true;
+    // A task created WithCaps must be deleted with vTaskDeleteWithCaps(),
+    // and its self-deletion spawns a temporary cleanup task (and aborts if
+    // that fails). Park instead; stop() deletes us from its context.
+    vTaskSuspend(nullptr);
 }
 
 DetectorEngine &DetectorEngine::instance() {
@@ -656,25 +728,62 @@ bool DetectorEngine::start(DetectorMode mode, uint8_t fixedCh) {
         return true;
     }
     if (!storeMx) storeMx = xSemaphoreCreateRecursiveMutex();
-    if (!wifiQ) wifiQ = xQueueCreate(64, sizeof(WifiObs));
-    if (!bleQ) bleQ = xQueueCreate(32, sizeof(Detection));
+    if (!wifiQ) wifiQ = createQueue(64, sizeof(WifiObs));
+    if (!bleQ) bleQ = createQueue(32, sizeof(Detection));
     fixedChannel = fixedCh;
 
     if (!running()) {
         // Radio never serves the phone: take WiFi away from WebUI/AP.
         cleanlyStopWebUiForWiFiFeature();
         if (WiFi.getMode() != WIFI_MODE_NULL) wifiDisconnect();
-        if (!startWifi()) return false;
+        // BLE first: its controller wants one large contiguous DMA block
+        // (~21 KiB measured). WiFi's static buffers fragment the DMA heap,
+        // and BLE init after WiFi fails with almost nothing left (1.7 KiB
+        // largest block measured). WiFi's gate (15 KiB) still passes after.
         if (!startBle()) Serial.println("[detector] BLE scan failed to start");
+        if (!startWifi()) {
+            Serial.println("[detector] WiFi failed to start");
+            stop();
+            return false;
+        }
     }
     _mode = mode;
     if (mode == DetectorMode::FIXED_CHANNEL) {
         esp_wifi_set_channel(fixedChannel, WIFI_SECOND_CHAN_NONE);
         _channel = fixedChannel;
     }
+    // Detection is ~240 B: without a reserve the vector grows in small
+    // chunks (< 4096 B) that the default allocator keeps in internal RAM,
+    // competing with the radio stacks. A single reserve > 4096 goes to PSRAM.
+    if (psramFound() && store.capacity() < MAX_DETECTIONS) store.reserve(MAX_DETECTIONS);
     if (!detectorTask) {
         taskRun = true;
-        xTaskCreatePinnedToCore(detectorTaskFn, "detector", 8192, nullptr, 2, &detectorTask, 1);
+        taskExited = false;
+        detectorTaskPsram = psramFound();
+        BaseType_t created = pdFAIL;
+        if (detectorTaskPsram) {
+            // 8 KiB stack from PSRAM: after WiFi+BLE bring-up internal heap is
+            // ~10 KiB (measured) and this task used to fail to be created.
+            created = xTaskCreatePinnedToCoreWithCaps(
+                detectorTaskFn, "detector", 8192, nullptr, 2, &detectorTask, 1,
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT
+            );
+            if (created != pdPASS) detectorTaskPsram = false;
+        }
+        if (created != pdPASS) {
+            created = xTaskCreatePinnedToCore(
+                detectorTaskFn, "detector", 8192, nullptr, 2, &detectorTask, 1
+            );
+        }
+        if (created != pdPASS) {
+            // Silent failure here strands the phone UI in "running" with a
+            // dead task (seen on hardware: 8 KiB stack, ~10 KiB heap left).
+            Serial.println("[detector] task create failed (low memory)");
+            detectorTask = nullptr;
+            taskRun = false;
+            stop();
+            return false;
+        }
     }
     return true;
 }
@@ -683,14 +792,21 @@ void DetectorEngine::stop() {
     _mode = DetectorMode::STOPPED;
     _channel = 0;
     taskRun = false;
-    // Give the task a moment to exit before tearing radios down.
-    for (int i = 0; i < 50 && detectorTask; i++) vTaskDelay(pdMS_TO_TICKS(10));
-    esp_wifi_set_promiscuous(false);
-    esp_wifi_set_promiscuous_rx_cb(nullptr);
-    if (NimBLEScan *scan = NimBLEDevice::getScan()) scan->stop();
-    // Leave WiFi/BLE stacks initialized; Bruce features re-init as needed.
-    // (Full teardown is stopBLEStack()/wifiDisconnect() territory and would
-    // fight other Bruce modules that assume a live stack.)
+    // Wait for the task to park itself (it must not free its own WithCaps
+    // stack), then delete it from this context with the matching API.
+    for (int i = 0; i < 50 && !taskExited; i++) vTaskDelay(pdMS_TO_TICKS(10));
+    if (detectorTask) {
+        if (!taskExited) Serial.println("[detector] task slow to exit; deleting anyway");
+        if (detectorTaskPsram) vTaskDeleteWithCaps(detectorTask);
+        else vTaskDelete(detectorTask);
+        detectorTask = nullptr;
+    }
+    // Full teardown, both stacks: while running the detector holds ~127 KiB
+    // (WiFi + NimBLE host + controller DMA pools). Measured on ESP32-S3:
+    // leaving the stacks "initialized" keeps that memory hostage and later
+    // BLE tools die at radioHasMemForBle() (48 KiB contiguous gate).
+    stopBle();
+    stopWifi();
 }
 
 void DetectorEngine::hunt(const uint8_t mac[6]) {
@@ -714,6 +830,9 @@ void DetectorEngine::clear() {
 std::vector<Detection> DetectorEngine::snapshot() const {
     StoreLock lock;
     std::vector<Detection> out;
+    // One allocation of the final size: incremental growth of a large store
+    // would otherwise churn small (< 4096 B) blocks in internal RAM.
+    out.reserve(store.size());
     for (auto &d : store)
         if (d.conf >= _minConf) out.push_back(d);
     std::sort(out.begin(), out.end(), [](const Detection &a, const Detection &b) {

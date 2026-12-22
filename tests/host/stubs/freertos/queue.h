@@ -15,8 +15,16 @@ struct FakeQueue {
 };
 typedef FakeQueue *QueueHandle_t;
 
+inline int g_queueCreateWithCapsCalls = 0;
+
 inline QueueHandle_t xQueueCreate(size_t length, size_t itemSize) {
     return new FakeQueue{itemSize, length, {}};
+}
+// WithCaps variant: the host has no memory caps, so same fake queue. The
+// firmware never deletes its long-lived queues, so no matching delete needed.
+inline QueueHandle_t xQueueCreateWithCaps(size_t length, size_t itemSize, uint32_t) {
+    g_queueCreateWithCapsCalls++;
+    return xQueueCreate(length, itemSize);
 }
 inline BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t) {
     if (!q || q->items.size() >= q->capacity) return pdFALSE;

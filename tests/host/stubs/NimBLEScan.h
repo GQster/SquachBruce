@@ -1,6 +1,12 @@
-// Host stub for NimBLEScan.h.
+// Host stub for NimBLEScan.h. Scan start/stop are counted and start() can be
+// made to fail so lifecycle tests can assert cleanup on error paths.
 #pragma once
+#include <cstdint>
 #include "NimBLEAdvertisedDevice.h"
+
+inline int g_scanStartCalls = 0;
+inline int g_scanStopCalls = 0;
+inline bool g_scanStartResult = true;
 
 class NimBLEScanCallbacks {
 public:
@@ -23,6 +29,12 @@ public:
     void setWindow(uint16_t) {}
     void setDuplicateFilter(bool) {}
     void setMaxResults(int) {}
-    bool start(uint32_t, bool, bool) { return true; }
-    bool stop() { return true; }
+    bool start(uint32_t, bool, bool) {
+        g_scanStartCalls++;
+        return g_scanStartResult;
+    }
+    bool stop() {
+        g_scanStopCalls++;
+        return true;
+    }
 };

@@ -1753,6 +1753,146 @@ static void testRemoteId() {
 }
 
 
+// ---- lifecycle: start()/stop() radio bring-up and teardown ---------------
+// The real task loop is not scheduled here; creation/deletion/suspension are
+// stubbed and counted, and the parked-task path is driven directly.
+
+static void resetLifecycle() {
+    g_wifiInitCalls = g_wifiStartCalls = g_wifiStopCalls = g_wifiDeinitCalls = 0;
+    g_wifiInitResult = ESP_OK;
+    g_wifiStartResult = ESP_OK;
+    g_bleInitCalls = g_bleDeinitCalls = 0;
+    g_bleInitResult = true;
+    g_scanStartCalls = g_scanStopCalls = 0;
+    g_scanStartResult = true;
+    g_taskCreateCalls = g_taskCreateWithCapsCalls = 0;
+    g_taskDeleteCalls = g_taskDeleteWithCapsCalls = 0;
+    g_taskSuspendCalls = 0;
+    g_taskCreateResult = pdPASS;
+    g_taskCreateWithCapsResult = pdPASS;
+    g_psramFound = true;
+    wifiUp = false;
+    bleUp = false;
+    detectorTask = nullptr;
+    detectorTaskPsram = false;
+    taskRun = false;
+    taskExited = false;
+}
+
+static void testLifecycleStartStop() {
+    SECTION("lifecycle: BLE before WiFi, trimmed WiFi config, PSRAM task; stop deinits all");
+    resetEngine();
+    resetLifecycle();
+    DetectorEngine &e = DetectorEngine::instance();
+    CHECK(e.start());
+    CHECK(e.running());
+    CHECK_EQ(g_bleInitCalls, 1);
+    CHECK_EQ(g_wifiInitCalls, 1);
+    CHECK_EQ(g_scanStartCalls, 1);
+    CHECK_EQ(g_lastWifiConfig.dynamic_rx_buf_num, 6);
+    CHECK_EQ(g_lastWifiConfig.static_tx_buf_num, 2);
+    CHECK_EQ(g_lastWifiConfig.mgmt_sbuf_num, 6);
+    CHECK_EQ(g_taskCreateWithCapsCalls, 1);
+    CHECK_EQ(g_taskCreateCalls, 0);
+    CHECK(store.capacity() >= MAX_DETECTIONS);
+    // Long-lived queues must leave the internal DMA pool: recreate them the
+    // way a fresh boot does and check the WithCaps path was used.
+    delete wifiQ;
+    delete bleQ;
+    wifiQ = bleQ = nullptr;
+    g_queueCreateWithCapsCalls = 0;
+    CHECK(e.start()); // already running: only the queue branch runs
+    CHECK_EQ(g_queueCreateWithCapsCalls, 2);
+    // The task parks itself instead of self-deleting (WithCaps rule).
+    taskRun = false;
+    detectorTaskFn(nullptr);
+    CHECK(taskExited);
+    CHECK_EQ(g_taskSuspendCalls, 1);
+    e.stop();
+    CHECK(!e.running());
+    CHECK_EQ(g_scanStopCalls, 1);
+    CHECK_EQ(g_bleDeinitCalls, 1);
+    CHECK_EQ(g_wifiStopCalls, 1);
+    CHECK_EQ(g_wifiDeinitCalls, 1);
+    CHECK_EQ(g_taskDeleteWithCapsCalls, 1);
+    CHECK_EQ(g_taskDeleteCalls, 0);
+    CHECK(detectorTask == nullptr);
+    // stop() with nothing up must not deinit stacks owned elsewhere.
+    e.stop();
+    CHECK_EQ(g_bleDeinitCalls, 1);
+    CHECK_EQ(g_wifiDeinitCalls, 1);
+}
+
+static void testLifecycleFailures() {
+    DetectorEngine &e = DetectorEngine::instance();
+
+    SECTION("lifecycle: WiFi init failure tears BLE down and reports not running");
+    resetEngine();
+    resetLifecycle();
+    g_wifiInitResult = ESP_FAIL;
+    CHECK(!e.start());
+    CHECK(!e.running());
+    CHECK_EQ(g_bleInitCalls, 1);
+    CHECK_EQ(g_bleDeinitCalls, 1); // stop() after the failed bring-up
+    CHECK_EQ(g_wifiDeinitCalls, 0); // never initialized
+
+    SECTION("lifecycle: WiFi start failure deinits the driver it initialized");
+    resetEngine();
+    resetLifecycle();
+    g_wifiStartResult = ESP_FAIL;
+    CHECK(!e.start());
+    CHECK_EQ(g_wifiStopCalls, 1);
+    CHECK_EQ(g_wifiDeinitCalls, 1);
+    CHECK_EQ(g_bleDeinitCalls, 1);
+
+    SECTION("lifecycle: BLE init failure is non-fatal, WiFi detector still runs");
+    resetEngine();
+    resetLifecycle();
+    g_bleInitResult = false;
+    CHECK(e.start());
+    CHECK_EQ(g_wifiInitCalls, 1);
+    CHECK_EQ(g_bleDeinitCalls, 0); // nothing initialized, nothing to tear down
+    taskRun = false;
+    detectorTaskFn(nullptr);
+    e.stop();
+
+    SECTION("lifecycle: BLE scan start failure deinits NimBLE");
+    resetEngine();
+    resetLifecycle();
+    g_scanStartResult = false;
+    CHECK(e.start()); // detector continues with WiFi only
+    CHECK_EQ(g_scanStopCalls, 1);
+    CHECK_EQ(g_bleDeinitCalls, 1);
+    taskRun = false;
+    detectorTaskFn(nullptr);
+    e.stop();
+
+    SECTION("lifecycle: task create failure stops radios and returns false");
+    resetEngine();
+    resetLifecycle();
+    g_taskCreateWithCapsResult = pdFAIL;
+    g_taskCreateResult = pdFAIL;
+    CHECK(!e.start());
+    CHECK(!e.running());
+    CHECK_EQ(g_taskCreateWithCapsCalls, 1);
+    CHECK_EQ(g_taskCreateCalls, 1); // internal-stack fallback tried
+    CHECK_EQ(g_wifiDeinitCalls, 1);
+    CHECK_EQ(g_bleDeinitCalls, 1);
+
+    SECTION("lifecycle: no PSRAM uses the internal-stack task and plain delete");
+    resetEngine();
+    resetLifecycle();
+    g_psramFound = false;
+    CHECK(e.start());
+    CHECK_EQ(g_taskCreateWithCapsCalls, 0);
+    CHECK_EQ(g_taskCreateCalls, 1);
+    taskRun = false;
+    detectorTaskFn(nullptr);
+    e.stop();
+    CHECK_EQ(g_taskDeleteCalls, 1);
+    CHECK_EQ(g_taskDeleteWithCapsCalls, 0);
+}
+
 int main() {
     testOui();
     testTableInvariants();
@@ -1778,6 +1918,8 @@ int main() {
     testBleMatching();
     testAdHelpers();
     testRemoteId();
+    testLifecycleStartStop();
+    testLifecycleFailures();
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

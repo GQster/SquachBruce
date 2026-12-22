@@ -393,15 +393,18 @@ stops) and detector/tool starts stop the capture.
 
 ## Tests (host-side, all passing at last run)
 
-- `tests/host/run.sh` — 682 checks, ASan+UBSan. Compiles the real
-  `signatures.cpp` + `remote_id.cpp` and `#include`s the real `detector.cpp` against stubs;
-  nothing replicated. Covers signature tables (all 338 OUI rows
+- `tests/host/run.sh` - 733 checks, ASan+UBSan (`run.ps1` on Windows).
+  Compiles the real `signatures.cpp` + `remote_id.cpp` and `#include`s the
+  real `detector.cpp` against stubs; nothing replicated. Covers signature
+  tables (all 338 OUI rows
   reachable), dedupe/expiry/filter/eviction, deauth, evil-twin, BLE/WiFi
-  callback matching, JSON/parseMac, Remote ID decoding against
+  callback matching, JSON/parseMac, start/stop radio lifecycle (BLE-before-
+  WiFi order, trimmed WiFi buffers, PSRAM task stack + matching delete API,
+  failure-path teardown), Remote ID decoding against
   reference-encoder vectors (Basic/Location/System) plus constructed
   Self/Operator messages, BLE/beacon/NAN extraction, invalid/truncated
   rejection, dedupe by UAS ID, rid JSON.
-- `tests/sim/run.sh` — 166 tests (85 python + 81 node): python board
+- `tests/sim/run.sh` - 180 tests (88 python + 92 node): python board
   simulator speaking the exact JSON protocol incl. sys/menu/files/cfg/
   crack/screen/tool (stdio/pty; menu stack: Back pops one level, Home goes
   straight to main, tool exit returns to parent menu), page logic

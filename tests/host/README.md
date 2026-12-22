@@ -1,8 +1,9 @@
 # Detector host unit tests
 
-Run: `./run.sh` (host `g++` only; no PlatformIO, no hardware).
-Exit code is non-zero if any check fails. Builds with ASan+UBSan by
-default (`SANITIZE= ./run.sh` to disable).
+Run: `./run.sh` on Linux/macOS or `./run.ps1` on Windows (host `g++`
+only; no PlatformIO, no hardware). Exit code is non-zero if any check
+fails. `run.sh` builds with ASan+UBSan by default (`SANITIZE= ./run.sh`
+to disable); sanitizers are off by default on MinGW.
 
 ## What is tested directly (real firmware code, nothing replicated)
 
@@ -24,7 +25,10 @@ default (`SANITIZE= ./run.sh` to disable).
   matching precedence (mfg → AirTag/Axon/FMDN → service data → UUID
   lists → 128-bit UUIDs → name, incl. confidence grading),
   `adFind`/`adCopyName`/`uuid128Matches`, hunt noting,
-  `macString`/`parseMac`/JSON helpers.
+  `macString`/`parseMac`/JSON helpers, and the `start()`/`stop()` radio
+  lifecycle (BLE-before-WiFi bring-up, trimmed WiFi buffer config, PSRAM
+  task stack and the matching `vTaskDeleteWithCaps`, failure-path
+  teardown, restart after stop).
 
 ## What is stubbed (`stubs/`)
 
@@ -36,9 +40,9 @@ what the callbacks queued; the recursive mutex is a no-op.
 
 ## Not covered
 
-- `detectorTaskFn` loop, `start()`/`stop()` radio bring-up, channel
-  hopping, hunt event emission cadence, menu UI, serial commands,
-  WebUSB page. (The task loop's callees are tested individually.)
+- `detectorTaskFn` loop (its callees and the parked-task exit path are
+  tested individually), channel hopping, hunt event emission cadence,
+  menu UI, serial commands, WebUSB page.
 - Store thread-safety (single-threaded; mutex stubbed).
 - Real NimBLE/ESP-IDF behaviour (address byte order, payload limits,
   promiscuous frame layout) — stubs mirror the documented shapes the

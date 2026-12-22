@@ -1,12 +1,14 @@
-// Host stub for esp_wifi.h — types/signatures detector.cpp uses.
+// Host stub for esp_wifi.h - types/signatures detector.cpp uses.
 // NOTE: wifi_promiscuous_pkt_t::payload is a fixed 512-byte array here
 // (real ESP-IDF is a flexible array member) so tests can build frames
 // on the stack. Field names/types detector.cpp reads are the real ones.
+// Driver calls are counted (and can be made to fail) for lifecycle tests.
 #pragma once
 #include <cstdint>
 
 typedef int esp_err_t;
 constexpr esp_err_t ESP_OK = 0;
+constexpr esp_err_t ESP_FAIL = -1;
 constexpr esp_err_t ESP_ERR_WIFI_INIT_STATE = 0x3002;
 inline const char *esp_err_to_name(esp_err_t) { return "stub"; }
 
@@ -18,8 +20,15 @@ typedef enum { WIFI_PKT_MGMT = 0, WIFI_PKT_CTRL, WIFI_PKT_DATA, WIFI_PKT_MISC } 
 #define WIFI_PROMIS_FILTER_MASK_MGMT (1u << 0)
 #define WIFI_PROMIS_FILTER_MASK_DATA (1u << 2)
 
-struct wifi_init_config_t { int dummy; };
-#define WIFI_INIT_CONFIG_DEFAULT() (wifi_init_config_t{0})
+// Mirrors the wifi_init_config_t fields detector.cpp overrides; the
+// initializer matches the ESP32-S3 sdkconfig defaults.
+struct wifi_init_config_t {
+    int static_rx_buf_num;
+    int dynamic_rx_buf_num;
+    int static_tx_buf_num;
+    int mgmt_sbuf_num;
+};
+#define WIFI_INIT_CONFIG_DEFAULT() (wifi_init_config_t{4, 16, 4, 16})
 
 struct wifi_promiscuous_filter_t { uint32_t filter_mask; };
 
@@ -35,10 +44,33 @@ struct wifi_promiscuous_pkt_t {
 
 typedef void (*wifi_promiscuous_cb_t)(void *buf, wifi_promiscuous_pkt_type_t type);
 
-inline esp_err_t esp_wifi_init(const wifi_init_config_t *) { return ESP_OK; }
+inline int g_wifiInitCalls = 0;
+inline int g_wifiStartCalls = 0;
+inline int g_wifiStopCalls = 0;
+inline int g_wifiDeinitCalls = 0;
+inline esp_err_t g_wifiInitResult = ESP_OK;
+inline esp_err_t g_wifiStartResult = ESP_OK;
+inline wifi_init_config_t g_lastWifiConfig = WIFI_INIT_CONFIG_DEFAULT();
+
+inline esp_err_t esp_wifi_init(const wifi_init_config_t *cfg) {
+    g_wifiInitCalls++;
+    if (cfg) g_lastWifiConfig = *cfg;
+    return g_wifiInitResult;
+}
 inline esp_err_t esp_wifi_set_storage(wifi_storage_t) { return ESP_OK; }
 inline esp_err_t esp_wifi_set_mode(wifi_mode_t) { return ESP_OK; }
-inline esp_err_t esp_wifi_start() { return ESP_OK; }
+inline esp_err_t esp_wifi_start() {
+    g_wifiStartCalls++;
+    return g_wifiStartResult;
+}
+inline esp_err_t esp_wifi_stop() {
+    g_wifiStopCalls++;
+    return ESP_OK;
+}
+inline esp_err_t esp_wifi_deinit() {
+    g_wifiDeinitCalls++;
+    return ESP_OK;
+}
 inline esp_err_t esp_wifi_set_promiscuous_filter(const wifi_promiscuous_filter_t *) { return ESP_OK; }
 inline esp_err_t esp_wifi_set_promiscuous_rx_cb(wifi_promiscuous_cb_t) { return ESP_OK; }
 inline esp_err_t esp_wifi_set_promiscuous(bool) { return ESP_OK; }
