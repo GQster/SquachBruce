@@ -39,9 +39,10 @@ async function makePage(opts = {}) {
     date: "2026-12-21", file: "fw.bin", size: bin.length,
     sha256: opts.badSha ? "0".repeat(64) : await sha256(bin), address: 0 };
   const els = {};
-  for (const id of ["log","status","fwInfo","flashBtn","baud","eraseAll","showAll","bar","transportSel"])
+  for (const id of ["log","status","fwInfo","flashBtn","baud","eraseAll","showAll","autoBoot","bar","transportSel"])
     els[id] = new El();
   els.baud.value = "460800"; els.flashBtn.disabled = true; els.transportSel.value = opts.transportSel ?? "auto";
+  els.autoBoot.checked = opts.autoBoot ?? false;
   const calls = { writeFlash: null, after: null, requestPort: null, confirm: [] };
   class FakeTransport { constructor(port) { this.port = port; } async disconnect() { calls.disconnected = true; } }
   class FakeLoader {
@@ -59,7 +60,8 @@ async function makePage(opts = {}) {
         ? { ok: true, json: async () => manifest }
         : { ok: true, arrayBuffer: async () => bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.length) },
       confirmFn: m => { calls.confirm.push(m); return opts.confirm ?? true; },
-      serial: { requestPort: async o => { calls.requestPort = o; return { fake: "port" }; } },
+      serial: opts.serial ||
+        { requestPort: async o => { calls.requestPort = o; return { fake: "port" }; } },
       loadEsptool: async () => ({ ESPLoader: FakeLoader, Transport: FakeTransport }),
       usb: opts.usb,
     },
@@ -190,6 +192,46 @@ test("Android auto -> experimental WebUSB flash flow", async () => {
   assert.match(els.log.textContent, /Experimental WebUSB/);
   assert.match(els.log.textContent, /ROM download mode/);
   assert.match(els.status.textContent, /Done/);
+});
+
+test("auto boot mode (Web Serial): 1200-baud touch, then re-acquire the port", async () => {
+  const touched = [];
+  const appPort = {
+    open: async o => touched.push(["app-open", o.baudRate]),
+    setSignals: async x => touched.push(["signals", x]),
+    close: async () => touched.push(["app-close"]),
+  };
+  const romPort = {
+    getInfo: () => ({ usbVendorId: 0x303a }),
+    open: async o => touched.push(["rom-open", o.baudRate]),
+    close: async () => touched.push(["rom-close"]),
+  };
+  const serial = { requestPort: async () => appPort, getPorts: async () => [romPort] };
+  const { ctx, els, calls } = await makePage({ serial, autoBoot: true });
+  await ctx.__flash.flashFirmware();
+  // Objects created inside the vm realm have foreign prototypes, so compare
+  // fields rather than using deepStrictEqual.
+  assert.equal(touched[0][0], "app-open");
+  assert.equal(touched[0][1], 1200);
+  assert.equal(touched[1][0], "signals");
+  assert.equal(touched[1][1].dataTerminalReady, true);
+  assert.equal(touched[1][1].requestToSend, false);
+  assert.equal(touched[2][0], "app-close");
+  assert.ok(touched.some(x => x[0] === "rom-open" && x[1] === 115200));
+  assert.equal(calls.loaderOpts.transport.port, romPort);
+  assert.match(els.log.textContent, /re-acquired in boot mode/);
+});
+
+test("auto boot mode (WebUSB): SET_LINE_CODING 1200, then re-acquire the device", async () => {
+  const { device: appDev, calls: appCalls } = fakeUsbDevice();
+  const { device: romDev } = fakeUsbDevice();
+  const usb = { requestDevice: async () => appDev, getDevices: async () => [romDev] };
+  const { ctx, calls } = await makePage({
+    ua: "Mozilla/5.0 (Linux; Android 14) Chrome/140 Mobile", usb, autoBoot: true });
+  await ctx.__flash.flashFirmware();
+  const lc = appCalls.control.find(c => c[0].request === 0x20);
+  assert.equal(lc[1].getUint32(0, true), 1200);
+  assert.equal(calls.loaderOpts.transport.device, romDev);
 });
 
 test("WebUSBTransport implements every transport.* esptool-js calls", async () => {

@@ -34,12 +34,12 @@
     <h3>Before you start</h3>
     <ol>
       <li><b>PC Chrome/Edge (recommended):</b> Web Serial flashing, reliable.</li>
-      <li><b>Android Chrome (experimental):</b> WebUSB flashing. Hold <b>BOOT</b> while plugging the board into the phone (ROM download mode), then Connect &amp; flash and pick the board. If it fails, use a PC — that's the supported path.</li>
+      <li><b>Android Chrome (experimental):</b> WebUSB flashing. Auto boot mode (on by default) asks the running board to reboot into download mode over USB, so you normally don't need the buttons. If it fails, hold <b>BOOT</b> while plugging the board in (ROM download mode), then Connect &amp; flash and pick the board - or use a PC, the supported path.</li>
       <li>Plug the board into the PC with a data USB cable, using the board's <b>native USB port</b> (usually labeled USB, not COM/UART).</li>
       <li>Click <b>Connect &amp; flash</b> and pick the board's port. The chip is checked first — only ESP32-S3 is flashed.</li>
       <li>Wait for “Done”, then unplug and plug into your phone.</li>
     </ol>
-    <p class="warn">No port listed, or connect fails? Hold <b>BOOT</b>, tap <b>RESET</b> (or replug USB while holding BOOT), release BOOT, then try again. Also close anything else using the port (serial monitors, PlatformIO).</p>
+    <p class="warn">No port listed, or connect fails? Leave auto boot mode on and retry - it reboots the board into download mode over USB. If that still fails, hold <b>BOOT</b>, tap <b>RESET</b> (or replug USB while holding BOOT), release BOOT, then try again. Also close anything else using the port (serial monitors, PlatformIO).</p>
   </div>
 
   <div class="card">
@@ -61,6 +61,7 @@
     </label>
     <label><input type="checkbox" id="eraseAll"> Erase all first <span class="warn">(wipes settings/files — clean slate)</span></label>
     <label><input type="checkbox" id="showAll"> Show all serial ports (if board isn't listed)</label>
+    <label><input type="checkbox" id="autoBoot" checked> Auto boot mode <span class="muted">(USB touch - no BOOT/RESET buttons needed)</span></label>
     <p>
       <button id="flashBtn" class="primary" disabled>Connect &amp; flash</button>
       <span id="status" class="muted"></span>

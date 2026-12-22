@@ -14,6 +14,91 @@ export function initFlasher(root = document, prefix = "") {
   const fetchFn = deps.fetchFn || ((...a) => fetch(...a));
   const confirmFn = deps.confirmFn || (m => confirm(m));
   let manifest = null, busy = false;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  // Auto boot mode: Arduino-ESP32's USB CDC reboots into the ROM download mode
+  // when the host sets a 1200-baud line coding (the "1200-baud touch"). That
+  // works from the running app, so BOOT/RESET buttons are not needed - the board
+  // just re-enumerates and we re-acquire its port/device.
+  const autoBootWanted = () => !!($("autoBoot") && $("autoBoot").checked);
+
+  async function waitSerialPort(serial, timeoutMs = 8000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await sleep(250);
+      let ports = [];
+      try { ports = await serial.getPorts(); } catch { ports = []; }
+      for (const p of ports) {
+        const info = (p.getInfo && p.getInfo()) || {};
+        if (info.usbVendorId !== undefined && info.usbVendorId !== 0x303a) continue;
+        try { await p.open({ baudRate: 115200 }); await p.close(); return p; } catch {}
+      }
+    }
+    return null;
+  }
+
+  async function waitUsbDevice(usb, timeoutMs = 8000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await sleep(250);
+      let devices = [];
+      try { devices = await usb.getDevices(); } catch { devices = []; }
+      for (const d of devices) {
+        if (d.vendorId !== 0x303a) continue;
+        try {
+          await d.open();
+          if (!d.configuration) await d.selectConfiguration(1);
+          await d.close();
+          return d;
+        } catch {}
+      }
+    }
+    return null;
+  }
+
+  async function bootModeSerial(serial, port) {
+    try {
+      log("USB touch: asking the board to reboot into boot mode…");
+      await port.open({ baudRate: 1200 });
+      try {
+        if (port.setSignals) await port.setSignals({ dataTerminalReady: true, requestToSend: false });
+      } catch {}
+      await port.close();
+    } catch (e) {
+      log("USB touch failed: " + ((e && e.message) || e), "warn");
+      return port; // maybe it is already in boot mode
+    }
+    setStatus("Waiting for the board to re-appear in boot mode…");
+    const again = await waitSerialPort(serial);
+    if (again) log("Board re-acquired in boot mode.", "ok");
+    return again;
+  }
+
+  async function bootModeUsb(usb, device) {
+    try {
+      log("USB touch: asking the board to reboot into boot mode…");
+      await device.open();
+      if (!device.configuration) await device.selectConfiguration(1);
+      let ctrl = null;
+      for (const iface of device.configuration.interfaces)
+        for (const alt of iface.alternates)
+          if (alt.interfaceClass === 2 && ctrl === null) ctrl = iface.interfaceNumber;
+      if (ctrl === null) throw new Error("no CDC control interface");
+      const data = new DataView(new ArrayBuffer(7));
+      data.setUint32(0, 1200, true); data.setUint8(4, 0); data.setUint8(5, 0); data.setUint8(6, 8);
+      await device.controlTransferOut(
+        { requestType: "class", recipient: "interface", request: 0x20, value: 0, index: ctrl }, data);
+      await device.controlTransferOut(
+        { requestType: "class", recipient: "interface", request: 0x22, value: 1, index: ctrl });
+      await device.close();
+    } catch (e) {
+      log("USB touch failed: " + ((e && e.message) || e), "warn");
+      return device; // maybe it is already in boot mode
+    }
+    setStatus("Waiting for the board to re-appear in boot mode…");
+    const again = await waitUsbDevice(usb);
+    if (again) log("Board re-acquired in boot mode.", "ok");
+    return again;
+  }
 
   function log(msg, cls) {
     const el = $("log");
@@ -376,13 +461,27 @@ export function initFlasher(root = document, prefix = "") {
       if (useUsb) {
         setStatus("Pick the board (USB)…");
         const filters = $("showAll").checked ? [] : [{ vendorId: 0x303a }];
-        const device = await usb.requestDevice({ filters });
+        let device = await usb.requestDevice({ filters });
+        if (autoBootWanted()) {
+          device = await bootModeUsb(usb, device);
+          if (!device) {
+            setStatus("Board is in boot mode - tap Connect & flash again and pick the ESP32 port.");
+            return;
+          }
+        }
         transport = new WebUSBTransport(device);
-        log("USB device: " + transport.getInfo() + (device.productId === 0x1001 ? " (ROM download mode)" : " (not ROM PID 0x1001 — hold BOOT while plugging in if connect fails)"));
+        log("USB device: " + transport.getInfo() + (device.productId === 0x1001 ? " (ROM download mode)" : " (not ROM PID 0x1001 - hold BOOT while plugging in if connect fails)"));
       } else {
         setStatus("Pick the board's port…");
         const filters = $("showAll").checked ? [] : [{ usbVendorId: 0x303a }];
-        const port = await serial.requestPort(filters.length ? { filters } : undefined);
+        let port = await serial.requestPort(filters.length ? { filters } : undefined);
+        if (autoBootWanted()) {
+          port = await bootModeSerial(serial, port);
+          if (!port) {
+            setStatus("Board is in boot mode - tap Connect & flash again and pick the ESP32 port.");
+            return;
+          }
+        }
         transport = new Transport(port, true);
       }
       const terminal = { clean() {}, writeLine: d => log(d), write: d => log(d) };
