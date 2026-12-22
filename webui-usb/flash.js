@@ -36,21 +36,30 @@ export function initFlasher(root = document, prefix = "") {
     return null;
   }
 
+  // After the touch the board re-enumerates as the ROM loader. Prefer a device
+  // that is clearly not our app: the ROM exposes a vendor-specific (JTAG)
+  // interface, and the app's product name is "SquachBruce" (USB_PRODUCT).
   async function waitUsbDevice(usb, timeoutMs = 8000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       await sleep(250);
       let devices = [];
       try { devices = await usb.getDevices(); } catch { devices = []; }
+      const candidates = [];
       for (const d of devices) {
         if (d.vendorId !== 0x303a) continue;
         try {
           await d.open();
           if (!d.configuration) await d.selectConfiguration(1);
+          const jtag = d.configuration.interfaces.some(
+            i => i.alternates.some(a => a.interfaceClass === 0xff));
           await d.close();
-          return d;
+          candidates.push({ d, jtag, app: /squachbruce/i.test(d.productName || "") });
         } catch {}
       }
+      const best = candidates.find(c => c.jtag) ||
+        candidates.find(c => !c.app) || null;
+      if (best) return best.d;
     }
     return null;
   }
@@ -76,23 +85,16 @@ export function initFlasher(root = document, prefix = "") {
   async function bootModeUsb(usb, device) {
     try {
       log("USB touch: asking the board to reboot into boot mode…");
-      await device.open();
-      if (!device.configuration) await device.selectConfiguration(1);
-      let ctrl = null;
-      for (const iface of device.configuration.interfaces)
-        for (const alt of iface.alternates)
-          if (alt.interfaceClass === 2 && ctrl === null) ctrl = iface.interfaceNumber;
-      if (ctrl === null) throw new Error("no CDC control interface");
-      const data = new DataView(new ArrayBuffer(7));
-      data.setUint32(0, 1200, true); data.setUint8(4, 0); data.setUint8(5, 0); data.setUint8(6, 8);
-      await device.controlTransferOut(
-        { requestType: "class", recipient: "interface", request: 0x20, value: 0, index: ctrl }, data);
-      await device.controlTransferOut(
-        { requestType: "class", recipient: "interface", request: 0x22, value: 1, index: ctrl });
-      await device.close();
+      // Reuse the transport: it claims the CDC interfaces (the Android kernel
+      // CDC driver otherwise owns them and a bare control transfer fails) and
+      // sends SET_LINE_CODING(1200) + SET_CONTROL_LINE_STATE.
+      const t = new WebUSBTransport(device);
+      await t.connect(1200);
+      await t.disconnect();
     } catch (e) {
       log("USB touch failed: " + ((e && e.message) || e), "warn");
-      return device; // maybe it is already in boot mode
+      try { await device.close(); } catch {}
+      return null; // do not keep using a handle that may be half-open
     }
     setStatus("Waiting for the board to re-appear in boot mode…");
     const again = await waitUsbDevice(usb);
@@ -465,8 +467,10 @@ export function initFlasher(root = document, prefix = "") {
         if (autoBootWanted()) {
           device = await bootModeUsb(usb, device);
           if (!device) {
-            setStatus("Board is in boot mode - tap Connect & flash again and pick the ESP32 port.");
-            return;
+            // Re-enumeration was not visible automatically: one tap in the
+            // picker (the board is already in boot mode), no board buttons.
+            setStatus("Pick the ESP32 port in boot mode…");
+            device = await usb.requestDevice({ filters });
           }
         }
         transport = new WebUSBTransport(device);
@@ -478,8 +482,10 @@ export function initFlasher(root = document, prefix = "") {
         if (autoBootWanted()) {
           port = await bootModeSerial(serial, port);
           if (!port) {
-            setStatus("Board is in boot mode - tap Connect & flash again and pick the ESP32 port.");
-            return;
+            // Re-enumeration was not visible automatically: one tap in the
+            // picker (the board is already in boot mode), no board buttons.
+            setStatus("Pick the ESP32 port in boot mode…");
+            port = await serial.requestPort(filters.length ? { filters } : undefined);
           }
         }
         transport = new Transport(port, true);
