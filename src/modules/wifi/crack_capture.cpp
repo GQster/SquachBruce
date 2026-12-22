@@ -429,6 +429,11 @@ String crackScanJson() {
     return j;
 }
 
+// Public wrapper (wifiBringUp itself is in this file's anonymous namespace):
+// lets other modules — tool_stream's signal panel — bring WiFi up in STA for
+// WiFi.scanNetworks() without the low-level internals.
+bool wifiStaBringUp(String &err) { return wifiBringUp(false, nullptr, false, err); }
+
 bool crackStart(
     const String &bssid, const String &ssid, int channel, bool deauth, String &err
 ) {

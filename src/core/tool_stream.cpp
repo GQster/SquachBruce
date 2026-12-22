@@ -22,11 +22,6 @@
 #include <nvs_flash.h>
 #include <string.h>
 
-// Defined in crack_capture.cpp: brings WiFi up (STA, no promiscuous) so the
-// signal monitor can call WiFi.scanNetworks(). Declared here at global scope so
-// it links to that definition, not a new anonymous-namespace symbol.
-bool wifiBringUp(bool promiscuous, wifi_promiscuous_cb_t cb, bool apsta, String &err);
-
 namespace {
 
 // Signal = a general RSSI monitor: scans ALL nearby WiFi APs + BLE devices at
@@ -453,6 +448,9 @@ ToolBleCallbacks bleCallbacks;
 // sigAps keyed by BSSID and age out. BLE runs concurrently via the NimBLE
 // callback; WiFi scan with the BLE controller up is the memory-tight RC-MEM
 // case, so we cap the emitted lists and tolerate WIFI_SCAN_FAILED.
+// (WiFi bring-up comes from crack_capture, which is non-LITE only, so the whole
+// WiFi side of the signal panel compiles out of LITE builds — BLE still runs.)
+#if !defined(LITE_VERSION)
 void signalWifiTaskFn(void *) {
     WiFi.scanNetworks(true, true); // async, include hidden
     sigScanning = true;
@@ -496,6 +494,7 @@ void signalWifiTaskFn(void *) {
     engineTask = nullptr;
     vTaskDelete(nullptr);
 }
+#endif // !LITE_VERSION
 
 bool startEngine(Panel p, String &err) {
     enginePanel = p;
@@ -583,9 +582,10 @@ bool startEngine(Panel p, String &err) {
         scan->setDuplicateFilter(false);
         scan->setMaxResults(0);
         scan->start(0, false, false);
-        // WiFi side: bring up STA, then scan on a task.
+#if !defined(LITE_VERSION)
+        // WiFi side: bring up STA (via crack_capture, non-LITE), then scan on a task.
         String werr;
-        if (!wifiBringUp(false, nullptr, false, werr)) {
+        if (!wifiStaBringUp(werr)) {
             scan->stop();
             engineRun = false;
             enginePanel = Panel::None;
@@ -600,6 +600,7 @@ bool startEngine(Panel p, String &err) {
             err = "engine task create failed";
             return false;
         }
+#endif // !LITE_VERSION
         return true;
     }
     engineRun = false;
