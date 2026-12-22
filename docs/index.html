@@ -69,6 +69,9 @@
   #fl_log { white-space:pre-wrap; word-break:break-word; background:#08101d; border:1px solid #24344d;
     border-radius:10px; padding:10px; max-height:300px; overflow:auto; font-family:ui-monospace,monospace;
     font-size:13px; margin-top:8px; }
+  /* Long unbreakable strings (the manifest SHA-256, filenames, URLs) must wrap or
+     they push the panel wider than the phone, letting the page zoom/scroll sideways. */
+  #panelFlash { overflow-wrap:anywhere; }
   /* Signal monitor: WiFi / BLE sub-tabs (one list at a time, mobile-friendly). */
   .subtabs { display:flex; gap:6px; margin:4px 0 10px; }
   .subtab { flex:1 1 0; min-height:40px; border:1px solid #2b3a4a; border-radius:10px;
