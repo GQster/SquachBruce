@@ -1,0 +1,128 @@
+name: Flasher firmware (keep served bin in sync)
+
+# Builds the esp32-s3-devkitc-1-psram image and republishes it into the
+# browser-flasher trees (webui-usb/firmware + docs/firmware) so
+# https://gqster.github.io/SquachBruce/flash.html always serves firmware
+# that matches the source it was built from. Replaces the manual release
+# steps in webui-usb/PUBLISH.md.
+#
+# Triggers only on firmware *source* changes (not the generated
+# bin/manifest), and the auto-commit touches only the firmware trees +
+# carries [skip ci], so it can never re-trigger itself.
+
+on:
+  push:
+    branches:
+      - squach-detector
+    paths:
+      - "src/**"
+      - "include/**"
+      - "boards/**"
+      - "lib/**"
+      - "platformio.ini"
+      - "*.csv"
+      - "*.py"
+      - "tools/**"
+      - ".github/workflows/flasher_firmware.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: flasher-firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-sync:
+    name: Build psram image and publish to flasher
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          # Full history + stored credentials so the sync commit can be
+          # pushed back to the branch.
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # 32-bit host gcc for gen_mqjs_headers.py (mquickjs header gen).
+      - name: Install build deps (multilib)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-multilib libc6-dev-i386
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements*.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-platformio-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-platformio-
+
+      - name: Cache PIO libdeps
+        uses: actions/cache@v4
+        with:
+          path: .pio/libdeps
+          key: ${{ runner.os }}-pio-psram-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-psram-
+
+      - name: Install PlatformIO
+        run: pip install platformio
+
+      # Stamp the real commit into the firmware (base env hardcodes
+      # "dev"/"Homebrew", so sys info is otherwise useless for telling
+      # builds apart). Reverted after the build so it is never committed.
+      - name: Build esp32-s3-devkitc-1-psram
+        run: |
+          set -o pipefail
+          version="${GITHUB_SHA::7}"
+          sed -i "s#-DBRUCE_VERSION='\"dev\"'#-DBRUCE_VERSION='\"$version\"'#" platformio.ini
+          sed -i "s#-DGIT_COMMIT_HASH='\"Homebrew\"'#-DGIT_COMMIT_HASH='\"$version\"'#" platformio.ini
+          platformio run -e esp32-s3-devkitc-1-psram | tee build-psram.log
+          git checkout -- platformio.ini
+
+      - name: Publish merged image to flasher trees
+        run: |
+          python tools/sync_flasher_firmware.py \
+            --bin .pio/build/esp32-s3-devkitc-1-psram/firmware.factory.bin \
+            --version "${GITHUB_SHA::7}"
+
+      # Self-check: the published manifest hash/size/single-bin and the
+      # two trees must agree before we commit.
+      - name: Verify flasher conformance
+        run: python -m unittest tests.sim.test_conformance.TestBrowserFlasher
+
+      - name: Commit updated firmware if changed
+        run: |
+          git add webui-usb/firmware docs/firmware
+          if git diff --cached --quiet; then
+            echo "Served firmware already matches this build - nothing to commit."
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "bump bruce-detector flasher firmware: ${GITHUB_SHA::7} [skip ci]"
+          git push origin HEAD:${GITHUB_REF_NAME}
+
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SquachBruce-esp32s3-firmware
+          path: docs/firmware/*
+          retention-days: 7
+          if-no-files-found: error

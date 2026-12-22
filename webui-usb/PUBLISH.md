@@ -88,14 +88,30 @@ experimental WebUSB transport (Auto) — hold BOOT while plugging in
 
 Release steps for a new firmware build:
 
-1. Rebuild (`pio run -e esp32-s3-devkitc-1-psram`), take the merged bin.
-2. Replace the single bin in `webui-usb/firmware/` and
-   `docs/firmware/` (delete the old one — one current bin only, repo
-   size), named `SquachBruce-esp32s3-<commit>.bin`.
-3. Update `firmware/manifest.json` in both trees: version (commit),
-   date, file, size, sha256.
-4. Bump the `sw.js` cache name in both trees (flash page + esptool
-   bundle are precached; the 4 MB bin is runtime-fetched, never
-   precached).
-5. Run `tests/sim/run.sh` (conformance verifies manifest hash/size,
+**Automated (default):** the `.github/workflows/flasher_firmware.yml`
+workflow rebuilds `esp32-s3-devkitc-1-psram` and republishes the merged
+image into both flasher trees on any push to `squach-detector` that
+touches firmware source (`src/`, `include/`, `boards/`, `lib/`,
+`platformio.ini`, `*.csv`, `*.py`, `tools/`), or on manual dispatch. It
+commits the regenerated bin + `manifest.json` back with `[skip ci]`, so
+the served firmware always matches source. You can also run it by hand:
+`gh workflow run flasher_firmware.yml`.
+
+**Manual (same result, for a local release):**
+
+1. Rebuild (`pio run -e esp32-s3-devkitc-1-psram`).
+2. `python tools/sync_flasher_firmware.py` — copies the merged image
+   (`.pio/build/esp32-s3-devkitc-1-psram/firmware.factory.bin`, the one
+   verified on hardware) into `webui-usb/firmware/` and `docs/firmware/`
+   as `SquachBruce-esp32s3-<commit>.bin` (deleting the old bin — one
+   current bin per tree) and rewrites both `firmware/manifest.json`
+   (version/date/file/size/sha256).
+3. Run `tests/sim/run.sh` (conformance verifies manifest hash/size,
    single bin, docs drift), commit, push.
+
+No `sw.js` cache bump is needed for a firmware-only update: the bin and
+`firmware/manifest.json` are never precached (flash.html fetches the
+manifest `no-cache` and SHA-256-verifies the bin), so returning devices
+pick up new firmware without re-downloading the page. Bump the
+`bruce-detector-v<N>` cache only when a *precached page asset* changes
+(index/flash/commands html, the esptool bundle, manifest.webmanifest).

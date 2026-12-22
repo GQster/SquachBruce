@@ -268,11 +268,17 @@ fails: hold BOOT, tap RESET (or replug holding BOOT), release, retry.
 **Terminal fallback:** `esptool --chip esp32s3 write-flash 0x0 <bin>`
 with the same merged bin, or PlatformIO upload below.
 
-Releasing a new firmware to the flasher: rebuild, replace the single
-bin in `webui-usb/firmware/` + `docs/firmware/` (name it with the
-commit), update both `manifest.json` copies (version/date/size/
-sha256), bump `sw.js` cache, run tests (conformance checks hash +
-single-bin), commit/push.
+Releasing a new firmware to the flasher is automated by
+`.github/workflows/flasher_firmware.yml` (rebuilds the psram env and
+commits the regenerated bin + `manifest.json` into both
+`webui-usb/firmware/` and `docs/firmware/` on firmware-source pushes to
+`squach-detector`). To do it locally: rebuild, then
+`python tools/sync_flasher_firmware.py` (copies the verified
+`firmware.factory.bin` in as `SquachBruce-esp32s3-<commit>.bin`, one bin
+per tree, and rewrites both `manifest.json`), run tests (conformance
+checks hash + single-bin), commit/push. No `sw.js` cache bump is needed
+for a firmware-only update — the bin/manifest are fetched fresh, never
+precached.
 
 ```bash
 python3 -m venv ~/workspace/esp32-tool/venv
