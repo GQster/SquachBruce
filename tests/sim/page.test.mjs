@@ -424,6 +424,57 @@ test("Flash tab: lazy-loads the embedded flasher iframe (flash.html)", async t =
   assert.equal(typeof p.els.sysFlash.onclick, "function");
 });
 
+test("Signal tab: start streams WiFi/BLE RSSI, sorted strongest-first", async t => {
+  const p = loadPage(t);
+  await p.els.connect.click(); await tick();
+  p.api.showTab("Signal");
+  assert.equal(p.els.sigToggle.disabled, false, "enabled once connected");
+  await p.els.sigToggle.click();
+  assert.ok(p.device.sentText().includes("tool start signal\n"), "sends tool start signal");
+  p.api.handleLine(JSON.stringify({ ev: "tool", tool: "signal", running: true, scanning: true,
+    wifi: [{ mac: "AA:AA:AA:AA:AA:AA", ssid: "Weak", ch: 1, rssi: -90, age: 100 },
+           { mac: "BB:BB:BB:BB:BB:BB", ssid: "Strong", ch: 6, rssi: -40, age: 50 }],
+    ble:  [{ mac: "CC:CC:CC:CC:CC:CC", name: "Tag", rssi: -70, age: 80 }] }));
+  const w = p.els.sigWifiList.children;
+  assert.match(w[0].textContent, /Strong/, "strongest WiFi first");
+  assert.match(w[1].textContent, /Weak/);
+  assert.match(p.els.sigBleList.children[0].textContent, /Tag.*-70 dBm/s);
+});
+
+test("Signal tab: locking a row pins it to the top and highlights it", async t => {
+  const p = loadPage(t);
+  await p.els.connect.click(); await tick();
+  p.api.showTab("Signal");
+  await p.els.sigToggle.click();
+  p.api.handleLine(JSON.stringify({ ev: "tool", tool: "signal", running: true, scanning: false,
+    wifi: [{ mac: "AA:AA:AA:AA:AA:AA", ssid: "Weak", ch: 1, rssi: -90, age: 100 },
+           { mac: "BB:BB:BB:BB:BB:BB", ssid: "Strong", ch: 6, rssi: -40, age: 50 }], ble: [] }));
+  // lock the WEAK one (currently last) -> it jumps to the top, highlighted
+  const rows = p.els.sigWifiList.children;
+  rows[1].onclick();
+  const after = p.els.sigWifiList.children;
+  assert.match(after[0].textContent, /Weak/, "locked row pinned to top");
+  assert.ok(after[0].className.includes("locked"), "locked row highlighted");
+  // a fresh stream keeps the lock pinned even though Weak has the lower RSSI
+  p.api.handleLine(JSON.stringify({ ev: "tool", tool: "signal", running: true, scanning: true,
+    wifi: [{ mac: "AA:AA:AA:AA:AA:AA", ssid: "Weak", ch: 1, rssi: -91, age: 60 },
+           { mac: "BB:BB:BB:BB:BB:BB", ssid: "Strong", ch: 6, rssi: -39, age: 40 }], ble: [] }));
+  assert.match(p.els.sigWifiList.children[0].textContent, /Weak/, "lock survives re-render");
+});
+
+test("Signal tab: a different tool starting stops the signal monitor (arbitration)", async t => {
+  const p = loadPage(t);
+  await p.els.connect.click(); await tick();
+  p.api.showTab("Signal");
+  await p.els.sigToggle.click();
+  p.api.handleLine(JSON.stringify({ ev: "tool", tool: "signal", running: true, scanning: true,
+    wifi: [], ble: [] }));
+  assert.match(p.els.sigToggle.textContent, /Stop/);
+  // sniffer engine takes the radio
+  p.api.handleLine(JSON.stringify({ ev: "tool", tool: "sniffer", running: true, packets: 3 }));
+  assert.match(p.els.sigToggle.textContent, /Start/, "signal toggle resets when another tool runs");
+});
+
 test("connect: selectConfiguration(1) only when configuration is null", async t => {
   const p = loadPage(t, { device: new MockDevice({ configuration: null }) });
   await p.els.connect.click(); await tick();

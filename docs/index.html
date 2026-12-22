@@ -61,6 +61,19 @@
   .flashwrap { display:flex; flex-direction:column; gap:10px; }
   .flashframe { width:100%; height:calc(100vh - 190px); min-height:460px; border:1px solid #2b3a4a;
     border-radius:12px; background:#0b0f14; }
+  /* Signal monitor: two live RSSI columns, each row tappable to lock. */
+  .sigcols { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .sigcol h3 { margin:6px 0; }
+  .sigrow { display:grid; grid-template-columns:1fr auto; gap:1px 10px; align-items:center;
+    padding:8px 10px; margin:0 0 6px; border:1px solid #1f2937; border-radius:10px;
+    background:#0e1620; cursor:pointer; }
+  .sigrow.locked { border-color:#4ade80; box-shadow:0 0 0 2px rgba(34,197,94,.45); background:#0f1d14; }
+  .sigrow .nm { font-weight:600; overflow-wrap:anywhere; }
+  .sigrow .rssi { font-weight:700; text-align:right; white-space:nowrap; }
+  .sigrow .mac { grid-column:1 / -1; color:#9fb0c0; font-size:12px; overflow-wrap:anywhere; }
+  .sigbar { grid-column:1 / -1; height:7px; margin-top:3px; border-radius:4px; background:#16202b; overflow:hidden; }
+  .sigbar > i { display:block; height:100%; background:var(--green-bright); transition:width .2s; }
+  @media (max-width: 640px) { .sigcols { grid-template-columns:1fr; } }
   h3 { margin:18px 0 6px; }
   main { padding:10px 14px calc(30px + env(safe-area-inset-bottom)); max-width:900px; margin:0 auto; }
   button, select, input, textarea { font:inherit; font-size:16px; background:#16202b; color:#e6edf3;
@@ -275,6 +288,7 @@
   <button id="tabWiFi" data-tip="WiFi menu: attacks, Evil Portal, Sniffer, Channel Analyzer, SDR.">WiFi</button>
   <button id="tabBluetooth" data-tip="Bluetooth menu: BLE Scan, spam, suite, Bad BLE.">Bluetooth</button>
   <button id="tabRF" data-tip="RF menu: sub-GHz scan/record/spectrum and the SDR panel.">RF</button>
+  <button id="tabSignal" data-tip="Signal: live WiFi + BLE signal-strength meter. Scan everything nearby, lock onto signals to watch their RSSI — Faraday-cage testing, tracking, etc.">📶 Signal</button>
   <button id="tabCrack" data-tip="Crack: capture a WiFi handshake/PMKID, export .hc22000 for hashcat, quick-check common passwords.">Crack</button>
   <button id="tabSystem" data-tip="System: board info, settings, files, power.">System</button>
   <button id="tabTerminal" data-tip="Terminal: raw Bruce CLI and the JSON protocol log.">Terminal</button>
@@ -336,6 +350,26 @@
 <section class="panel" id="panelWiFi"><div id="catSlotWiFi"></div></section>
 <section class="panel" id="panelBluetooth"><div id="catSlotBluetooth"></div></section>
 <section class="panel" id="panelRF"><div id="catSlotRF"></div></section>
+
+<!-- ================= Signal strength monitor ================= -->
+<section class="panel" id="panelSignal">
+  <div class="row">
+    <button id="sigToggle" disabled data-tip="Start/stop the signal monitor: scans ALL nearby WiFi APs and BLE devices and shows their live signal strength. Stops the detector while running.">▶ Start signal scan</button>
+    <button id="sigClear" disabled data-tip="Clear both lists and unlock everything.">Clear</button>
+    <span class="status" id="sigStatus">Idle. Tap Start to scan WiFi + BLE signal strength.</span>
+  </div>
+  <p class="status">Tap any row to <b>lock</b> it — locked signals pin to the top and stay highlighted so you can keep watching them (e.g. moving a device into a Faraday bag, or tracking a tag).</p>
+  <div class="sigcols">
+    <div class="sigcol">
+      <h3>📶 WiFi <span class="status" id="sigWifiCount"></span></h3>
+      <div id="sigWifiList"><div class="status">—</div></div>
+    </div>
+    <div class="sigcol">
+      <h3>🔵 BLE <span class="status" id="sigBleCount"></span></h3>
+      <div id="sigBleList"><div class="status">—</div></div>
+    </div>
+  </div>
+</section>
 <!-- ONE unified card, moved into the active category tab: breadcrumb/
      title/state header, one control bar, one content area. Browsing
      shows the menu; launching a tool swaps the SAME content area to
@@ -1008,7 +1042,7 @@ function updateAbout(label) {
 }
 
 // ---- tabs ----
-const TABS = ["Detector", "WiFi", "Bluetooth", "RF", "Crack", "System", "Terminal", "Flash"];
+const TABS = ["Detector", "WiFi", "Bluetooth", "RF", "Signal", "Crack", "System", "Terminal", "Flash"];
 const CATEGORIES = ["WiFi", "Bluetooth", "RF"];
 // Main-menu label / submenu title per category tab (firmware: BleMenu
 // is "BLE" in the main menu, "Bluetooth" as a title; RF title is
@@ -1103,6 +1137,7 @@ function showTab(name) {
   // Flash tab: lazy-load the embedded flasher (keeps esptool-js off the
   // first paint; the iframe speaks Web Serial itself via allow="serial").
   if (name === "Flash") { const f = $("flashFrame"); if (f && !f.getAttribute("src")) f.setAttribute("src", "flash.html"); }
+  if (name === "Signal") { updateSignalUi(); renderSignal(); }
   if (!CATEGORIES.includes(name)) updateAbout(name);
   else if (!menuRunning && !effectiveTool()) updateAbout(name);
   updateNavUi();
@@ -1182,7 +1217,7 @@ const CONNECTED_IDS = ["scanToggle","refresh","clear","filter","huntmac","hunt",
   "powerSleep","powerDeepSleep","powerOff",
   "cfgTheme","cfgPri","cfgSec","cfgBg","wifiSsid","wifiPwd","wifiAdd",
   "apSsid","apPwd","apSave","webuiUser","webuiPwd","webuiSave","termInput","termSend",
-  "crackScan","crackStart","crackStop","crackDeauth"];
+  "crackScan","crackStart","crackStop","crackDeauth","sigToggle","sigClear"];
 function setUi(connected) {
   for (const id of CONNECTED_IDS) $(id).disabled = !connected;
   for (const inp of document.querySelectorAll(".pinField, .menuToggle"))
@@ -1197,8 +1232,8 @@ function setUi(connected) {
   $("demo").disabled = connected && !demoBoard;
   setPressed($("connect"), connected && !demoBoard);
   setPressed($("demo"), !!demoBoard);
-  if (!connected) { scanRunning = false; huntMacActive = null; crackRunning = false; resetScreenToolUi(); }
-  updateScanUi(); updateSelectUi(); updateToggleUi(); updateNavUi(); updateCrackUi();
+  if (!connected) { scanRunning = false; huntMacActive = null; crackRunning = false; sigRunning = false; resetScreenToolUi(); }
+  updateScanUi(); updateSelectUi(); updateToggleUi(); updateNavUi(); updateCrackUi(); updateSignalUi();
   $("conn").textContent = demoBoard ? "simulated board"
     : connected ? "connected via " + (transportKind === "webserial" ? "Web Serial" : "WebUSB")
     : "not connected";
@@ -1841,6 +1876,82 @@ $("sdrFreqDown").onclick = () => send("tool set freq_down 1");
 $("sdrFreqUp").onclick = () => send("tool set freq_up 1");
 
 const clamp100 = v => Math.max(0, Math.min(100, Number(v) || 0));
+
+// ---- Signal strength monitor (standalone tab, driven by `tool start signal`) ----
+// Firmware streams {ev:"tool",tool:"signal",running,scanning,wifi:[{mac,ssid,ch,rssi,age}],
+// ble:[{mac,name,rssi,age}]} at 2 Hz. Lock = client-side: pin to top + highlight.
+const sigLock = { wifi: new Set(), ble: new Set() };
+let sigData = { wifi: [], ble: [], scanning: false };
+let sigRunning = false;
+const sigRssiPct = rssi => clamp100(Math.round((Number(rssi) + 100) * (100 / 70))); // -100..-30 -> 0..100
+function renderSignalList(kind) {
+  const rows = Array.isArray(sigData[kind]) ? [...sigData[kind]] : [];
+  const locks = sigLock[kind];
+  rows.sort((a, b) => {
+    const la = locks.has(a.mac), lb = locks.has(b.mac);
+    if (la !== lb) return la ? -1 : 1;                 // locked rows pinned to top
+    return (Number(b.rssi) || -999) - (Number(a.rssi) || -999);
+  });
+  const box = $(kind === "wifi" ? "sigWifiList" : "sigBleList");
+  box.innerHTML = "";
+  if (!rows.length) {
+    const ph = document.createElement("div"); ph.className = "status";
+    ph.textContent = sigRunning ? "Scanning…" : "—";
+    box.appendChild(ph);
+  }
+  for (const r of rows) {
+    const locked = locks.has(r.mac);
+    const row = document.createElement("div");
+    row.className = "sigrow" + (locked ? " locked" : "");
+    const nm = document.createElement("span"); nm.className = "nm";
+    nm.textContent = (locked ? "🔒 " : "") +
+      (kind === "wifi" ? (r.ssid || "(hidden)") : (r.name || "(unnamed)"));
+    const rssi = document.createElement("span"); rssi.className = "rssi";
+    rssi.textContent = (Number(r.rssi) || 0) + " dBm";
+    const mac = document.createElement("span"); mac.className = "mac";
+    mac.textContent = (r.mac || "") + (kind === "wifi" && r.ch ? "  ch " + r.ch : "");
+    const bar = document.createElement("div"); bar.className = "sigbar";
+    const fill = document.createElement("i"); fill.style.width = sigRssiPct(r.rssi) + "%";
+    bar.appendChild(fill);
+    row.appendChild(nm); row.appendChild(rssi); row.appendChild(mac); row.appendChild(bar);
+    row.onclick = () => {
+      if (locks.has(r.mac)) locks.delete(r.mac); else locks.add(r.mac);
+      renderSignalList(kind);
+    };
+    box.appendChild(row);
+  }
+  $(kind === "wifi" ? "sigWifiCount" : "sigBleCount").textContent =
+    rows.length + (locks.size ? " · " + locks.size + " locked" : "");
+}
+function renderSignal() { renderSignalList("wifi"); renderSignalList("ble"); }
+function updateSignalUi() {
+  $("sigToggle").textContent = sigRunning ? "■ Stop signal scan" : "▶ Start signal scan";
+  setPressed($("sigToggle"), sigRunning && connectedNow());
+  $("sigStatus").textContent = !connectedNow() ? "Connect to scan."
+    : sigRunning
+      ? (sigData.scanning ? "▶ scanning…" : "▶ monitoring") +
+        " · WiFi " + (sigData.wifi || []).length + " · BLE " + (sigData.ble || []).length
+    : "Idle. Tap Start to scan WiFi + BLE signal strength.";
+}
+function handleSignalEvent(j) {
+  sigRunning = !!j.running;
+  if (j.running) {
+    toolStartErr = "";
+    scanRunning = false; updateScanUi();               // arbitration: detector stopped
+    sigData = { wifi: Array.isArray(j.wifi) ? j.wifi : [],
+                ble: Array.isArray(j.ble) ? j.ble : [], scanning: !!j.scanning };
+  }
+  updateSignalUi();
+  renderSignal();
+}
+if ($("sigToggle")) $("sigToggle").onclick = () =>
+  sigRunning ? send("tool stop") : send("tool start signal");
+if ($("sigClear")) $("sigClear").onclick = () => {
+  sigLock.wifi.clear(); sigLock.ble.clear();
+  sigData = { wifi: [], ble: [], scanning: false };
+  if (sigRunning) send("tool set signal clear");
+  renderSignal(); updateSignalUi();
+};
 function renderSdr(j) {
   const bins = (Array.isArray(j.bins) ? j.bins : []).map(clamp100);
   if (typeof j.freqMHz === "number")
@@ -1980,7 +2091,9 @@ function renderBle(j) {
 const TOOL_RENDERERS = { sdr: renderSdr, channel: renderChannel,
   sniffer: renderSniffer, evilportal: renderEvilportal, ble: renderBle };
 function handleToolEvent(j) {
+  if (j.tool === "signal") { handleSignalEvent(j); return; }  // standalone tab, not a category panel
   if (!TOOLS[j.tool]) return;
+  if (j.running && sigRunning) { sigRunning = false; updateSignalUi(); }  // arbitration stopped signal
   toolState.tool = j.tool;
   toolState.running = !!j.running;
   if (j.hint) toolState.hint = cleanHint(j.hint);
@@ -3864,6 +3977,19 @@ function demoToolData(name) {
       ({ name, mac, rssi: r + Math.round(4 * Math.sin(t / 3 + i * 2)) }));
     return { devices };
   }
+  if (name === "signal") {
+    const wifi = [
+      ["HomeWiFi", "AA:BB:CC:11:22:33", 6, -42], ["CoffeeShop", "DE:AD:BE:EF:00:01", 11, -61],
+      ["", "12:34:56:78:9A:BC", 1, -70], ["Neighbor-5G", "90:A2:DA:11:22:33", 36, -83],
+    ].map(([ssid, mac, ch, r], i) =>
+      ({ mac, ssid, ch, rssi: r + Math.round(5 * Math.sin(t / 3 + i)), age: 200 + i * 150 }));
+    const ble = [
+      ["Demo AirTag", "7C:2F:80:44:55:66", -55], ["Demo Watch", "38:47:12:AA:10:01", -68],
+      ["", "C8:5B:76:20:30:40", -79],
+    ].map(([name, mac, r], i) =>
+      ({ mac, name, rssi: r + Math.round(4 * Math.sin(t / 3 + i * 2)), age: 150 + i * 120 }));
+    return { scanning: (t % 2) === 0, wifi, ble };
+  }
   return {};
 }
 function demoEmitTool() {
@@ -3881,7 +4007,7 @@ function demoScreenBytes() {
   pkts.push(demoPkt(0, [BLACK]));                            // fill screen
   pkts.push(demoPkt(2, [0, 0, 240, 18, GREEN]));             // header bar
   if (b.toolRunning) {
-    const label = TOOLS[b.tool].label;
+    const label = TOOLS[b.tool] ? TOOLS[b.tool].label : b.tool;
     text(6, 5, label + " (demo)", BLACK, GREEN);
     const d = demoToolData(b.tool);
     if (b.tool === "sdr") {
@@ -4368,8 +4494,14 @@ function demoCommand(line) {
         running:b.toolRunning, hint:hint() });
     if (sub === "start") {
       const name = (t[2] || "").toLowerCase();
+      if (name === "signal") {               // standalone tab: no menu/screen machinery
+        b.running = false; b.tool = "signal"; b.toolRunning = true; b.toolTick = 0;
+        reply({ ok:true, cmd:"tool.start", tool:"signal", running:true, hint:"" });
+        demoEmitTool();
+        return;
+      }
       if (!TOOLS[name])
-        return err("tool.start", "tool start <sdr|channel|sniffer|evilportal|ble>");
+        return err("tool.start", "tool start <sdr|channel|sniffer|evilportal|ble|signal>");
       reply({ ok:true, cmd:"tool.start", tool:name, running:true,
         hint:"" });
       demoStartTool(name);

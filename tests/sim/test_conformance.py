@@ -270,6 +270,9 @@ class TestCommandSurface(unittest.TestCase):
                      "bins", "load", "packets", "eapol", "handshakes",
                      "deauth", "beacons", "clients", "victims", "creds",
                      "devices"}
+        # signal panel ({ev:tool,tool:"signal"}): wifi/ble lists + scan flag
+        # (mac/ssid/ch/rssi/name/age overlap other panels; listed here anyway).
+        produced |= {"scanning", "wifi", "ble", "ch", "age"}
         # Phone API fields, extracted from the firmware sources.
         for src in (PHONE_CPP, CRACK_CPP, SNAP_CPP):
             produced |= set(json_keys_in_order(src))
