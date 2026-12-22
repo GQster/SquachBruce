@@ -117,7 +117,22 @@ jobs:
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "bump bruce-detector flasher firmware: ${GITHUB_SHA::7} [skip ci]"
-          git push origin HEAD:${GITHUB_REF_NAME}
+          # A page-only push (flash.js, index.html, tests) often lands on the branch
+          # while this image builds. Our commit touches only the firmware trees, so it
+          # never conflicts with those; rebase onto the latest tip and retry instead of
+          # failing the run and leaving the served bin stale.
+          for attempt in 1 2 3 4 5; do
+            if git push origin HEAD:${GITHUB_REF_NAME}; then
+              echo "Pushed firmware bump (attempt $attempt)."
+              exit 0
+            fi
+            echo "Push rejected (attempt $attempt); rebasing onto latest ${GITHUB_REF_NAME}..."
+            git fetch origin ${GITHUB_REF_NAME}
+            git rebase "origin/${GITHUB_REF_NAME}" || { git rebase --abort; exit 1; }
+            sleep $((RANDOM % 8 + 3))
+          done
+          echo "Failed to push firmware bump after 5 attempts." >&2
+          exit 1
 
       - name: Upload image artifact
         uses: actions/upload-artifact@v4
