@@ -2,7 +2,7 @@
 // HTML is network-first so a new deploy is never masked by a stale
 // cached page; cache is only the offline fallback. Static assets are
 // cache-first. Old cache versions are deleted on activate.
-const CACHE = "bruce-detector-v22";
+const CACHE = "bruce-detector-v23";
 const PRECACHE = ["./", "./index.html", "./commands.html", "./flash.html", "./esptool-js.bundle.js", "./manifest.webmanifest"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(PRECACHE)).then(() => self.skipWaiting()));
@@ -21,7 +21,10 @@ self.addEventListener("fetch", e => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.endsWith(".bin")) return; // firmware: network only, never cached
+  // Firmware is network-only, never cached: the 4 MB bin, and the
+  // manifest too — a cached manifest keeps naming an old bin filename
+  // that no longer exists on the server (firmware download 404).
+  if (url.pathname.endsWith(".bin") || url.pathname.includes("/firmware/")) return;
   if (isHtml(req, url)) {
     e.respondWith(fetch(req).then(res => {
       const copy = res.clone();
