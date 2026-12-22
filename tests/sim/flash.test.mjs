@@ -150,7 +150,7 @@ function fakeUsbDevice(inFrames = []) {
       return { data: new DataView(f.buffer, f.byteOffset, f.byteLength) };
     },
   };
-  return { device, calls };
+  return { device, calls, queue };
 }
 
 test("WebUSBTransport: claim CDC, line coding, DTR/RTS, SLIP write/read", async () => {
@@ -186,4 +186,57 @@ test("Android auto -> experimental WebUSB flash flow", async () => {
   assert.match(els.log.textContent, /Experimental WebUSB/);
   assert.match(els.log.textContent, /ROM download mode/);
   assert.match(els.status.textContent, /Done/);
+});
+
+test("WebUSBTransport implements every transport.* esptool-js calls", async () => {
+  const bundle = readFileSync(path.join(here, "../../webui-usb/esptool-js.bundle.js"), "utf8");
+  const called = [...new Set([...bundle.matchAll(/transport\.([A-Za-z_][A-Za-z0-9_]*)/g)].map(m => m[1]))];
+  assert.ok(called.includes("newRead"), "bundle must call newRead (regression guard)");
+  const { ctx } = await makePage();
+  const { device } = fakeUsbDevice();
+  const t = new ctx.__flash.WebUSBTransport(device);
+  for (const name of called)
+    assert.ok(name in t, `WebUSBTransport missing transport.${name} used by esptool-js`);
+  for (const name of ["readLoop","rawRead","flushOutput","waitForUnlock","sleep",
+                      "slipWriter","appendArray","hexify","returnTrace","detectPanicHandler"])
+    assert.equal(typeof t[name], "function", `missing ${name}`);
+  for (const prop of ["baudrate","tracing","slipReaderEnabled","buffer","traceLog"])
+    assert.ok(prop in t, `missing property ${prop}`);
+});
+
+test("WebUSBTransport: esptool connect/sync sequence over mock device", async () => {
+  const { ctx } = await makePage();
+  // ROM boot log, then SLIP sync response packet [01 08 02 00 00 00 00 00]
+  const boot = [...new TextEncoder().encode("boot:0x1 (POWERON),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\nwaiting for download\r\n")];
+  const syncResp = [0xc0, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0xc0];
+  const { device, calls, queue } = fakeUsbDevice([boot]);
+  const t = new ctx.__flash.WebUSBTransport(device);
+  await t.connect(115200, {}); // loader passes serialOptions too
+  assert.equal(t.baudrate, 115200);
+  // usbJTAGSerialReset sequence
+  await t.setRTS(false); await t.sleep(10); await t.setRTS(false);
+  // _connectAttempt: inWaiting + newRead for boot log
+  await new Promise(r => setTimeout(r, 30));
+  const waiting = t.inWaiting();
+  assert.ok(waiting > 0);
+  const log = await t.newRead(waiting, 1000);
+  assert.match(String.fromCharCode(...log), /waiting for download/);
+  // sync command write + readPacket via read().next()
+  await t.flushInput();
+  queue.push(new Uint8Array(syncResp));
+  await t.write(new Uint8Array([0x00, 0x08, 0x24, 0x00]));
+  const { value } = await t.read(1000).next();
+  assert.deepEqual([...value], [0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00]);
+  // baud-change path: disconnect + reconnect must work
+  await t.disconnect();
+  await t.connect(460800, {});
+  assert.equal(t.baudrate, 460800);
+  await t.disconnect();
+  // newRead timeout returns empty, read timeout throws (sync retry path)
+  const { device: d2 } = fakeUsbDevice();
+  const t2 = new ctx.__flash.WebUSBTransport(d2);
+  await t2.connect(115200);
+  assert.equal((await t2.newRead(1, 60)).length, 0);
+  await assert.rejects(t2.read(60).next(), /No serial data received/);
+  await t2.disconnect();
 });

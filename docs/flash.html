@@ -157,31 +157,67 @@ function u8ToBstr(u8) {
 // for baud + reset/download-mode signalling. ROM USB-Serial/JTAG
 // (VID 303A PID 1001) is the target; hold BOOT while plugging in.
 class WebUSBTransport {
-  constructor(device) {
-    this.device = device; this.baudrate = 115200; this.tracing = false;
-    this.slipReaderEnabled = true; this._buf = []; this._reading = false;
-    this._dtr = false; this._rts = false; this._ctrlIf = null; this._dataIf = null;
+  // Full esptool-js 0.5.7 Transport interface. The loader calls:
+  // connect(baud, serialOptions), disconnect, read(timeout) [async gen],
+  // newRead(n, timeout), write, flushInput, inWaiting, setDTR, setRTS,
+  // getPid, getInfo, hexConvert, trace, and reads .baudrate/.tracing.
+  // (audited against the bundled esptool-js source; conformance test
+  // extracts transport.* calls from the bundle and asserts each exists)
+  constructor(device, tracing = false, slipReaderEnabled = true) {
+    this.device = device; this.tracing = tracing;
+    this.slipReaderEnabled = slipReaderEnabled;
+    this.baudrate = 0; this.traceLog = ""; this.lastTraceTime = Date.now();
+    this.buffer = new Uint8Array(0); // raw bytes received, not yet consumed
+    this.SLIP_END = 0xc0; this.SLIP_ESC = 0xdb;
+    this.SLIP_ESC_END = 0xdc; this.SLIP_ESC_ESC = 0xdd;
+    this._DTR_state = false; this._dtr = false; this._rts = false;
+    this._reading = false; this._ctrlIf = null; this._dataIf = null;
     this._epIn = null; this._epOut = null; this._waiters = [];
+    this.reader = undefined;
   }
   getPid() { return this.device.productId; }
   getInfo() { return `VID 0x${(this.device.vendorId||0).toString(16)} PID 0x${(this.device.productId||0).toString(16)}`; }
-  trace() {} async returnTrace() {}
-  hexify(u8) { return [...u8].map(b => b.toString(16).padStart(2,"0")).join(" "); }
-  hexConvert(u8) { return this.hexify(u8); }
+  trace(msg) {
+    const t = `TRACE ${(Date.now() - this.lastTraceTime).toFixed(3)} ${msg}`;
+    if (this.tracing) console.log(t);
+    this.traceLog += t + "\n";
+  }
+  async returnTrace() {
+    try { await navigator.clipboard.writeText(this.traceLog); } catch {}
+  }
+  hexify(u8) {
+    return Array.from(u8).map(b => b.toString(16).padStart(2, "0")).join("").padEnd(16, " ");
+  }
+  hexConvert(u8, flag = true) {
+    if (flag && u8.length > 16) {
+      let out = "", rest = u8;
+      while (rest.length > 0) {
+        const chunk = rest.slice(0, 16);
+        const ascii = String.fromCharCode(...chunk).split("")
+          .map(c => (c === " " || (c >= " " && c <= "~" && c !== "  ")) ? c : ".").join("");
+        rest = rest.slice(16);
+        out += `\n    ${this.hexify(chunk.slice(0, 8))} ${this.hexify(chunk.slice(8))} | ${ascii}`;
+      }
+      return out;
+    }
+    return this.hexify(u8);
+  }
   appendArray(a, b) { const o = new Uint8Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; }
   slipWriter(data) {
-    const out = [0xc0];
+    const out = [this.SLIP_END];
     for (const b of data) {
-      if (b === 0xc0) out.push(0xdb, 0xdc);
-      else if (b === 0xdb) out.push(0xdb, 0xdd);
+      if (b === this.SLIP_ESC) out.push(this.SLIP_ESC, this.SLIP_ESC_ESC);
+      else if (b === this.SLIP_END) out.push(this.SLIP_ESC, this.SLIP_ESC_END);
       else out.push(b);
     }
-    out.push(0xc0);
+    out.push(this.SLIP_END);
     return new Uint8Array(out);
   }
-  async connect(baud = 115200) {
+  async connect(baud = 115200, _serialOptions = {}) {
     this.baudrate = baud;
-    await this.device.open();
+    this.buffer = new Uint8Array(0);
+    this._ctrlIf = null; this._dataIf = null; this._epIn = null; this._epOut = null;
+    if (!this.device.opened) await this.device.open();
     if (!this.device.configuration) await this.device.selectConfiguration(1);
     for (const iface of this.device.configuration.interfaces) {
       for (const alt of iface.alternates) {
@@ -217,59 +253,159 @@ class WebUSBTransport {
     await this.device.controlTransferOut(
       { requestType: "class", recipient: "interface", request: 0x22, value, index: this._ctrlIf });
   }
-  async setDTR(state) { this._dtr = !!state; this._DTR_state = this._dtr; await this._setControlLines(); }
+  async setDTR(state) { this._DTR_state = !!state; this._dtr = this._DTR_state; await this._setControlLines(); }
+  // esptool-js Transport.setRTS also re-applies DTR; our control transfer
+  // always sends both bits, which is equivalent.
   async setRTS(state) { this._rts = !!state; await this._setControlLines(); }
+  _wake() { const w = this._waiters.splice(0); w.forEach(fn => fn()); }
   async _readLoop() {
     while (this._reading) {
       try {
         const r = await this.device.transferIn(this._epIn, 4096);
-        if (r.data && r.data.byteLength) {
-          this._buf.push(...new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength));
-          const w = this._waiters.splice(0); w.forEach(fn => fn());
+        if (r.status === "stall") {
+          try { await this.device.clearHalt("in", this._epIn); } catch {}
+          continue;
         }
-      } catch (e) { if (this._reading) { const w = this._waiters.splice(0); w.forEach(fn => fn()); } break; }
+        if (r.data && r.data.byteLength) {
+          this.buffer = this.appendArray(this.buffer,
+            new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength));
+          this._wake();
+        }
+      } catch (e) {
+        if (this._reading) { this._readError = e; this._wake(); }
+        break;
+      }
     }
   }
-  inWaiting() { return this._buf.length; }
-  async flushInput() { this._buf = []; }
-  async flushOutput() {}
-  async waitForUnlock() {}
-  sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+  inWaiting() { return this.buffer.length; }
+  async flushInput() { this.buffer = new Uint8Array(0); }
+  async flushOutput() { this.buffer = new Uint8Array(0); }
+  async waitForUnlock(_ms) {}
+  async sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
   async write(data) {
     const framed = this.slipWriter(data);
-    for (let i = 0; i < framed.length; i += 4096)
-      await this.device.transferOut(this._epOut, framed.subarray(i, i + 4096));
-  }
-  // SLIP frame reader: yields one unescaped packet per frame.
-  async *read(timeout = 1000) {
-    const deadline = Date.now() + timeout;
-    let frame = null;
-    while (true) {
-      while (this._buf.length) {
-        const b = this._buf.shift();
-        if (b === 0xc0) {
-          if (frame && frame.length) { yield new Uint8Array(frame); frame = null; return; }
-          frame = [];
-        } else if (frame) {
-          if (b === 0xdb) {
-            // need next byte; wait if not buffered yet
-            while (!this._buf.length && Date.now() < deadline)
-              await new Promise(r => { this._waiters.push(r); setTimeout(r, 50); });
-            const n = this._buf.shift();
-            frame.push(n === 0xdc ? 0xc0 : n === 0xdd ? 0xdb : n);
-          } else frame.push(b);
-        }
+    if (this.tracing) this.trace(`Write ${framed.length} bytes: ${this.hexConvert(framed)}`);
+    for (let i = 0; i < framed.length; i += 4096) {
+      let r = await this.device.transferOut(this._epOut, framed.subarray(i, i + 4096));
+      if (r && r.status === "stall") {
+        try { await this.device.clearHalt("out", this._epOut); } catch {}
+        r = await this.device.transferOut(this._epOut, framed.subarray(i, i + 4096));
       }
-      if (Date.now() >= deadline) return;
-      await new Promise(r => { this._waiters.push(r); setTimeout(r, 50); });
+      if (r && r.status && r.status !== "ok")
+        throw new Error(`USB write failed (${r.status})`);
     }
   }
-  async *rawRead() { while (this._buf.length) yield new Uint8Array(this._buf.splice(0)); }
+  // Wait until at least one raw byte is buffered or the deadline passes.
+  async _waitData(deadline) {
+    while (!this.buffer.length && this._reading && Date.now() < deadline)
+      await new Promise(r => { this._waiters.push(r); setTimeout(r, Math.min(50, Math.max(1, deadline - Date.now()))); });
+    return this.buffer.length > 0;
+  }
+  // esptool-js Transport.newRead(n, timeout): return up to n raw bytes,
+  // waiting for data to arrive; shorter/empty on timeout or disconnect.
+  // The loader calls this directly in _connectAttempt to read the boot
+  // log, and its own read() uses it internally — missing it was the
+  // Android "this.transport.newRead is not a function" failure.
+  async newRead(n, timeout = 1000) {
+    const deadline = Date.now() + timeout;
+    while (this.buffer.length < n && this._reading && Date.now() < deadline) {
+      const before = this.buffer.length;
+      if (!await this._waitData(deadline)) break;
+      if (this.buffer.length === before) break;
+    }
+    const out = this.buffer.slice(0, n);
+    this.buffer = this.buffer.slice(out.length);
+    return out;
+  }
+  // Raw chunk stream (library readLoop equivalent): yields buffered raw
+  // bytes as they arrive until timeout/disconnect.
+  async *readLoop(timeout = 1000) {
+    const deadline = Date.now() + timeout;
+    while (this._reading && Date.now() < deadline) {
+      if (!await this._waitData(deadline)) break;
+      const chunk = this.buffer; this.buffer = new Uint8Array(0);
+      yield chunk;
+    }
+  }
+  detectPanicHandler(u8) {
+    const t = new TextDecoder("utf-8").decode(u8);
+    const m = t.match(/G?uru Meditation Error: (?:Core \d panic'ed \(([a-zA-Z ]*)\))?/) ||
+              t.match(/F?atal exception \(\d+\): (?:([a-zA-Z ]*)?.*epc)?/);
+    if (m) throw new Error("Guru Meditation Error detected" + ((m[1] || m[2]) ? ` (${m[1] || m[2]})` : ""));
+  }
+  // SLIP packet reader: yields one unescaped packet, then returns (the
+  // loader calls .next() once per packet). Bytes after the packet stay
+  // buffered for the next call. Throws on timeout like esptool-js's
+  // Transport.read so sync retries proceed instead of hanging.
+  async *read(timeout = 1000) {
+    const deadline = Date.now() + timeout;
+    let frame = null, esc = false, gotPacket = false;
+    while (true) {
+      if (!this.buffer.length) {
+        if (!await this._waitData(deadline)) {
+          const msg = frame === null
+            ? (gotPacket ? "Serial data stream stopped: Possible serial noise or corruption."
+                         : "No serial data received.")
+            : "Packet content transfer stopped";
+          this.trace(msg);
+          throw new Error(msg);
+        }
+      }
+      const chunk = this.buffer; this.buffer = new Uint8Array(0);
+      this.trace(`Read ${chunk.length} bytes: ${this.hexConvert(chunk)}`);
+      for (let i = 0; i < chunk.length; i++) {
+        const b = chunk[i];
+        if (frame === null) {
+          // Skip boot-log/noise bytes before the SLIP start marker
+          // (more forgiving than esptool-js, which throws here; the
+          // ROM prints boot text on the same CDC endpoint).
+          if (b === this.SLIP_END) frame = [];
+        } else if (esc) {
+          esc = false;
+          if (b === this.SLIP_ESC_END) frame.push(this.SLIP_END);
+          else if (b === this.SLIP_ESC_ESC) frame.push(this.SLIP_ESC);
+          else {
+            const rest = chunk.slice(i + 1);
+            this.detectPanicHandler(new Uint8Array([...chunk, ...rest]));
+            throw new Error(`Invalid SLIP escape (0xdb, 0x${b.toString(16)})`);
+          }
+        } else if (b === this.SLIP_ESC) {
+          esc = true;
+        } else if (b === this.SLIP_END) {
+          if (frame.length) {
+            // Keep bytes after this packet for the next read() call.
+            this.buffer = this.appendArray(chunk.slice(i + 1), this.buffer);
+            const pkt = new Uint8Array(frame);
+            this.trace(`Received full packet: ${this.hexConvert(pkt)}`);
+            yield pkt;
+            return;
+          }
+          frame = []; // empty frame: consecutive END markers
+        } else {
+          frame.push(b);
+        }
+      }
+    }
+  }
+  async *rawRead(timeout = 1000) {
+    const deadline = Date.now() + timeout;
+    while (this._reading && Date.now() < deadline) {
+      if (!await this._waitData(deadline)) break;
+      const chunk = this.buffer; this.buffer = new Uint8Array(0);
+      if (this.tracing) this.trace(`Read ${chunk.length} bytes: ${this.hexConvert(chunk)}`);
+      yield chunk;
+    }
+  }
   async disconnect() {
     this._reading = false;
+    this._wake();
     try { if (this._dataIf !== null) await this.device.releaseInterface(this._dataIf); } catch {}
     try { if (this._ctrlIf !== null) await this.device.releaseInterface(this._ctrlIf); } catch {}
     try { await this.device.close(); } catch {}
+    this.reader = undefined;
+    // Reset interface state so connect() works again (esptool-js
+    // disconnects and reconnects when changing baud rate).
+    this._ctrlIf = null; this._dataIf = null; this._epIn = null; this._epOut = null;
   }
 }
 
