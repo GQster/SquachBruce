@@ -75,6 +75,7 @@ DET_H = read("src/modules/detector/detector.h")
 TYPES_H = read("src/modules/detector/detector_types.h")
 CMD_CPP = read("src/core/serial_commands/detector_commands.cpp")
 PHONE_CPP = read("src/core/serial_commands/phone_commands.cpp")
+CRACK_CPP = read("src/modules/wifi/crack_capture.cpp")
 SNAP_CPP = read("src/core/menu_snapshot.cpp")
 DOCS = read("docs/DETECTOR.md")
 PAGE = read("webui-usb/index.html")
@@ -270,7 +271,7 @@ class TestCommandSurface(unittest.TestCase):
                      "deauth", "beacons", "clients", "victims", "creds",
                      "devices"}
         # Phone API fields, extracted from the firmware sources.
-        for src in (PHONE_CPP, SNAP_CPP):
+        for src in (PHONE_CPP, CRACK_CPP, SNAP_CPP):
             produced |= set(json_keys_in_order(src))
         consumed = set(re.findall(r'\bj\.(\w+)', PAGE))
         consumed |= set(re.findall(r'\bd\.(\w+)', PAGE))
@@ -292,12 +293,12 @@ class TestPhoneApiConformance(unittest.TestCase):
         return set(re.findall(r'sub == "(\w+)"', body))
 
     def test_command_registration_and_exemptions(self):
-        for name in ("sys", "menu", "files", "cfg"):
+        for name in ("sys", "menu", "files", "cfg", "crack"):
             self.assertIn('addCommand("%s"' % name, PHONE_CPP, name)
         cli = read("src/core/serial_commands/cli.cpp")
         self.assertIn("createPhoneCommands", cli)
         serialcmds = read("src/core/serialcmds.cpp")
-        for prefix in ('"detector"', '"sys"', '"menu"', '"files"', '"cfg"'):
+        for prefix in ('"detector"', '"sys"', '"menu"', '"files"', '"cfg"', '"crack"'):
             self.assertIn(prefix, serialcmds, prefix)
         # boot trap fixed + saveFile no longer dumps config to Serial
         self.assertIn('bruceConfig.startupApp = "";',
@@ -342,14 +343,14 @@ class TestPhoneApiConformance(unittest.TestCase):
         sent = set(re.findall(r'send\("(\w+) ', PAGE))
         sent |= set(re.findall(r'request\("(\w+) ', PAGE))
         self.assertLessEqual(sent, {"detector", "sys", "menu", "files",
-                                    "cfg", "screen", "tool"})
-        for tab in ("Detector", "WiFi", "Bluetooth", "RF", "System", "Terminal"):
+                                    "cfg", "screen", "tool", "crack"})
+        for tab in ("Detector", "WiFi", "Bluetooth", "RF", "Crack", "System", "Terminal"):
             self.assertIn('id="tab%s"' % tab, PAGE)
             self.assertIn('id="panel%s"' % tab, PAGE)
         # demo board answers the same prefixes
         for head in ('head === "sys"', 'head === "menu"', 'head === "files"',
                      'head === "cfg"', 'head === "screen"',
-                     'head === "tool"'):
+                     'head === "tool"', 'head === "crack"'):
             self.assertIn(head, PAGE, head)
 
     def test_menu_snapshot_not_global_options(self):
@@ -605,6 +606,7 @@ class TestCommandReference(unittest.TestCase):
             ("files", PHONE_CPP, "filesCallback"),
             ("tool", PHONE_CPP, "toolCallback"),
             ("cfg", PHONE_CPP, "phoneCfgDispatch"),
+            ("crack", PHONE_CPP, "crackCallback"),
         ]
         joined = "\n".join(self.syntaxes)
         for prefix, src, fn in checks:

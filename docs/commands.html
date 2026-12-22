@@ -116,6 +116,36 @@ const COMMAND_REFERENCE = [
   ]
  ],
  [
+  "Crack (JSON replies)",
+  [
+   [
+    "crack scan",
+    "Scan nearby APs (ssid/bssid/rssi/channel/auth JSON). Stops the detector scan."
+   ],
+   [
+    "crack start <bssid> <channel> <deauth on|off> [b64ssid]",
+    "Capture a target AP's M1/M2 handshake and PMKID. Deauth is off unless 'on'.",
+    "crack start AA:BB:CC:DD:EE:01 6 off"
+   ],
+   [
+    "crack stop",
+    "Stop capturing (keeps the captured material for export)."
+   ],
+   [
+    "crack status",
+    "Capture state, counters, M1/M2/PMKID flags and the .hc22000 line."
+   ],
+   [
+    "crack deauth <on|off>",
+    "Toggle deauth bursts while a capture runs."
+   ],
+   [
+    "crack export",
+    "Return the .hc22000 line + filename (the page downloads it)."
+   ]
+  ]
+ ],
+ [
   "System / menu / tool panels (JSON replies)",
   [
    [

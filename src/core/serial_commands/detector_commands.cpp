@@ -23,6 +23,7 @@
 #include "core/serial_json.h"
 #include "core/tool_stream.h"
 #include "modules/detector/detector.h"
+#include "modules/wifi/crack_capture.h"
 #include <globals.h>
 
 static bool streamEvents = true;
@@ -85,6 +86,9 @@ static uint32_t detectorCallback(cmd *c) {
 
     if (sub == "start") {
         if (toolBlocksDetector()) return false;
+#if !defined(LITE_VERSION)
+        crackStop(); // one radio owner: capture ends before scanning starts
+#endif
         bool ok = e.start();
         serialJsonPrintln(
             String("{\"ok\":") + (ok ? "true" : "false") + ",\"cmd\":\"start\"}"
