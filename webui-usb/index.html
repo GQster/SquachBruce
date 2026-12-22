@@ -4,7 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0f14">
+<meta name="description" content="SquachBruce — browser control page for the ESP32 surveillance-device detector: live WiFi/BLE scanning (Flock, drones, AirTags, cameras), a signal-strength monitor, and in-browser firmware flashing over USB.">
 <title>SquachBruce — Phone / PC Page (USB)</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦈</text></svg>">
 <link rel="manifest" href="manifest.webmanifest">
 <!--
   Single-file phone/PC page for SquachBruce (Grant's fork of Bruce
@@ -50,7 +52,7 @@
   .iconbtn { width:40px; min-width:40px; height:40px; min-height:40px; padding:0; border-radius:50%;
     display:inline-flex; align-items:center; justify-content:center; font-size:19px; font-weight:800; flex:0 0 auto; }
   .connectwrap { position:relative; flex:0 0 auto; }
-  #connectMenuBtn.primary { background:var(--green); border-color:var(--green-bright); color:#fff; font-weight:700; }
+  #connectMenuBtn.primary { background:#117a37; border-color:var(--green-bright); color:#fff; font-weight:700; }
   #connectMenuBtn.linked { background:#16202b; color:var(--green-bright); border-color:var(--green-bright); font-weight:700; }
   .sheet { position:absolute; right:0; top:calc(100% + 6px); z-index:60; display:flex; flex-direction:column; gap:8px;
     min-width:min(260px, 86vw); padding:12px; background:#0f1720; border:1px solid #2b3a4a; border-radius:12px;
@@ -61,7 +63,7 @@
   /* Flash tab: the shared flasher UI (flash.js), ids prefixed fl_. */
   #panelFlash .warn { color:#fbbf24; } #panelFlash .ok { color:#4ade80; }
   #panelFlash .bad { color:#f87171; } #panelFlash .muted { color:#9fb0c0; }
-  #panelFlash button.primary { background:var(--green); border-color:var(--green-bright); color:#fff; font-weight:700; }
+  #panelFlash button.primary { background:#117a37; border-color:var(--green-bright); color:#fff; font-weight:700; }
   #panelFlash progress { width:100%; height:20px; }
   #panelFlash label { display:flex; gap:8px; align-items:center; min-height:40px; flex-wrap:wrap; }
   #fl_log { white-space:pre-wrap; word-break:break-word; background:#08101d; border:1px solid #24344d;
@@ -323,7 +325,6 @@
 <section class="panel active" id="panelDetector">
   <div class="row">
     <button id="scanToggle" disabled data-tip="Start scanning WiFi + BLE full-time (channel hops 1–13). Stops the board's AP config page; tap again to stop.">▶ Start scan</button>
-    <button id="refresh" disabled data-tip="Reload the detection list and status from the board (detector list + status).">↻ List</button>
     <button id="clear" disabled data-tip="Clear the board's detection list and the rows shown here.">Clear</button>
     <label data-tip="Minimum confidence shown. LOW rows use shared module-vendor OUIs and can false-positive on ordinary dev boards.">Filter
       <select id="filter" disabled data-tip="Minimum confidence shown: High only, Med + High (default), or All incl. low-confidence matches.">
@@ -372,8 +373,8 @@
     </div>
     <div class="row" id="alertRuleEditor">
       <span class="status">Alert when</span>
-      <select id="alertCat" data-tip="Which kind of detection should raise an alert. 'Any' matches all kinds."></select>
-      <select id="alertConf" data-tip="Minimum confidence that triggers the alert — this level or better.">
+      <select id="alertCat" aria-label="Alert rule: detection kind" data-tip="Which kind of detection should raise an alert. 'Any' matches all kinds."></select>
+      <select id="alertConf" aria-label="Alert rule: minimum confidence" data-tip="Minimum confidence that triggers the alert — this level or better.">
         <option value="low">low or better</option>
         <option value="med" selected>med or better</option>
         <option value="high">high only</option>
@@ -735,6 +736,7 @@
     </label>
     <label><input type="checkbox" id="fl_eraseAll" data-tip="Erase the whole flash before writing — wipes saved settings and files for a clean slate. Leave off to keep them."> Erase all first <span class="warn">(wipes settings/files — clean slate)</span></label>
     <label><input type="checkbox" id="fl_showAll" data-tip="Drop the Espressif-VID filter in the port picker and show every serial port — use if the board isn't listed."> Show all serial ports (if the board isn't listed)</label>
+    <label><input type="checkbox" id="fl_autoBoot" checked data-tip="Automatically ask the running board to reboot into boot mode over USB (1200-baud touch) before flashing - no BOOT/RESET buttons needed. Turn off if the board is already in download mode."> Auto boot mode <span class="muted">(USB touch - no BOOT/RESET buttons needed)</span></label>
     <p>
       <button id="fl_flashBtn" class="primary" disabled data-tip="Download + verify the firmware, pick the board's port, check the chip is ESP32-S3, then flash and verify.">Connect &amp; flash</button>
       <span id="fl_status" class="status"></span>
@@ -1303,7 +1305,7 @@ if (document.addEventListener) {
 }
 setInterval(() => { if (lastHuntMs && Date.now() - lastHuntMs > 3000) { $("huntfill").style.width = "0%"; $("huntval").textContent = "— (no signal)"; lastHuntMs = 0; } }, 1000);
 
-const CONNECTED_IDS = ["scanToggle","refresh","clear","filter","huntmac","hunt","huntoff",
+const CONNECTED_IDS = ["scanToggle","clear","filter","huntmac","hunt","huntoff",
   "menuRefresh","navBack","navHome","navUp","navDown","navSel","navReboot",
   "screenToggle","toolStop","sdrFreqDown","sdrFreqUp",
   "fsSelect","fsUp","fsRefresh","fsNewName","fsMkdir","fsUpload",
@@ -5205,7 +5207,12 @@ $("scanToggle").onclick = async () => {
   if (scanRunning && connectedNow()) await send("detector stop");
   else { await send("detector start"); await send("detector list"); }
 };
-$("refresh").onclick = async () => { await send("detector list"); await send("detector status"); };
+// The detection list auto-refreshes: it updates live from the event stream, and a
+// light poll reconciles seen-counts / ages / drop-offs while scanning — no manual
+// "List" button needed.
+setInterval(() => {
+  if ((device || serialPort) && currentTab === "Detector" && scanRunning) send("detector list");
+}, 5000);
 $("clear").onclick = async () => { detections.clear(); render(); await send("detector clear"); };
 $("filter").onchange = async e => { updateSelectUi(); await send("detector filter " + e.target.value); await send("detector list"); };
 $("hunt").onclick = () => {

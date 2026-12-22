@@ -362,8 +362,8 @@ test("tooltips: hover, touch long-press, and ? Tips tap without activating", asy
   p.fire("keydown", { key: "Escape" });
   assert.equal(tip.style.display, "none");
   // quick tap does not pop a tooltip
-  p.fire("pointerdown", { target: p.els.refresh, pointerType: "touch", clientX: 50, clientY: 60 });
-  p.fire("pointerup", { target: p.els.refresh, pointerType: "touch", clientX: 50, clientY: 60 });
+  p.fire("pointerdown", { target: p.els.clear, pointerType: "touch", clientX: 50, clientY: 60 });
+  p.fire("pointerup", { target: p.els.clear, pointerType: "touch", clientX: 50, clientY: 60 });
   assert.equal(tip.style.display, "none");
 });
 
@@ -381,7 +381,7 @@ test("connect: VID filter, CDC claim, line coding, DTR/RTS, status probe", async
   assert.deepEqual(p.device.sentText(), ["detector stream on\n", "detector status\n",
     "menu stream on\n", "menu get\n", "sys info\n"]);
   assert.equal(p.device.sent[0].ep, 2);
-  for (const id of ["scanToggle", "refresh", "clear", "filter", "huntmac", "hunt", "huntoff"])
+  for (const id of ["scanToggle", "clear", "filter", "huntmac", "hunt", "huntoff"])
     assert.equal(p.els[id].disabled, false, id);
   assert.equal(p.els.connect.disabled, true);
   assert.equal(p.els.conn.textContent, "connected via WebUSB");
@@ -739,7 +739,7 @@ test("transport selector updates hint copy", async t => {
 });
 
 // ---------- commands emitted, byte-exact ----------
-test("scan toggle: one button starts when stopped, stops when running; refresh/clear", async t => {
+test("scan toggle: one button starts when stopped, stops when running; clear", async t => {
   const p = await connected(t);
   assert.equal(p.els.start, undefined, "old Start button removed");
   assert.equal(p.els.stop, undefined, "old Stop button removed");
@@ -758,8 +758,6 @@ test("scan toggle: one button starts when stopped, stops when running; refresh/c
   p.device.sent.length = 0;
   await p.feed(status({ running: false, mode: "stopped", channel: 0 }) + "\n");
   assert.equal(p.els.scanToggle.textContent, "▶ Start scan");
-  await p.els.refresh.click(); await tick();
-  assert.deepEqual(p.device.sentText(), ["detector list\n", "detector status\n"]);
   p.device.sent.length = 0;
   await p.feed(det() + "\n");
   assert.equal(p.els.rows.children.length, 1);
@@ -1089,8 +1087,6 @@ test("demo: stop halts events; list still returns current set; start resumes", a
   assert.equal(p.els.scanToggle.textContent, "▶ Start scan");
   p.api.demoTick(60000); await tick();   // no spawns/expiry while stopped
   assert.equal(p.api.detections.size, sizeAtStop);
-  await p.els.refresh.click(); await tick();
-  assert.equal(p.api.detections.size, sizeAtStop);  // list = same set
   await p.els.scanToggle.click(); await tick();
   assert.equal(p.els.scanToggle.textContent, "■ Stop");
   p.api.demoTick(20000); await tick();
