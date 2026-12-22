@@ -88,10 +88,15 @@ String macColon(const uint8_t *p) {
     return String(b);
 }
 
+// 802.11 data header is 24 bytes, +2 only for QoS data frames: the QoS bit
+// is bit 3 of the subtype. (Checking f[0] & 0x0F alone matches both 0x08
+// and 0x88, so non-QoS EAPOL was being parsed 2 bytes off.)
+int qosOffset(const uint8_t *f) { return ((f[0] >> 4) & 0x08) ? 2 : 0; }
+
 // Same EAPOL classification as sniffer.cpp/tool_stream.cpp: message
 // number from the Key Information field.
 int eapolMsgNum(const uint8_t *f, uint16_t len) {
-    int qos = ((f[0] & 0x0F) == 0x08) ? 2 : 0;
+    int qos = qosOffset(f);
     int keyInfoOff = 24 + qos + 8 + 4 + 1;
     if (len < keyInfoOff + 2) return -1;
     uint16_t keyInfo = (uint16_t)((f[keyInfoOff] << 8) | f[keyInfoOff + 1]);
@@ -157,10 +162,12 @@ void crackRxCb(void *buf, wifi_promiscuous_pkt_type_t type) {
     }
     if (ftype != 2 || !matches) return;
 
-    int qos = ((f[0] & 0x0F) == 0x08) ? 2 : 0;
+    int qos = qosOffset(f);
     if (len < 24 + qos + 8) return;
     const uint8_t *llc = f + 24 + qos;
-    if (!(llc[0] == 0xAA && llc[1] == 0xAA && llc[2] == 0x03 && llc[6] == 0x88 && llc[7] == 0x8E))
+    // SNAP header: AA AA 03 00 00 00, then the EAPOL ethertype 88:8E.
+    if (!(llc[0] == 0xAA && llc[1] == 0xAA && llc[2] == 0x03 && llc[3] == 0x00 &&
+          llc[4] == 0x00 && llc[5] == 0x00 && llc[6] == 0x88 && llc[7] == 0x8E))
         return;
     const uint8_t *eapol = llc + 8;
     uint16_t eapolBody = (uint16_t)((eapol[2] << 8) | eapol[3]);
@@ -274,7 +281,8 @@ const char *authName(wifi_auth_mode_t m) {
 
 String hashFromState(const CrackState &s) {
     String essid = hexLower((const uint8_t *)s.ssid, strlen(s.ssid));
-    if (s.m1 && s.m2 && s.eapolLen >= 97) {
+    // 98 = shortest EAPOL-Key frame hashcat's 22000 parser accepts as WPA*02.
+    if (s.m1 && s.m2 && s.eapolLen >= 98) {
         // WPA*02*MIC*MAC_AP*MAC_STA*ESSID*ANONCE*EAPOL*MESSAGEPAIR
         return "WPA*02*" + hexLower(s.mic, 16) + "*" + hexLower(s.apMac, 6) + "*" +
                hexLower(s.staMac, 6) + "*" + essid + "*" + hexLower(s.anonce, 32) + "*" +
@@ -326,12 +334,20 @@ void crackTaskFn(void *) {
     uint32_t lastDeauth = millis() - 15000;
     uint32_t lastEvent = 0;
     while (crackRun) {
-        // A menu tool launched meanwhile takes the radio over; give it up
-        // without touching promiscuous mode (the tool owns it now).
+        // A menu tool launched meanwhile takes the radio over; give it up.
         MenuSnapshot snap = menuSnapshotGet();
         if (!snap.active && snap.runningLabel.length() && snap.runningLabel != "Detector") {
             crackRun = false;
-            crackOwnsRadio = false;
+            if (crackOwnsRadio) {
+                // Detach our callback and leave promiscuous mode: otherwise a
+                // dead capture keeps receiving frames forever (and a tool
+                // that never starts its own promiscuous capture is left with
+                // our callback). crackStop() cannot be used here - it waits
+                // for this task to exit, which would deadlock.
+                esp_wifi_set_promiscuous(false);
+                esp_wifi_set_promiscuous_rx_cb(nullptr);
+                crackOwnsRadio = false;
+            }
             portENTER_CRITICAL(&crackMux);
             crackState.running = false;
             crackState.deauth = false;
@@ -357,7 +373,8 @@ void crackTaskFn(void *) {
                 vTaskDelay(pdMS_TO_TICKS(10));
             }
             portENTER_CRITICAL(&crackMux);
-            crackState.deauthSent += 5;
+            // send_raw_frame() transmits each frame 3 times (retry loop).
+            crackState.deauthSent += 5 * 3;
             portEXIT_CRITICAL(&crackMux);
         }
         if (millis() - lastEvent >= 1000) {

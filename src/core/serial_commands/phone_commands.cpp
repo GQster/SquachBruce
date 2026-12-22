@@ -989,8 +989,10 @@ static uint32_t crackCallback(cmd *c) {
     (void)a4;
     return fail("crack", "not in this build");
 #else
+    // Any USB contact wakes sleep, whatever the subcommand (stop/status/
+    // export included - they all reach the board over the cable).
+    if (isSleeping) sleepModeOff();
     if (sub == "scan" || sub == "") {
-        if (isSleeping) sleepModeOff(); // any USB contact wakes sleep
         reply(crackScanJson());
         return true;
     }

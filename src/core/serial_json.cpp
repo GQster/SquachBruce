@@ -63,8 +63,11 @@ bool b64Decode(const String &in, std::vector<uint8_t> &out, size_t maxOut) {
         if (!ok) return false;
         if (c == '=' && i < in.length() - 2) return false;
     }
+    // No pre-check against maxOut: cap includes the base64 padding slop
+    // (+3), so an exact-size input (e.g. 44 chars for maxOut 32) would be
+    // rejected even though the decoded length fits. The outLen check below
+    // is the real limit.
     size_t cap = (in.length() / 4) * 3 + 3;
-    if (cap > maxOut + 3) return false;
     out.resize(cap);
     size_t outLen = 0;
     if (mbedtls_base64_decode(out.data(), cap, &outLen,
