@@ -15,7 +15,9 @@
     there isn't enough contiguous DMA memory, turning an unavoidable crash into a
     clean, user-visible error.
 */
+#include <esp_bt.h>
 #include <esp_heap_caps.h>
+#include <esp_wifi.h>
 #include <stddef.h>
 #include "core/wifi/wifi_common.h"
 #include <WiFi.h>
@@ -49,6 +51,11 @@ static inline void sdrBankHeapInit() {}
 #endif
 
 static inline bool radioHasMemForWifi() {
+    // Already-initialized driver: its buffers exist and starting promiscuous/
+    // scan needs no new DMA, so the contiguous-block gate does not apply.
+    // (Gating anyway refused usable tools after another tool left WiFi up.)
+    wifi_mode_t mode;
+    if (esp_wifi_get_mode(&mode) == ESP_OK) return true;
     if (radioLargestDmaBlock() >= RADIO_WIFI_MIN_DMA_BLOCK) return true;
     // Heap looks tight: hand the SDR bank back to the heap before Wi-Fi init
     sdrBankHeapInit();
@@ -58,6 +65,10 @@ static inline bool radioHasMemForWifi() {
 
 static inline bool radioHasMemForBle() {
     // return true; // uncomment to disable it
+    // Controller already enabled: the host bring-up is a no-op and needs no
+    // new DMA. Without this, a BLE tool that leaves the stack up (the engine
+    // panels do) makes every following BLE tool fail with "Low RAM".
+    if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED) return true;
     if (radioLargestDmaBlock() >= RADIO_BLE_MIN_DMA_BLOCK) return true;
 
     // Not enough DMA memory - first hand the SDR bank back to the heap

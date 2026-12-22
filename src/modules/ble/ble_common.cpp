@@ -185,6 +185,10 @@ bool ble_scan_setup() {
         return false;
     }
 
+    // A previous tool (engine panel) may have left a scan running: getResults()
+    // then refuses to start a new one and returns empty ("No devices found").
+    if (pBLEScan->isScanning()) pBLEScan->stop();
+
     pBLEScan->setScanCallbacks(&g_scanCallbacks);
     pBLEScan->setActiveScan(true);
     pBLEScan->setInterval(SCAN_INT);
