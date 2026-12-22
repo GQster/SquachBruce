@@ -577,6 +577,7 @@ DetectorBleCallbacks bleCallbacks;
 void stopBle() {
     if (!bleUp) return;
     if (NimBLEScan *scan = NimBLEDevice::getScan()) scan->stop();
+    bleRestorePublicAddress();
     // Full host+controller teardown. Measured on ESP32-S3: leaving NimBLE
     // "initialized" keeps ~58 KiB of internal RAM hostage, and later BLE
     // tools then die at radioHasMemForBle() (48 KiB contiguous gate).
@@ -642,6 +643,9 @@ bool startBle() {
         return false;
     }
     bleUp = true;
+    // Active scan transmits SCAN_REQ: use the per-boot random address, not
+    // the public eFuse MAC (restored in stopBle).
+    bleUseRandomScanAddress();
     NimBLEScan *scan = NimBLEDevice::getScan();
     if (!scan) {
         stopBle();

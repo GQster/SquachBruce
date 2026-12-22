@@ -44,6 +44,14 @@ bool ble_scan_setup();
 void ble_scan();
 void stopBLEStack();
 
+// Scanning in active mode sends SCAN_REQ frames carrying this device's BLE
+// address. Use a random static address instead of the public eFuse MAC: it is
+// generated once per boot (a reset/power cycle picks a new one) and restored
+// to the public address when the scan stack is torn down, so pairing-based
+// features (BLE keyboard/HID, BLE API) keep their identity.
+void bleUseRandomScanAddress();
+void bleRestorePublicAddress();
+
 bool bleNotifyRetry(NimBLECharacteristic *chr, const uint8_t *value, size_t length, uint8_t retries = 8);
 bool bleNotifyRetry(NimBLECharacteristic *chr, uint8_t retries = 8);
 

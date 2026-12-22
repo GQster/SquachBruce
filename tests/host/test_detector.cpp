@@ -1771,6 +1771,7 @@ static void resetLifecycle() {
     g_taskCreateResult = pdPASS;
     g_taskCreateWithCapsResult = pdPASS;
     g_psramFound = true;
+    g_randomScanAddrCalls = g_restorePublicAddrCalls = 0;
     wifiUp = false;
     bleUp = false;
     detectorTask = nullptr;
@@ -1789,6 +1790,7 @@ static void testLifecycleStartStop() {
     CHECK_EQ(g_bleInitCalls, 1);
     CHECK_EQ(g_wifiInitCalls, 1);
     CHECK_EQ(g_scanStartCalls, 1);
+    CHECK_EQ(g_randomScanAddrCalls, 1); // scan uses the per-boot random address
     CHECK_EQ(g_lastWifiConfig.dynamic_rx_buf_num, 6);
     CHECK_EQ(g_lastWifiConfig.static_tx_buf_num, 2);
     CHECK_EQ(g_lastWifiConfig.mgmt_sbuf_num, 6);
@@ -1811,6 +1813,7 @@ static void testLifecycleStartStop() {
     e.stop();
     CHECK(!e.running());
     CHECK_EQ(g_scanStopCalls, 1);
+    CHECK_EQ(g_restorePublicAddrCalls, 1); // pairing features keep their identity
     CHECK_EQ(g_bleDeinitCalls, 1);
     CHECK_EQ(g_wifiStopCalls, 1);
     CHECK_EQ(g_wifiDeinitCalls, 1);

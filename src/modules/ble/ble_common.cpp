@@ -5,6 +5,7 @@
 #include "core/utils.h"
 #include "core/wifi/wifi_common.h"
 #include "esp_mac.h"
+#include "esp_random.h"
 #include "modules/badusb_ble/ducky_typer.h"
 #if !defined(LITE_VERSION)
 #include "BLE_Suite.h"
@@ -16,6 +17,32 @@
 
 BLEScan *pBLEScan = nullptr;
 int scanTime = SCANTIME;
+
+namespace {
+// Random static BLE address, one per boot: regenerated after every reset or
+// power cycle, stable while the device runs.
+uint8_t scanOwnAddr[6];
+bool scanOwnAddrReady = false;
+} // namespace
+
+void bleUseRandomScanAddress() {
+    if (!scanOwnAddrReady) {
+        esp_fill_random(scanOwnAddr, sizeof(scanOwnAddr));
+        // Static random address: two most significant bits set (LSB-first
+        // storage, so the top byte is index 5).
+        scanOwnAddr[5] = (scanOwnAddr[5] & 0x3F) | 0xC0;
+        scanOwnAddrReady = true;
+        Serial.printf(
+            "[ble] scan address %02X:%02X:%02X:%02X:%02X:%02X (random, per boot)\n",
+            scanOwnAddr[5], scanOwnAddr[4], scanOwnAddr[3], scanOwnAddr[2], scanOwnAddr[1],
+            scanOwnAddr[0]
+        );
+    }
+    if (NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_RANDOM))
+        NimBLEDevice::setOwnAddr(scanOwnAddr);
+}
+
+void bleRestorePublicAddress() { NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_PUBLIC); }
 
 bool bleNotifyRetry(NimBLECharacteristic *chr, const uint8_t *value, size_t length, uint8_t retries) {
     if (chr == nullptr) return false;
@@ -91,6 +118,7 @@ static AdvertisedDeviceCallbacks g_scanCallbacks;
 static bool is_ble_inited = false;
 
 void stopBLEStack() {
+    bleRestorePublicAddress();
     if (pBLEScan) {
         pBLEScan->stop();
         pBLEScan->clearResults();
@@ -148,6 +176,7 @@ bool ble_scan_setup() {
 
     BLEDevice::init("");
     is_ble_inited = true;
+    bleUseRandomScanAddress();
 
     RAM_LOG("ble-scan post-init");
     pBLEScan = BLEDevice::getScan();
