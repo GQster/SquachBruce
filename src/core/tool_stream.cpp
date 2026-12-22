@@ -18,6 +18,7 @@
 #include <freertos/task.h>
 #include <globals.h>
 #include <map>
+#include <set>
 #include <math.h>
 #include <nvs_flash.h>
 #include <string.h>
@@ -115,6 +116,29 @@ struct SigAp {
 };
 std::map<uint64_t, SigAp> sigAps;
 volatile bool sigScanning = false;
+// MACs the client locked: always streamed even below the top-20 cap so their RSSI
+// chart never gaps (keyed like sigAps/bleDevs: first printed octet in bits 40..47).
+std::set<uint64_t> sigPins;
+
+// Parse "AA:BB:CC:DD:EE:FF" (':' or '-' optional) into the big-endian uint64 key.
+static bool macStrToKey(const String &s, uint64_t &out) {
+    uint64_t k = 0;
+    int bytes = 0, hi = -1;
+    for (size_t i = 0; i < s.length(); i++) {
+        char c = s[i];
+        if (c == ':' || c == '-' || c == ' ') continue;
+        int d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else return false;
+        if (hi < 0) hi = d;
+        else { k = (k << 8) | (uint64_t)(hi * 16 + d); hi = -1; bytes++; }
+    }
+    if (bytes != 6 || hi >= 0) return false;
+    out = k;
+    return true;
+}
 
 // ---- publish-hook feeds (sdr/evilportal) ----
 float sdrFreqMHz = 0;
@@ -562,6 +586,7 @@ bool startEngine(Panel p, String &err) {
             Lock lock;
             bleDevs.clear();
             sigAps.clear();
+            sigPins.clear();   // fresh panel: client re-sends locks on first stream tick
         }
         sigScanning = false;
         // BLE side: same NimBLE bring-up as Panel::Ble.
@@ -624,6 +649,7 @@ void stopEngine() {
         if (NimBLEScan *scan = NimBLEDevice::getScan()) scan->stop();
         WiFi.scanDelete();
         sigScanning = false;
+        { Lock lock; sigPins.clear(); }
     }
     enginePanel = Panel::None;
 }
@@ -781,11 +807,13 @@ String toolEventJson() {
         struct BRow { uint64_t mac; String name; int rssi; uint32_t age; };
         std::vector<WRow> wrows;
         std::vector<BRow> brows;
+        std::set<uint64_t> pins;
         bool scanning;
         {
             Lock lock;
             uint32_t now = millis();
             scanning = sigScanning;
+            pins = sigPins;
             for (auto &kv : sigAps) {
                 if (now - kv.second.lastMs > 20000) continue;
                 wrows.push_back(
@@ -803,8 +831,20 @@ String toolEventJson() {
         std::sort(brows.begin(), brows.end(), [](const BRow &a, const BRow &b) {
             return a.rssi > b.rssi;
         });
-        if (wrows.size() > 20) wrows.resize(20);
-        if (brows.size() > 20) brows.resize(20);
+        // Keep the strongest 20, but always keep locked (pinned) signals too, so a
+        // weak locked signal still streams and its chart line never gaps.
+        if (wrows.size() > 20) {
+            std::vector<WRow> kept(wrows.begin(), wrows.begin() + 20);
+            for (size_t i = 20; i < wrows.size(); i++)
+                if (pins.count(wrows[i].mac)) kept.push_back(wrows[i]);
+            wrows.swap(kept);
+        }
+        if (brows.size() > 20) {
+            std::vector<BRow> kept(brows.begin(), brows.begin() + 20);
+            for (size_t i = 20; i < brows.size(); i++)
+                if (pins.count(brows[i].mac)) kept.push_back(brows[i]);
+            brows.swap(kept);
+        }
         j += ",\"scanning\":" + String(scanning ? "true" : "false");
         j += ",\"wifi\":[";
         for (size_t i = 0; i < wrows.size(); i++) {
@@ -1074,13 +1114,29 @@ bool toolPanelSet(const String &keyIn, const String &valueIn, String &err) {
             err = "evilportal panel has no settable keys";
             return false;
         case Panel::Signal:
-            if (key == "clear") {
+            // Accept the panel-prefixed "signal clear" too, for older page builds.
+            if (key == "clear" || (key == "signal" && value == "clear")) {
                 Lock lock;
                 bleDevs.clear();
                 sigAps.clear();
                 return true;
             }
-            err = "signal set clear";
+            if (key == "pins") {
+                Lock lock;
+                sigPins.clear();
+                int start = 0;
+                while (start <= (int)value.length()) {
+                    int comma = value.indexOf(',', start);
+                    String tok = (comma < 0) ? value.substring(start) : value.substring(start, comma);
+                    tok.trim();
+                    uint64_t k;
+                    if (macStrToKey(tok, k)) sigPins.insert(k);
+                    if (comma < 0) break;
+                    start = comma + 1;
+                }
+                return true;
+            }
+            err = "signal set clear|pins <csv>";
             return false;
     }
     err = "unknown key";

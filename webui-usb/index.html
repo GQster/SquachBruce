@@ -2069,6 +2069,14 @@ function sigColor(mac) {
   return SIG_COLORS[sigColorIdx.get(mac)];
 }
 function lockedMacs() { return [...sigLock.wifi, ...sigLock.ble]; }
+// Tell the board which signals are locked so it always streams their RSSI, even
+// when they drop below the top-20-by-strength cap — otherwise the chart gaps as a
+// device moves out of range (exactly what you want to watch). "none" clears pins.
+function sendSigPins() {
+  if (!sigRunning || !connectedNow()) return;
+  const macs = lockedMacs();
+  send("tool set pins " + (macs.length ? macs.join(",") : "none"));
+}
 function pruneSigHistory() {
   const locked = new Set(lockedMacs());
   for (const mac of [...sigHistory.keys()]) if (!locked.has(mac)) {
@@ -2081,7 +2089,7 @@ function sampleSigHistory() {
                       (sigData.ble || []).find(r => r.mac === mac);
   for (const kind of ["wifi", "ble"]) for (const mac of sigLock[kind]) {
     const r = find(mac);
-    if (!r) continue;   // not in this tick's top-20 (out of range) — leave a gap
+    if (!r) continue;   // absent this tick (older firmware, or dropped entirely) — leave a gap
     sigMeta.set(mac, { name: kind === "wifi" ? (r.ssid || "(hidden)") : (r.name || "(unnamed)"), kind });
     const arr = sigHistory.get(mac) || [];
     arr.push({ t: now, rssi: Number(r.rssi) });
@@ -2167,6 +2175,7 @@ function renderSignalList(kind) {
     row.appendChild(nm); row.appendChild(rssi); row.appendChild(mac); row.appendChild(bar);
     row.onclick = () => {
       if (locks.has(r.mac)) locks.delete(r.mac); else locks.add(r.mac);
+      sendSigPins();
       renderSignal(); pruneSigHistory(); updateSigGraph();
     };
     box.appendChild(row);
@@ -2185,6 +2194,7 @@ function updateSignalUi() {
     : "Idle. Tap Start to scan WiFi + BLE signal strength.";
 }
 function handleSignalEvent(j) {
+  const wasRunning = sigRunning;
   sigRunning = !!j.running;
   if (j.running) {
     toolStartErr = "";
@@ -2192,6 +2202,7 @@ function handleSignalEvent(j) {
     sigData = { wifi: Array.isArray(j.wifi) ? j.wifi : [],
                 ble: Array.isArray(j.ble) ? j.ble : [], scanning: !!j.scanning };
   }
+  if (j.running && !wasRunning) sendSigPins();          // resync locks to the fresh panel
   if (j.running) sampleSigHistory();
   updateSignalUi();
   renderSignal();
@@ -2203,7 +2214,8 @@ if ($("sigClear")) $("sigClear").onclick = () => {
   sigLock.wifi.clear(); sigLock.ble.clear();
   sigHistory.clear(); sigColorIdx.clear(); sigMeta.clear();
   sigData = { wifi: [], ble: [], scanning: false };
-  if (sigRunning) send("tool set signal clear");
+  if (sigRunning) send("tool set clear");
+  sendSigPins();   // locks cleared -> unpin everything on the board
   renderSignal(); updateSignalUi(); updateSigGraph();
 };
 // WiFi / BLE sub-tabs inside the Signal panel (one list at a time — fits mobile).

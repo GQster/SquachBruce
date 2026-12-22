@@ -487,15 +487,18 @@ test("Signal tab: locking a signal charts it over time (history + legend)", asyn
   p.api.handleLine(JSON.stringify({ ev: "tool", tool: "signal", running: true, scanning: true,
     wifi: [{ mac, ssid: "Watched", ch: 6, rssi: -55, age: 10 }], ble: [] }));
   p.els.sigWifiList.children[0].onclick();   // lock it
+  // locking pins the MAC on the board so it's always streamed (chart never gaps)
+  assert.ok(p.device.sentText().includes(`tool set pins ${mac}\n`), "locking pins the MAC on the board");
   // next tick supplies a fresh RSSI sample for the locked signal
   p.api.handleLine(JSON.stringify({ ev: "tool", tool: "signal", running: true, scanning: true,
     wifi: [{ mac, ssid: "Watched", ch: 6, rssi: -50, age: 5 }], ble: [] }));
   assert.ok(p.api.sigHistory.has(mac), "locked signal is tracked in the graph history");
   assert.ok(p.api.sigHistory.get(mac).length >= 1, "history has samples");
   assert.match(p.els.sigLegend.textContent, /Watched/, "legend names the locked signal");
-  // unlocking drops it from the history
+  // unlocking drops it from the history and unpins it on the board
   p.els.sigWifiList.children[0].onclick();
   assert.ok(!p.api.sigHistory.has(mac), "unlocked signal is dropped from the graph");
+  assert.ok(p.device.sentText().includes("tool set pins none\n"), "unlocking last lock unpins on the board");
 });
 
 test("Detector: type filter hides a category from the list but keeps logging", async t => {
