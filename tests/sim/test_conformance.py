@@ -439,7 +439,11 @@ class TestScreenToolContract(unittest.TestCase):
         self.assertIn("isNavHiddenLabel", PAGE)
         self.assertIn("isNavHiddenLabel", PAGE)
         self.assertIn(".filter(o => !isNavHiddenLabel(o.label, j.title))", PAGE)
-        self.assertIn('send("menu select " + o.n + " " + j.seq)', PAGE)
+        # The click handler passes the firmware index o.n through launchMenuItem,
+        # which sends it verbatim on the menu-select path (P2 routes engine-panel
+        # labels to `tool start` instead; everything else keeps `menu select`).
+        self.assertIn("launchMenuItem(o.label, o.n, j.seq)", PAGE)
+        self.assertIn('send("menu select " + n + " " + seq)', PAGE)
 
     def test_page_branding_and_collapsed_screen_settings(self):
         self.assertIn("<title>SquachBruce", PAGE)

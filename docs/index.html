@@ -331,6 +331,10 @@
       <button id="menuRefresh" disabled data-tip="Ask the board for its current menu snapshot (menu get) and re-sync this view.">↻ Refresh</button>
       <button id="toolStop" disabled data-tip="Stop the running tool panel and return to its parent menu." style="display:none">■ Stop tool</button>
       <button id="screenToggle" disabled data-tip="Show/hide the tool's screen as crisp native text (parsed from the board draw-call stream over USB, ≤4 Hz). Tools with a dedicated panel show the panel instead." style="display:none">🖥 Screen text: on</button>
+      <button id="navUp" disabled data-tip="Move the on-device selection up (menu up / Prev press)." style="display:none">▲ Up</button>
+      <button id="navDown" disabled data-tip="Move the on-device selection down (menu down / Next press)." style="display:none">▼ Down</button>
+      <button id="navSel" disabled data-tip="Press Select on the device (bare menu select / Sel) — opens or activates the running screen tool's own menu." style="display:none">● Select</button>
+      <button id="navReboot" disabled data-tip="Reboot the board over USB (asks first). Recovers a tool that has wedged the menu." style="display:none">⟳ Reboot</button>
     </div>
     <div id="navContent">
       <div id="menuList"></div>
@@ -961,6 +965,11 @@ const CATEGORIES = ["WiFi", "Bluetooth", "RF"];
 const CAT_MENU = { WiFi: { label: "WiFi", title: "WiFi" },
   Bluetooth: { label: "BLE", title: "Bluetooth" },
   RF: { label: "RF", title: "Radio Frequency" } };
+// Category entry labels ("WiFi"/"BLE"/"RF"). The board reports the
+// just-selected submenu as `running` for one transient frame; such a value
+// is navigation, not a running tool (RC-A), so it must not flip the page
+// into the native screen-mirror view.
+const CATEGORY_MENU_LABELS = new Set(Object.values(CAT_MENU).map(c => c.label));
 let currentTab = "Detector";
 let pendingCategory = "";   // category root we are navigating the board to
 function categoryOfTitle(title) {
@@ -1104,7 +1113,7 @@ if (document.addEventListener) {
 setInterval(() => { if (lastHuntMs && Date.now() - lastHuntMs > 3000) { $("huntfill").style.width = "0%"; $("huntval").textContent = "— (no signal)"; lastHuntMs = 0; } }, 1000);
 
 const CONNECTED_IDS = ["scanToggle","refresh","clear","filter","huntmac","hunt","huntoff",
-  "menuRefresh","navBack","navHome",
+  "menuRefresh","navBack","navHome","navUp","navDown","navSel","navReboot",
   "screenToggle","toolStop","sdrFreqDown","sdrFreqUp",
   "fsSelect","fsUp","fsRefresh","fsNewName","fsMkdir","fsUpload",
   "sysRefresh","sysReboot","cfgLoad","cfgSave","cfgBright","cfgDimmer","cfgTmz","cfgDst",
@@ -1371,8 +1380,10 @@ function trackNavPath(title) {
 function navMode() {
   if (!connectedNow()) return "off";
   if (effectiveTool()) return "tool";
-  if (menuRunning) return "native";
+  // RC-A: an active (tappable) menu always wins over a stray `running`, so the
+  // purple screen mirror is never shown while a usable menu is available.
   if (menuSnap && menuSnap.active) return "menu";
+  if (menuRunning) return "native";
   return "waiting";
 }
 function updateNavUi() {
@@ -1400,6 +1411,10 @@ function updateNavUi() {
   $("toolStop").style.display = mode === "tool" ? "" : "none";
   setPressed($("toolStop"), false);
   $("screenToggle").style.display = mode === "native" ? "" : "none";
+  // P4/P5: the directional + Select keys and the Reboot recovery show only
+  // while a native screen tool is running (where they do something / are needed).
+  for (const id of ["navUp", "navDown", "navSel", "navReboot"])
+    $(id).style.display = mode === "native" ? "" : "none";
   $("screenToggle").textContent = "🖥 Screen text: " + (screenOn ? "on" : "off");
   setPressed($("screenToggle"), screenOn && connectedNow());
   $("screenState").textContent = "";
@@ -1410,7 +1425,9 @@ function updateNavUi() {
 }
 function renderMenu(j) {
   menuSnap = j;
-  menuRunning = j.running || "";
+  // RC-A: treat `running` as a real native tool only when there is no active
+  // menu and it is not a category entry label (a transient dispatch frame).
+  menuRunning = (j.active || CATEGORY_MENU_LABELS.has(j.running)) ? "" : (j.running || "");
   if (j.active) trackNavPath(j.title);
   else if (!navPath.length && j.title) trackNavPath(j.title);
   const list = $("menuList");
@@ -1429,7 +1446,7 @@ function renderMenu(j) {
         : "Disabled on the board right now.");
       btn.onpointerover = () => updateAbout(o.label);
       btn.onfocus = () => updateAbout(o.label);
-      btn.onclick = () => { updateAbout(o.label); send("menu select " + o.n + " " + j.seq); };
+      btn.onclick = () => { updateAbout(o.label); launchMenuItem(o.label, o.n, j.seq); };
       list.appendChild(btn);
     }
   } else if (!j.running) {
@@ -1437,6 +1454,13 @@ function renderMenu(j) {
     div.className = "status";
     div.textContent = "No menu yet.";
     list.appendChild(div);
+  }
+  // P3 (RC-C): re-issue a tap that was rejected for a stale seq, once, against
+  // this fresh snapshot (match by label -- indices shift on reshape, RC-RESHAPE).
+  if (selectRetry && j.active) {
+    const again = (j.options || []).find(o => o.label === selectRetry && o.enabled);
+    selectRetry = ""; lastSelect = null;   // one-shot: never auto-retry a retry
+    if (again) { send("menu select " + again.n + " " + j.seq); return; }
   }
   advanceCategoryNav(j);
   updateNavUi();
@@ -1457,6 +1481,14 @@ $("navHome").onclick = () => {
   if (CATEGORIES.includes(currentTab)) goCategory(currentTab, true);
   else send("menu home");
 };
+// P4 (RC-D): drive a running native screen tool from the page -- the firmware
+// injects Prev/Next on `menu up`/`down` and Sel on a bare `menu select`, so a
+// screen tool (Sniffer menu, WiFite, BLE Spam, ...) is operable, not view-only.
+$("navUp").onclick = () => send("menu up");
+$("navDown").onclick = () => send("menu down");
+$("navSel").onclick = () => send("menu select");
+// P5 (RC-JAM): remote recovery for a wedged tool, right in the category tab.
+$("navReboot").onclick = () => { if (confirm("Reboot the board?")) send("sys reboot"); };
 
 // ---- Tool-screen text (tft_logger binlog) + dedicated tool panels ----
 // Protocol: `screen stream on|off`, `screen get` ->
@@ -1691,6 +1723,30 @@ const TOOLS = {
 // even before the first panel event arrives).
 const MENU_TOOL_PANELS = { "Sniffer": "sniffer", "Evil Portal": "evilportal",
   "BLE Scan": "ble", "SDR Spectrum": "sdr", "Channel Analyzer": "channel" };
+// P2 (RC-B): menu labels whose panel is a tool_stream ENGINE. The native menu
+// tool produces no panel data and `tool start` is refused while it runs, so the
+// page launches the engine with `tool start` INSTEAD of `menu select`. BLE Scan
+// (native scan -> tappable results menu) and SDR/Evil Portal (publish-hook
+// panels fed by their native tool) deliberately stay on menu-launch.
+const MENU_ENGINE_PANELS = { "Sniffer": "sniffer", "Channel Analyzer": "channel" };
+// P5 (RC-JAM): tools that open a blocking on-screen keyboard/file prompt the
+// headless board cannot satisfy -- they wedge the menu until a reboot. Confirm
+// before launching so a tap can't silently brick the session.
+const JAM_LABELS = new Set(["Listen TCP", "Client TCP", "TelNET", "SSH",
+  "SOCKS4 Proxy", "Wireguard", "Bad BLE"]);
+let lastSelect = null;   // {label,seq} of the last menu.select, for P3 retry
+let selectRetry = "";    // label to re-select once a fresh snapshot lands (P3)
+// Launch a menu item: engine panels via `tool start`, JAM tools behind a
+// confirm, everything else a normal seq-guarded `menu select`.
+function launchMenuItem(label, n, seq) {
+  const eng = MENU_ENGINE_PANELS[label];
+  if (eng) { lastSelect = null; send("tool start " + eng); return; }
+  if (JAM_LABELS.has(label) &&
+      !confirm(label + " needs on-device buttons and can hang the headless " +
+               "board (use Reboot to recover). Launch anyway?")) return;
+  lastSelect = { label, seq };
+  send("menu select " + n + " " + seq);
+}
 const toolState = { tool: "", running: false, hint: "", data: {} };
 let waterfallRows = 0;
 function effectiveTool() {
@@ -2398,7 +2454,11 @@ function renderSys(j) {
     ["Flash", fmtBytes(j.flash)],
     ["Heap", fmtBytes(j.heapFree) + " free / " + fmtBytes(j.heapTotal)],
     ["PSRAM", fmtBytes(j.psramFree) + " free / " + fmtBytes(j.psramTotal)],
-    ["Largest DMA block", fmtBytes(j.dmaLargest)],
+    // P7 (RC-MEM): BLE tools need a >48 KiB DMA-capable block; it fragments
+    // down after a few BLE tool cycles. Flag when it nears the gate so the
+    // "BLE stopped working" state is visible and the fix (reboot) is obvious.
+    ["Largest DMA block", fmtBytes(j.dmaLargest) +
+      (j.dmaLargest < 50176 ? "  ⚠ low — BLE tools may fail; reboot to restore" : "")],
     ["Uptime", Math.floor(j.uptimeMs / 1000) + " s"],
     ["Battery", j.battery === null ? "no gauge on this board" : j.battery + "%"],
     ["LittleFS", fmtBytes(j.littlefs.used) + " / " + fmtBytes(j.littlefs.total)],
@@ -3502,7 +3562,14 @@ function handleLine(line) {
     resolvePending(j);
     if (!j.ok) {
       log("error: " + j.error, "err");
-      if (j.cmd.startsWith("menu.")) send("menu get"); // resync after a rejected nav
+      if (j.cmd.startsWith("menu.")) {
+        // P3 (RC-C): a tap on a reshaping menu is rejected with a stale seq.
+        // Remember the label so the next fresh snapshot re-issues it once,
+        // instead of silently dropping the tap (the "many clicks" symptom).
+        if (j.cmd === "menu.select" && lastSelect && /stale seq/i.test(j.error || ""))
+          selectRetry = lastSelect.label;
+        send("menu get"); // resync after a rejected nav
+      }
     } else if (j.cmd.startsWith("menu.")) {
       // Navigation (select/back/home/goto) is reported by the menu event
       // stream once the board finishes switching. Firing `menu get` here

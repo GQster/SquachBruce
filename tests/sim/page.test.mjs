@@ -1270,7 +1270,7 @@ test("menu: Main Menu/Back/Files/Config/Detector(WiFi) filtered, firmware index 
     options: [
       { n: 0, label: "Detector", enabled: true, selected: false },
       { n: 1, label: "Main Menu", enabled: true, selected: false },
-      { n: 2, label: "Sniffer", enabled: true, selected: false },
+      { n: 2, label: "Jam Detect", enabled: true, selected: false },
       { n: 3, label: "Back", enabled: true, selected: false },
       { n: 4, label: " main menu ", enabled: true, selected: false },
       { n: 5, label: "Config", enabled: true, selected: false },
@@ -1285,7 +1285,7 @@ test("menu: Main Menu/Back/Files/Config/Detector(WiFi) filtered, firmware index 
   p.device.sent.length = 0;
   // Display position != firmware index: Back/Main Menu mid-list shift
   // nothing — select still sends the original firmware n.
-  await p.els.menuList.children[0].click(); await tick();   // Sniffer, n=2 (Detector n=0 hidden)
+  await p.els.menuList.children[0].click(); await tick();   // Jam Detect, n=2 (Detector n=0 hidden)
   assert.deepEqual(p.device.sentText(), ["menu select 2 7\n"]);
   // "Detector" outside the WiFi menu is not hidden.
   const other = { seq: 10, type: 1, title: "Bluetooth", index: 0, active: true, running: "",
@@ -1316,6 +1316,86 @@ test("menu: Main Menu/Back/Files/Config/Detector(WiFi) filtered, firmware index 
     ] };
   await p.feed(JSON.stringify(sub) + "\n");
   assert.equal(p.els.menuList.children.length, 1);
+});
+
+// P2 (RC-B): engine-panel labels launch the tool_stream engine with `tool start`
+// (the native menu tool produces no panel data); other labels keep `menu select`.
+test("menu: Sniffer/Channel Analyzer launch via tool start; BLE Scan keeps menu select", async t => {
+  const p = await connected(t);
+  await p.els.tabWiFi.click(); await tick();
+  const menu = { seq: 3, type: 1, title: "WiFi", index: 0, active: true, running: "",
+    options: [
+      { n: 0, label: "Sniffer", enabled: true, selected: false },
+      { n: 1, label: "Channel Analyzer", enabled: true, selected: false },
+      { n: 2, label: "BLE Scan", enabled: true, selected: false },
+      { n: 3, label: "Jam Detect", enabled: true, selected: false },
+    ] };
+  await p.feed(JSON.stringify(menu) + "\n");
+  const byText = s => [...p.els.menuList.children].find(b => b.textContent.includes(s));
+  p.device.sent.length = 0;
+  await byText("Sniffer").click(); await tick();
+  assert.deepEqual(p.device.sentText(), ["tool start sniffer\n"]);
+  p.device.sent.length = 0;
+  await byText("Channel Analyzer").click(); await tick();
+  assert.deepEqual(p.device.sentText(), ["tool start channel\n"]);
+  p.device.sent.length = 0;
+  await byText("BLE Scan").click(); await tick();          // not an engine panel
+  assert.deepEqual(p.device.sentText(), ["menu select 2 3\n"]);
+  p.device.sent.length = 0;
+  await byText("Jam Detect").click(); await tick();         // plain native tool
+  assert.deepEqual(p.device.sentText(), ["menu select 3 3\n"]);
+});
+
+// P1 (RC-A): a snapshot carrying both an active menu and a stray `running`
+// (the transient dispatch frame) shows the tappable menu, not the purple mirror.
+test("menu: active menu with a stray running value shows the menu, not the screen mirror", async t => {
+  const p = await connected(t);
+  await p.els.tabWiFi.click(); await tick();
+  await p.feed(JSON.stringify({ seq: 4, type: 1, title: "WiFi", index: 0, active: true,
+    running: "WiFi", options: [{ n: 0, label: "Jam Detect", enabled: true, selected: false }] }) + "\n");
+  assert.equal(p.els.navScreen.style.display, "none");   // no screen mirror
+  assert.equal(p.els.menuList.style.display, "block");   // tappable menu shown
+  assert.ok(p.els.menuList.children.length >= 1);
+});
+
+// P4 (RC-D): a running native screen tool shows Up/Down/Select/Reboot, which
+// map to menu up/down + bare menu select (the firmware injects Prev/Next/Sel).
+test("menu: native screen tool exposes Up/Down/Select keys that drive the tool", async t => {
+  const p = await connected(t);
+  await p.els.tabWiFi.click(); await tick();
+  // Jam Detect is a native tool with no panel -> native mode.
+  await p.feed(JSON.stringify({ seq: 5, type: 1, title: "WiFi", index: 0, active: false,
+    running: "Jam Detect", options: [] }) + "\n");
+  assert.equal(p.els.navUp.style.display, "");           // visible in native mode
+  assert.equal(p.els.navSel.style.display, "");
+  assert.equal(p.els.navReboot.style.display, "");
+  p.device.sent.length = 0;
+  await p.els.navUp.click(); await p.els.navDown.click(); await p.els.navSel.click(); await tick();
+  assert.deepEqual(p.device.sentText(), ["menu up\n", "menu down\n", "menu select\n"]);
+  // keys hide again once a plain menu is active.
+  await p.feed(JSON.stringify({ seq: 6, type: 1, title: "WiFi", index: 0, active: true,
+    running: "", options: [{ n: 0, label: "Jam Detect", enabled: true, selected: false }] }) + "\n");
+  assert.equal(p.els.navUp.style.display, "none");
+});
+
+// P3 (RC-C): a select rejected for a stale seq is retried once, by label, on the
+// next fresh snapshot (at the label's new index -- indices shift on reshape).
+test("menu: stale-seq select is retried once by label on the fresh snapshot", async t => {
+  const p = await connected(t);
+  await p.els.tabWiFi.click(); await tick();
+  await p.feed(JSON.stringify({ seq: 7, type: 1, title: "WiFi", index: 0, active: true,
+    running: "", options: [{ n: 5, label: "Jam Detect", enabled: true, selected: false }] }) + "\n");
+  p.device.sent.length = 0;
+  await p.els.menuList.children[0].click(); await tick();
+  assert.deepEqual(p.device.sentText(), ["menu select 5 7\n"]);
+  p.device.sent.length = 0;
+  await p.feed(JSON.stringify({ ok: false, cmd: "menu.select", error: "stale seq, menu changed" }) + "\n");
+  assert.deepEqual(p.device.sentText(), ["menu get\n"]);          // resync only
+  p.device.sent.length = 0;
+  // fresh snapshot: same label, NEW index 3 -> retried there with the new seq.
+  await p.feed(JSON.stringify({ seq: 8, type: 1, title: "WiFi", index: 0, active: true,
+    running: "", options: [{ n: 3, label: "Jam Detect", enabled: true, selected: false }] }) + "\n");
+  assert.deepEqual(p.device.sentText(), ["menu select 3 8\n"]);
 });
 
 test("binlog parser: fn codes, signed coords, image/text/pixel, unknown+truncated skipped", async t => {
