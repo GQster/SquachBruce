@@ -34,8 +34,13 @@
   input:focus-visible, a:focus-visible, button:focus-visible {
     outline:3px solid var(--green-bright); outline-offset:2px; }
   .status { color:#9fb0c0; font-size:14px; }
-  .cmdcat { margin:18px 0 4px; color:var(--green-bright); font-size:15px;
-    text-transform:uppercase; letter-spacing:.04em; }
+  details.cmdsec { margin:18px 0 4px; border:1px solid #1f2937; border-radius:12px;
+    padding:0 12px 8px; }
+  details.cmdsec[open] { border-color:#4ade80; }
+  summary.cmdcat { min-height:44px; display:flex; align-items:center; cursor:pointer;
+    color:var(--green-bright); font-size:15px; text-transform:uppercase;
+    letter-spacing:.04em; touch-action:manipulation;
+    -webkit-tap-highlight-color:transparent; }
   button.cmditem { display:block; width:100%; text-align:left; margin:6px 0; padding:10px 12px;
     font:inherit; background:#16202b; color:#e6edf3; border:1px solid #2b3a4a;
     border-radius:10px; min-height:44px; cursor:pointer; touch-action:manipulation;
@@ -814,9 +819,15 @@ function renderCmdRef(filter) {
       (cat + " " + e[0] + " " + e[1]).toLowerCase().includes(q));
     total += entries.length;
     if (!hits.length) continue;
-    const h = document.createElement("h2");
-    h.className = "cmdcat"; h.textContent = cat;
-    list.appendChild(h);
+    const sec = document.createElement("details");
+    sec.className = "cmdsec";
+    sec.open = !!q; // filtering auto-expands matches; browsing starts collapsed
+    const h = document.createElement("summary");
+    h.className = "cmdcat";
+    h.textContent = cat + " (" + hits.length + ")";
+    h.dataset.tip = "Show or hide the " + cat + " commands.";
+    sec.appendChild(h);
+    list.appendChild(sec);
     for (const e of hits) {
       shown++;
       const b = document.createElement("button");
@@ -835,7 +846,7 @@ function renderCmdRef(filter) {
           navigator.clipboard.writeText(b.dataset.insert).catch(() => {});
         $("cmdCount").textContent = "Copied: " + b.dataset.insert;
       };
-      list.appendChild(b);
+      sec.appendChild(b);
     }
   }
   if (!q) $("cmdCount").textContent = total + " commands";

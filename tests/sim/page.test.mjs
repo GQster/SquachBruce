@@ -1826,12 +1826,20 @@ test("terminal command reference: link, list, filter, insert-on-click", async t 
   let items = p.els.cmdList.querySelectorAll(".cmditem");
   assert.equal(items.length, total);
   assert.match(p.els.cmdCount.textContent, new RegExp("\\(" + total + "\\)"));
-  // filter narrows to matching commands
+  // categories render as collapsible sections, closed while browsing
+  let secs = p.els.cmdList.querySelectorAll(".cmdsec");
+  assert.equal(secs.length, p.api.COMMAND_REFERENCE.length);
+  assert.equal(secs[0].open, false);
+  assert.match(secs[0].children[0].textContent, /^Detector/);
+  // filter narrows to matching commands and expands their section
   p.els.cmdSearch.value = "detector hunt";
   p.els.cmdSearch.oninput();
   items = p.els.cmdList.querySelectorAll(".cmditem");
   assert.equal(items.length, 1);
   assert.match(items[0].children[0].textContent, /detector hunt/);
+  secs = p.els.cmdList.querySelectorAll(".cmdsec");
+  assert.equal(secs.length, 1);
+  assert.equal(secs[0].open, true);
   // tap inserts into the terminal input, green state, does not run
   const sentBefore = p.api.demoBoard.log ? p.api.demoBoard.log.length : 0;
   await items[0].click(); await tick();
@@ -1841,6 +1849,8 @@ test("terminal command reference: link, list, filter, insert-on-click", async t 
   p.els.cmdSearch.value = "";
   p.els.cmdSearch.oninput();
   assert.equal(p.els.cmdList.querySelectorAll(".cmditem").length, total);
+  assert.equal(p.els.cmdList.querySelectorAll(".cmdsec").length,
+    p.api.COMMAND_REFERENCE.length);
 });
 
 // ---------- Crack tab (handshake capture + hashcat export + quick check) ----------
