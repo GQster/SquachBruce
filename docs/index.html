@@ -997,6 +997,9 @@ function goCategory(cat, forceRoot) {
   const eff = effectiveTool();
   if (eff) send("tool stop");
   send("menu home");   // unwinds tool/submenus to the main menu
+  send("menu get");    // force a main-menu snapshot: `menu home` may be a
+                       // no-op (already home) and then streams nothing, so
+                       // advanceCategoryNav would never get its cue.
   send("tool status");
 }
 function advanceCategoryNav(j) {
@@ -3490,10 +3493,19 @@ function handleLine(line) {
     renderMenu(j); // menu get reply
   } else if (j.cmd && /^(files|cfg|menu|sys)\./.test(j.cmd)) {
     resolvePending(j);
-    if (!j.ok) log("error: " + j.error, "err");
-    if (j.cmd.startsWith("menu.") && j.ok) {
-      send("menu get");
+    if (!j.ok) {
+      log("error: " + j.error, "err");
+      if (j.cmd.startsWith("menu.")) send("menu get"); // resync after a rejected nav
+    } else if (j.cmd.startsWith("menu.")) {
+      // Navigation (select/back/home/goto) is reported by the menu event
+      // stream once the board finishes switching. Firing `menu get` here
+      // races that switch: the nav reply is sent BEFORE loopTask changes
+      // menus, so the get can read the pre-switch menu and land AFTER the
+      // stream's fresh one, overwriting it (stuck on the old/native view).
+      // So only refresh the detector after a nav; other menu commands
+      // (e.g. menu.stream) still pull a snapshot.
       if (/^menu\.(select|back|home|goto)$/.test(j.cmd)) send("detector status");
+      else send("menu get");
     }
   } else if ("ok" in j) {
     // detector ok replies carry no state; refresh status so UI never goes stale.
