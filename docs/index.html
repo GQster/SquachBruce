@@ -1000,6 +1000,15 @@ function goCategory(cat, forceRoot) {
   send("tool status");
 }
 function advanceCategoryNav(j) {
+  // Resilience to real firmware menu flow: Bruce's loopOptions runs a
+  // chosen item inline then returns to its caller, so exiting a submenu
+  // item (or a tool) pops all the way to the Main Menu, not to the parent
+  // submenu. The category tabs never show the raw Main Menu, so whenever it
+  // turns up here with nothing running, climb straight back into the active
+  // category's root -- Back/exit then always lands on a usable menu.
+  if (!pendingCategory && j.active && j.type === 0 &&
+      CATEGORIES.includes(currentTab) && !menuRunning && !effectiveTool())
+    pendingCategory = currentTab;
   if (!pendingCategory || !j.active) return;
   const cat = pendingCategory;
   if (categoryOfTitle(j.title) === cat) { pendingCategory = ""; return; }
@@ -1430,7 +1439,17 @@ function renderMenu(j) {
   updateNavUi();
 }
 $("menuRefresh").onclick = () => send("menu get");
-$("navBack").onclick = () => send("menu back");
+$("navBack").onclick = () => {
+  // A running tool must be stopped, not Esc'd: a panel tool has its own
+  // stop, and a native (screen-only) tool ignores a single Esc entirely
+  // (only a full home-unwind stops it). Plain menus still step up one
+  // level; if that pops to the Main Menu, advanceCategoryNav re-enters the
+  // category, so Back never strands you on the raw main menu or a tool.
+  const mode = navMode();
+  if (mode === "tool") send("tool stop");
+  else if (mode === "native") send("menu home");
+  else send("menu back");
+};
 $("navHome").onclick = () => {
   if (CATEGORIES.includes(currentTab)) goCategory(currentTab, true);
   else send("menu home");

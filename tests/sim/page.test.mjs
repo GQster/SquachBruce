@@ -1048,11 +1048,12 @@ test("demo WiFi tab: menu renders without Detector, Sniffer panel, back/home", a
   await p.els.scanToggle.click(); await tick();
   assert.match(p.logText(), /tool running: Sniffer/);
   await p.els.navBack.click(); await tick();
-  assert.equal(p.api.menuSnap.title, "WiFi", "Back exits tool to parent");
+  assert.equal(p.api.menuSnap.title, "WiFi", "Back exits tool to the category root");
+  // Back at the category root auto-recovers into the category instead of
+  // stranding the raw Main Menu in the tab (the firmware pops there after a
+  // submenu/tool exits). Main-menu label filtering is covered separately.
   await p.els.navBack.click(); await tick();
-  assert.equal(p.api.menuSnap.title, "Main Menu");
-  const mainLabels = p.els.menuList.children.map(b => b.textContent);
-  assert.ok(!mainLabels.some(l => /Files|Config/.test(l)), mainLabels.join());
+  assert.equal(p.api.menuSnap.title, "WiFi", "stays in the category, not the raw Main Menu");
   await p.els.navHome.click(); await tick();
   assert.equal(p.api.menuSnap.title, "WiFi", "Home = category root");
 });
@@ -1638,9 +1639,10 @@ test("demo back/home: Back one level, Home = category root", async t => {
   await p.els.navBack.click(); await tick();
   assert.equal(p.api.menuSnap.title, "WiFi", "one level up");
   await p.els.navBack.click(); await tick();
-  assert.equal(p.api.menuSnap.title, "Main Menu");
+  assert.equal(p.api.menuSnap.title, "WiFi",
+    "Back at the category root auto-recovers, never strands the raw Main Menu");
   await p.els.navHome.click(); await tick();
-  assert.equal(p.api.menuSnap.title, "WiFi", "Home = WiFi root, not main");
+  assert.equal(p.api.menuSnap.title, "WiFi", "Home = WiFi root");
   // deep again, Home from tool
   await tap("SDR"); await tap("Spectrum");
   await p.els.navHome.click(); await tick();
