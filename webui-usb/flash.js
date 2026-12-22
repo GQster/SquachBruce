@@ -4,13 +4,16 @@
 //   Flash tab:   initFlasher(panelFlash, "fl_")      // scoped to the panel, ids fl_*
 // Test hook: set globalThis.__flashDeps {loadEsptool, fetchFn, confirmFn,
 // serial, usb} before calling, then drive globalThis.__flash.flashFirmware().
-export function initFlasher(root = document, prefix = "") {
+export function initFlasher(root = document, prefix = "", hooks = {}) {
   // SquachBruce browser flasher: Web Serial + esptool-js (self-hosted bundle).
+  // hooks.releaseSerial lets the embedding page close its own serial session
+  // first - the Flash tab shares the board's single USB port with Connect.
   // Test hook: tests inject globalThis.__flashDeps {loadEsptool, fetchFn,
   // confirmFn, serial} and drive flashFirmware() with mocks.
   const $ = id => (root.getElementById ? root.getElementById(prefix + id)
                                        : root.querySelector("#" + prefix + id));
   const deps = globalThis.__flashDeps || {};
+  const releaseSerial = deps.releaseSerial || hooks.releaseSerial || null;
   const fetchFn = deps.fetchFn || ((...a) => fetch(...a));
   const confirmFn = deps.confirmFn || (m => confirm(m));
   let manifest = null, busy = false;
@@ -65,16 +68,19 @@ export function initFlasher(root = document, prefix = "") {
   }
 
   async function bootModeSerial(serial, port) {
+    log("USB touch: asking the board to reboot into boot mode…");
     try {
-      log("USB touch: asking the board to reboot into boot mode…");
       await port.open({ baudRate: 1200 });
       try {
         if (port.setSignals) await port.setSignals({ dataTerminalReady: true, requestToSend: false });
       } catch {}
       await port.close();
     } catch (e) {
-      log("USB touch failed: " + ((e && e.message) || e), "warn");
-      return port; // maybe it is already in boot mode
+      // Expected on Windows: the board reboots as soon as the 1200-baud line
+      // coding arrives, so the port disappears mid-open and open() throws.
+      // The touch still happened - just wait for the re-enumerated port.
+      log("USB touch sent (port dropped while opening, expected): " +
+          ((e && e.message) || e));
     }
     setStatus("Waiting for the board to re-appear in boot mode…");
     const again = await waitSerialPort(serial);
@@ -83,8 +89,8 @@ export function initFlasher(root = document, prefix = "") {
   }
 
   async function bootModeUsb(usb, device) {
+    log("USB touch: asking the board to reboot into boot mode…");
     try {
-      log("USB touch: asking the board to reboot into boot mode…");
       // Reuse the transport: it claims the CDC interfaces (the Android kernel
       // CDC driver otherwise owns them and a bare control transfer fails) and
       // sends SET_LINE_CODING(1200) + SET_CONTROL_LINE_STATE.
@@ -92,9 +98,10 @@ export function initFlasher(root = document, prefix = "") {
       await t.connect(1200);
       await t.disconnect();
     } catch (e) {
-      log("USB touch failed: " + ((e && e.message) || e), "warn");
+      // The link may drop mid-transfer because the board already rebooted:
+      // treat it like a sent touch and wait for the re-enumerated device.
+      log("USB touch sent (link dropped, expected): " + ((e && e.message) || e));
       try { await device.close(); } catch {}
-      return null; // do not keep using a handle that may be half-open
     }
     setStatus("Waiting for the board to re-appear in boot mode…");
     const again = await waitUsbDevice(usb);
@@ -448,6 +455,10 @@ export function initFlasher(root = document, prefix = "") {
     const bar = $("bar"); bar.hidden = false; bar.value = 0;
     let transport = null;
     try {
+      // The page's Connect session holds the same USB port the flasher needs.
+      if (releaseSerial) {
+        try { await releaseSerial(); } catch (e) { log("Could not release the serial session: " + ((e && e.message) || e), "warn"); }
+      }
       setStatus("Downloading firmware…");
       const r = await fetchFn("firmware/" + manifest.file);
       if (!r.ok) throw new Error("firmware download failed: " + r.status);

@@ -15,7 +15,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const js = readFileSync(path.join(here, "../../webui-usb/flash.js"), "utf8")
   .replace("export function initFlasher", "function initFlasher")
   .replace('await import("./esptool-js.bundle.js")', 'await deps.loadEsptool()');
-const src = js + "\ninitFlasher(document);";
+const src = js + '\ninitFlasher(document, "", globalThis.__flashHooks || {});';
 
 class El {
   constructor() { this.children = []; this.style = {}; this.disabled = false;
@@ -55,6 +55,7 @@ async function makePage(opts = {}) {
     console, document: { getElementById: id => els[id], createElement: () => new El() },
     navigator: { userAgent: opts.ua ?? "Mozilla/5.0 (Windows NT 10.0) Chrome/140" },
     crypto: webcrypto, TextEncoder, Uint8Array, String, Math, JSON, Promise, Error, parseInt, setTimeout,
+    __flashHooks: opts.hooks,
     __flashDeps: {
       fetchFn: async url => url.endsWith("manifest.json")
         ? { ok: true, json: async () => manifest }
@@ -194,6 +195,13 @@ test("Android auto -> experimental WebUSB flash flow", async () => {
   assert.match(els.status.textContent, /Done/);
 });
 
+test("flashing releases the page's own serial session first", async () => {
+  let released = 0;
+  const { ctx } = await makePage({ hooks: { releaseSerial: async () => { released++; } } });
+  await ctx.__flash.flashFirmware();
+  assert.equal(released, 1);
+});
+
 test("auto boot mode (Web Serial): 1200-baud touch, then re-acquire the port", async () => {
   const touched = [];
   const appPort = {
@@ -220,6 +228,24 @@ test("auto boot mode (Web Serial): 1200-baud touch, then re-acquire the port", a
   assert.ok(touched.some(x => x[0] === "rom-open" && x[1] === 115200));
   assert.equal(calls.loaderOpts.transport.port, romPort);
   assert.match(els.log.textContent, /re-acquired in boot mode/);
+});
+
+test("auto boot mode: open() throwing (board rebooted mid-open) still re-acquires", async () => {
+  // Windows: the 1200-baud line coding reboots the board before open()
+  // returns, so open() throws - the touch was still sent.
+  const romPort = {
+    getInfo: () => ({ usbVendorId: 0x303a }),
+    open: async () => {}, close: async () => {},
+  };
+  const appPort = {
+    open: async () => { throw new Error("Failed to open serial port"); },
+    close: async () => {},
+  };
+  const serial = { requestPort: async () => appPort, getPorts: async () => [romPort] };
+  const { ctx, els, calls } = await makePage({ serial, autoBoot: true });
+  await ctx.__flash.flashFirmware();
+  assert.equal(calls.loaderOpts.transport.port, romPort);
+  assert.match(els.log.textContent, /port dropped while opening/);
 });
 
 test("auto boot mode (WebUSB): SET_LINE_CODING 1200, then re-acquire the device", async () => {
