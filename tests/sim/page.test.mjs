@@ -630,7 +630,7 @@ test("Web Serial reads: fragmented packets + split UTF-8 reassemble", async t =>
   assert.equal(p.api.detections.size, 1);
   assert.match(p.els.rows.children[0].children[3].textContent, /cam é📷/);
   await p.feedSerial(status() + "\n");
-  assert.match(p.els.devstatus.textContent, /scanning \(full, ch 6\)/);
+  assert.equal(p.els.scanToggle.textContent, "■ Stop");
 });
 
 test("Android Auto prefers WebUSB, never Web Serial first", async t => {
@@ -985,18 +985,17 @@ test("hunt meter maps -100..-30 dBm to 0..100% and clamps", async t => {
   }
 });
 
-test("status line renders running/filter/count/hunting", async t => {
+test("status updates scan state and filter from the board", async t => {
   const p = await connected(t);
-  await p.feed(status() + "\n");
-  assert.equal(p.els.devstatus.textContent, "scanning (full, ch 6) · filter med · 2 found");
-  await p.feed(status({ hunting: true, huntMac: "AA:BB:CC:DD:EE:FF" }) + "\n");
-  assert.match(p.els.devstatus.textContent, /hunting AA:BB:CC:DD:EE:FF$/);
+  await p.feed(status() + "\n");                     // running:true, filter med
+  assert.equal(p.els.scanToggle.textContent, "■ Stop");
+  assert.equal(p.els.filter.value, "med");
   await p.feed(status({ running: false, mode: "stopped", channel: 0, count: 0 }) + "\n");
-  assert.match(p.els.devstatus.textContent, /^stopped · filter med · 0 found/);
+  assert.equal(p.els.scanToggle.textContent, "▶ Start scan");
 });
 
 // ---------- characterization of known page bugs (see README) ----------
-test("ok-replies trigger status refresh (devstatus never stale)", async t => {
+test("ok-replies trigger status refresh (state never stale)", async t => {
   const p = await connected(t);
   const before = p.device.sentText().length;
   await p.feed('{"ok":true,"cmd":"stop"}\n');
@@ -1032,7 +1031,6 @@ test("demo: button starts sim, banner once, scan auto-starts", async t => {
   assert.equal(p.els.scanToggle.disabled, false);
   assert.match(p.logText(), /DEMO MODE: simulated board/);
   assert.equal(p.els.scanToggle.textContent, "■ Stop");
-  assert.match(p.els.devstatus.textContent, /scanning \(full, ch \d+\)/);
 });
 
 test("demo: ?demo=1 auto-starts", async t => {
@@ -1086,7 +1084,6 @@ test("demo: stop halts events; list still returns current set; start resumes", a
   p.api.demoTick(5000); await tick();
   const sizeAtStop = p.api.detections.size;
   await p.els.scanToggle.click(); await tick();
-  assert.match(p.els.devstatus.textContent, /^stopped/);
   assert.equal(p.els.scanToggle.textContent, "▶ Start scan");
   p.api.demoTick(60000); await tick();   // no spawns/expiry while stopped
   assert.equal(p.api.detections.size, sizeAtStop);
