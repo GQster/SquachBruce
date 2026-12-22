@@ -39,10 +39,9 @@ async function makePage(opts = {}) {
     date: "2026-12-21", file: "fw.bin", size: bin.length,
     sha256: opts.badSha ? "0".repeat(64) : await sha256(bin), address: 0 };
   const els = {};
-  for (const id of ["log","status","fwInfo","flashBtn","baud","eraseAll","showAll","autoBoot","bar","transportSel"])
+  for (const id of ["log","status","fwInfo","flashBtn","bootBtn","baud","eraseAll","showAll","bar","transportSel"])
     els[id] = new El();
   els.baud.value = "460800"; els.flashBtn.disabled = true; els.transportSel.value = opts.transportSel ?? "auto";
-  els.autoBoot.checked = opts.autoBoot ?? false;
   const calls = { writeFlash: null, after: null, requestPort: null, confirm: [] };
   class FakeTransport { constructor(port) { this.port = port; } async disconnect() { calls.disconnected = true; } }
   class FakeLoader {
@@ -202,62 +201,49 @@ test("flashing releases the page's own serial session first", async () => {
   assert.equal(released, 1);
 });
 
-test("auto boot mode (Web Serial): 1200-baud touch, then re-acquire the port", async () => {
+test("boot mode (Web Serial): 1200-baud touch on the picked port", async () => {
   const touched = [];
-  const appPort = {
-    open: async o => touched.push(["app-open", o.baudRate]),
-    setSignals: async x => touched.push(["signals", x]),
-    close: async () => touched.push(["app-close"]),
+  const port = {
+    open: async o => touched.push(["open", o.baudRate]),
+    setSignals: async x => touched.push(["signals", x.dataTerminalReady, x.requestToSend]),
+    close: async () => touched.push(["close"]),
   };
-  const romPort = {
-    getInfo: () => ({ usbVendorId: 0x303a }),
-    open: async o => touched.push(["rom-open", o.baudRate]),
-    close: async () => touched.push(["rom-close"]),
-  };
-  const serial = { requestPort: async () => appPort, getPorts: async () => [romPort] };
-  const { ctx, els, calls } = await makePage({ serial, autoBoot: true });
-  await ctx.__flash.flashFirmware();
-  // Objects created inside the vm realm have foreign prototypes, so compare
-  // fields rather than using deepStrictEqual.
-  assert.equal(touched[0][0], "app-open");
+  const serial = { requestPort: async () => port };
+  const { ctx, els } = await makePage({ serial });
+  await ctx.__flash.bootMode();
+  // Compare fields: vm-realm objects have foreign prototypes.
+  assert.equal(touched[0][0], "open");
   assert.equal(touched[0][1], 1200);
   assert.equal(touched[1][0], "signals");
-  assert.equal(touched[1][1].dataTerminalReady, true);
-  assert.equal(touched[1][1].requestToSend, false);
-  assert.equal(touched[2][0], "app-close");
-  assert.ok(touched.some(x => x[0] === "rom-open" && x[1] === 115200));
-  assert.equal(calls.loaderOpts.transport.port, romPort);
-  assert.match(els.log.textContent, /re-acquired in boot mode/);
+  assert.equal(touched[1][1], true);
+  assert.equal(touched[1][2], false);
+  assert.equal(touched[2][0], "close");
+  assert.match(els.status.textContent, /boot mode/i);
 });
 
-test("auto boot mode: open() throwing (board rebooted mid-open) still re-acquires", async () => {
+test("boot mode: open() throwing (board rebooted mid-open) is still a sent touch", async () => {
   // Windows: the 1200-baud line coding reboots the board before open()
   // returns, so open() throws - the touch was still sent.
-  const romPort = {
-    getInfo: () => ({ usbVendorId: 0x303a }),
-    open: async () => {}, close: async () => {},
-  };
-  const appPort = {
+  const port = {
     open: async () => { throw new Error("Failed to open serial port"); },
     close: async () => {},
   };
-  const serial = { requestPort: async () => appPort, getPorts: async () => [romPort] };
-  const { ctx, els, calls } = await makePage({ serial, autoBoot: true });
-  await ctx.__flash.flashFirmware();
-  assert.equal(calls.loaderOpts.transport.port, romPort);
+  const serial = { requestPort: async () => port };
+  const { ctx, els } = await makePage({ serial });
+  await ctx.__flash.bootMode();
   assert.match(els.log.textContent, /port dropped while opening/);
+  assert.match(els.status.textContent, /boot mode/i);
 });
 
-test("auto boot mode (WebUSB): SET_LINE_CODING 1200, then re-acquire the device", async () => {
-  const { device: appDev, calls: appCalls } = fakeUsbDevice();
-  const { device: romDev } = fakeUsbDevice();
-  const usb = { requestDevice: async () => appDev, getDevices: async () => [romDev] };
-  const { ctx, calls } = await makePage({
-    ua: "Mozilla/5.0 (Linux; Android 14) Chrome/140 Mobile", usb, autoBoot: true });
-  await ctx.__flash.flashFirmware();
-  const lc = appCalls.control.find(c => c[0].request === 0x20);
+test("boot mode (WebUSB): SET_LINE_CODING 1200", async () => {
+  const { device, calls } = fakeUsbDevice();
+  const usb = { requestDevice: async () => device };
+  const { ctx, els } = await makePage({
+    ua: "Mozilla/5.0 (Linux; Android 14) Chrome/140 Mobile", usb });
+  await ctx.__flash.bootMode();
+  const lc = calls.control.find(c => c[0].request === 0x20);
   assert.equal(lc[1].getUint32(0, true), 1200);
-  assert.equal(calls.loaderOpts.transport.device, romDev);
+  assert.match(els.status.textContent, /boot mode/i);
 });
 
 test("WebUSBTransport implements every transport.* esptool-js calls", async () => {
