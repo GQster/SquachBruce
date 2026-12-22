@@ -85,6 +85,7 @@ class El {
     return null;
   }
   getBoundingClientRect() { return { left: 10, top: 20, right: 110, bottom: 50, width: 100, height: 30 }; }
+  contains(node) { for (let n = node; n; n = n.parent) if (n === this) return true; return false; }
   click() { if (!this.disabled && this.onclick) return this.onclick({ target: this }); }
   getContext() {
     if (this._ctx) return this._ctx;
@@ -391,6 +392,36 @@ test("connectAll: picker without VID filter", async t => {
   await p.els.connectAll.click(); await tick();
   assert.deepEqual(JSON.parse(JSON.stringify(p.pickerCalls)), [{ filters: [] }]);
   assert.equal(p.els.conn.textContent, "connected via WebUSB");
+});
+
+test("mobile header: Connect button toggles the connection sheet", async t => {
+  const p = loadPage(t);
+  p.els.connectSheet.hidden = true;            // HTML `hidden` attr (mock doesn't parse it)
+  await p.els.connectMenuBtn.click();
+  assert.equal(p.els.connectSheet.hidden, false, "opens on first tap");
+  assert.equal(p.els.connectMenuBtn.getAttribute("aria-expanded"), "true");
+  await p.els.connectMenuBtn.click();
+  assert.equal(p.els.connectSheet.hidden, true, "closes on second tap");
+});
+
+test("mobile header: outside click closes the sheet, inside click keeps it", async t => {
+  const p = loadPage(t);
+  p.els.connect.parent = p.els.connectSheet;   // real DOM nests #connect inside the sheet
+  p.els.connectSheet.hidden = true;
+  await p.els.connectMenuBtn.click();          // open
+  p.fire("click", { target: p.els.connect });  // a control inside the sheet
+  assert.equal(p.els.connectSheet.hidden, false, "inside click keeps it open");
+  p.fire("click", { target: p.els.tabWiFi });  // outside the sheet
+  assert.equal(p.els.connectSheet.hidden, true, "outside click closes it");
+});
+
+test("Flash tab: lazy-loads the embedded flasher iframe (flash.html)", async t => {
+  const p = loadPage(t);
+  assert.equal(p.els.flashFrame.getAttribute("src"), null, "iframe src unset until opened");
+  p.api.showTab("Flash");
+  assert.equal(p.els.flashFrame.getAttribute("src"), "flash.html");
+  // System tab's flash button also routes to the Flash tab, not a new page.
+  assert.equal(typeof p.els.sysFlash.onclick, "function");
 });
 
 test("connect: selectConfiguration(1) only when configuration is null", async t => {
