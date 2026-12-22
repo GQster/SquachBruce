@@ -58,12 +58,20 @@
   .sheet[hidden] { display:none; }
   .sheet > label { display:flex; flex-direction:column; gap:4px; color:#9fb0c0; font-size:13px; }
   .sheet > button, .sheet select { width:100%; }
-  .flashwrap { display:flex; flex-direction:column; gap:10px; }
-  .flashframe { width:100%; height:calc(100vh - 190px); min-height:460px; border:1px solid #2b3a4a;
-    border-radius:12px; background:#0b0f14; }
-  /* Signal monitor: two live RSSI columns, each row tappable to lock. */
-  .sigcols { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-  .sigcol h3 { margin:6px 0; }
+  /* Flash tab: the shared flasher UI (flash.js), ids prefixed fl_. */
+  #panelFlash .warn { color:#fbbf24; } #panelFlash .ok { color:#4ade80; }
+  #panelFlash .bad { color:#f87171; } #panelFlash .muted { color:#9fb0c0; }
+  #panelFlash button.primary { background:var(--green); border-color:var(--green-bright); color:#fff; font-weight:700; }
+  #panelFlash progress { width:100%; height:20px; }
+  #panelFlash label { display:flex; gap:8px; align-items:center; min-height:40px; flex-wrap:wrap; }
+  #fl_log { white-space:pre-wrap; word-break:break-word; background:#08101d; border:1px solid #24344d;
+    border-radius:10px; padding:10px; max-height:300px; overflow:auto; font-family:ui-monospace,monospace;
+    font-size:13px; margin-top:8px; }
+  /* Signal monitor: WiFi / BLE sub-tabs (one list at a time, mobile-friendly). */
+  .subtabs { display:flex; gap:6px; margin:4px 0 10px; }
+  .subtab { flex:1 1 0; min-height:40px; border:1px solid #2b3a4a; border-radius:10px;
+    background:#0e1620; color:#cfe3d6; font-size:15px; cursor:pointer; }
+  .subtab.active { background:#13351f; border-color:#4ade80; color:#eafff0; font-weight:600; }
   .sigrow { display:grid; grid-template-columns:1fr auto; gap:1px 10px; align-items:center;
     padding:8px 10px; margin:0 0 6px; border:1px solid #1f2937; border-radius:10px;
     background:#0e1620; cursor:pointer; }
@@ -73,7 +81,6 @@
   .sigrow .mac { grid-column:1 / -1; color:#9fb0c0; font-size:12px; overflow-wrap:anywhere; }
   .sigbar { grid-column:1 / -1; height:7px; margin-top:3px; border-radius:4px; background:#16202b; overflow:hidden; }
   .sigbar > i { display:block; height:100%; background:var(--green-bright); transition:width .2s; }
-  @media (max-width: 640px) { .sigcols { grid-template-columns:1fr; } }
   h3 { margin:18px 0 6px; }
   main { padding:10px 14px calc(30px + env(safe-area-inset-bottom)); max-width:900px; margin:0 auto; }
   button, select, input, textarea { font:inherit; font-size:16px; background:#16202b; color:#e6edf3;
@@ -271,9 +278,9 @@
     <div class="sheet" id="connectSheet" hidden role="menu" aria-label="Connection options">
       <label data-tip="Transport to the board: Auto (Web Serial on PC, WebUSB on Android), WebUSB (CDC-ACM over bulk endpoints; Android Chrome), or Web Serial (OS COM port; PC Chrome/Edge).">Transport
         <select id="transport" data-tip="Transport to the board: Auto (Web Serial on PC, WebUSB on Android), WebUSB (CDC-ACM over bulk endpoints; Android Chrome), or Web Serial (OS COM port; PC Chrome/Edge).">
-          <option value="auto" selected>Auto</option>
-          <option value="webusb">WebUSB</option>
-          <option value="webserial">Web Serial</option>
+          <option value="auto" selected>Auto (PC → Web Serial · Android → WebUSB)</option>
+          <option value="webserial">Web Serial — PC / Mac (Chrome/Edge)</option>
+          <option value="webusb">WebUSB — Android (experimental)</option>
         </select>
       </label>
       <button id="connect" data-tip="Connect to the board over USB. Opens a device/port picker filtered to Espressif VID 0x303A.">Connect USB</button>
@@ -359,16 +366,12 @@
     <span class="status" id="sigStatus">Idle. Tap Start to scan WiFi + BLE signal strength.</span>
   </div>
   <p class="status">Tap any row to <b>lock</b> it — locked signals pin to the top and stay highlighted so you can keep watching them (e.g. moving a device into a Faraday bag, or tracking a tag).</p>
-  <div class="sigcols">
-    <div class="sigcol">
-      <h3>📶 WiFi <span class="status" id="sigWifiCount"></span></h3>
-      <div id="sigWifiList"><div class="status">—</div></div>
-    </div>
-    <div class="sigcol">
-      <h3>🔵 BLE <span class="status" id="sigBleCount"></span></h3>
-      <div id="sigBleList"><div class="status">—</div></div>
-    </div>
+  <div class="subtabs" role="tablist">
+    <button id="sigTabWifi" class="subtab active" role="tab" aria-selected="true" data-tip="Show the WiFi signal list.">📶 WiFi <span class="status" id="sigWifiCount"></span></button>
+    <button id="sigTabBle" class="subtab" role="tab" aria-selected="false" data-tip="Show the BLE signal list.">🔵 BLE <span class="status" id="sigBleCount"></span></button>
   </div>
+  <div id="sigWifiPane" role="tabpanel"><div id="sigWifiList"><div class="status">—</div></div></div>
+  <div id="sigBlePane" role="tabpanel" hidden><div id="sigBleList"><div class="status">—</div></div></div>
 </section>
 <!-- ONE unified card, moved into the active category tab: breadcrumb/
      title/state header, one control bar, one content area. Browsing
@@ -667,11 +670,44 @@
 
 <!-- ================= Flash firmware (in-page flasher) ================= -->
 <section class="panel" id="panelFlash">
-  <div class="flashwrap">
-    <p class="status">Update the board firmware from your browser — right here, no new page. Needs desktop Chrome or Edge (Web Serial). If you're connected above, disconnect first so the flasher can take the port.</p>
-    <iframe id="flashFrame" class="flashframe" aria-label="SquachBruce firmware flasher" allow="serial" referrerpolicy="no-referrer"></iframe>
-    <p class="status">Embedded view blocked by the browser? <a class="btnlink" href="flash.html" target="_blank" rel="noopener" data-tip="Open the full-page flasher in a new browser tab.">Open the full-page flasher ↗</a></p>
+  <p class="status">Update the board firmware right here — no new page. Desktop Chrome/Edge over Web Serial (recommended), or Android Chrome over WebUSB (experimental). If you're connected above, disconnect first so the flasher can take the port.</p>
+  <div class="card">
+    <h3>Before you start</h3>
+    <ol>
+      <li><b>PC Chrome/Edge (recommended):</b> reliable Web Serial flashing.</li>
+      <li><b>Android Chrome (experimental):</b> hold <b>BOOT</b> while plugging the board into the phone, then flash and pick the board. If it fails, use a PC.</li>
+      <li>Use a data USB cable and the board's <b>native USB</b> port.</li>
+      <li>The chip is checked first — only ESP32-S3 is flashed. Wait for "Done".</li>
+    </ol>
+    <p class="warn">No port listed, or connect fails? Hold <b>BOOT</b>, tap <b>RESET</b> (or replug while holding BOOT), release BOOT, retry. Close anything else using the port.</p>
   </div>
+  <div class="card">
+    <h3>Firmware</h3>
+    <div id="fl_fwInfo" class="status">Loading manifest…</div>
+    <label>Transport
+      <select id="fl_transportSel" data-tip="How the flasher talks to the board: Auto (Web Serial on PC, WebUSB on Android), Web Serial (PC/Mac Chrome/Edge — recommended), or WebUSB (Android Chrome, experimental).">
+        <option value="auto" selected>Auto (PC → Web Serial · Android → WebUSB)</option>
+        <option value="webserial">Web Serial — PC / Mac (Chrome/Edge)</option>
+        <option value="webusb">WebUSB — Android (experimental)</option>
+      </select>
+    </label>
+    <label>Baud
+      <select id="fl_baud" data-tip="Flashing speed. 460800 is a good default; drop to 115200 if flashing is unreliable, raise to 921600 to go faster.">
+        <option value="115200">115200 (slow, safest)</option>
+        <option value="460800" selected>460800</option>
+        <option value="921600">921600 (fastest)</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="fl_eraseAll" data-tip="Erase the whole flash before writing — wipes saved settings and files for a clean slate. Leave off to keep them."> Erase all first <span class="warn">(wipes settings/files — clean slate)</span></label>
+    <label><input type="checkbox" id="fl_showAll" data-tip="Drop the Espressif-VID filter in the port picker and show every serial port — use if the board isn't listed."> Show all serial ports (if the board isn't listed)</label>
+    <p>
+      <button id="fl_flashBtn" class="primary" disabled data-tip="Download + verify the firmware, pick the board's port, check the chip is ESP32-S3, then flash and verify.">Connect &amp; flash</button>
+      <span id="fl_status" class="status"></span>
+    </p>
+    <progress id="fl_bar" value="0" max="100" hidden></progress>
+    <div id="fl_log" aria-live="polite"></div>
+  </div>
+  <p class="status">Prefer a full-page flasher? <a class="btnlink" href="flash.html" target="_blank" rel="noopener" data-tip="Open the standalone flasher in a new browser tab.">Open flash.html ↗</a> · firmware is SHA-256 checked before flashing and MD5-verified after.</p>
 </section>
 <details class="about" id="aboutBox">
   <summary id="aboutSummary" data-tip="What the selected/running tool does and how to use it.">About</summary>
@@ -1056,6 +1092,7 @@ const CAT_MENU = { WiFi: { label: "WiFi", title: "WiFi" },
 // into the native screen-mirror view.
 const CATEGORY_MENU_LABELS = new Set(Object.values(CAT_MENU).map(c => c.label));
 let currentTab = "Detector";
+let flashInited = false;    // flash.js initialised lazily on first Flash-tab open
 let pendingCategory = "";   // category root we are navigating the board to
 function categoryOfTitle(title) {
   for (const c of CATEGORIES)
@@ -1134,9 +1171,15 @@ function showTab(name) {
   if (CATEGORIES.includes(name) && connectedNow() && screenOn) send("screen get");
   if (name === "System" && connectedNow()) { send("sys info"); fsList(); }
   if (name === "Crack" && connectedNow()) send("crack status");
-  // Flash tab: lazy-load the embedded flasher (keeps esptool-js off the
-  // first paint; the iframe speaks Web Serial itself via allow="serial").
-  if (name === "Flash") { const f = $("flashFrame"); if (f && !f.getAttribute("src")) f.setAttribute("src", "flash.html"); }
+  // Flash tab: lazy-init the shared flasher (flash.js) in-place the first time
+  // the tab is opened — keeps esptool-js and the manifest fetch off first paint.
+  if (name === "Flash" && !flashInited) {
+    flashInited = true;
+    Promise.resolve().then(() => import("./flash.js"))
+      .then(m => m.initFlasher($("panelFlash"), "fl_"))
+      .catch(e => { flashInited = false; const s = $("fl_status");
+        if (s) { s.textContent = "Flasher failed to load: " + e.message; s.className = "bad"; } });
+  }
   if (name === "Signal") { updateSignalUi(); renderSignal(); }
   if (!CATEGORIES.includes(name)) updateAbout(name);
   else if (!menuRunning && !effectiveTool()) updateAbout(name);
@@ -1162,6 +1205,26 @@ function setClass(el, cls, on) {
   el.className = parts.join(" ");
 }
 function setPressed(el, on) { setClass(el, "state-on", !!on); el.ariaPressed = on ? "true" : "false"; }
+// Screen Wake Lock: keep the phone awake while a board is connected, so a scan
+// of any kind isn't cut short by the screen sleeping (which also drops the
+// serial link). Secure context + a user gesture (Connect) are required; the
+// OS releases it when the tab is hidden, so re-acquire when it's visible again.
+let wakeLockSentinel = null;
+async function acquireWakeLock() {
+  try {
+    if (wakeLockSentinel || !navigator.wakeLock) return;
+    wakeLockSentinel = await navigator.wakeLock.request("screen");
+    wakeLockSentinel.addEventListener("release", () => { wakeLockSentinel = null; });
+  } catch (e) { /* denied (tab hidden / unsupported) — ignore */ }
+}
+async function releaseWakeLock() {
+  const w = wakeLockSentinel; wakeLockSentinel = null;
+  try { if (w) await w.release(); } catch (e) {}
+}
+function refreshWakeLock(on) { if (on) acquireWakeLock(); else releaseWakeLock(); }
+if (document.addEventListener) document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && (device || serialPort)) acquireWakeLock();
+});
 function updateScanUi() {
   const connected = connectedNow();
   const on = scanRunning && connected;
@@ -1234,6 +1297,7 @@ function setUi(connected) {
   setPressed($("demo"), !!demoBoard);
   if (!connected) { scanRunning = false; huntMacActive = null; crackRunning = false; sigRunning = false; resetScreenToolUi(); }
   updateScanUi(); updateSelectUi(); updateToggleUi(); updateNavUi(); updateCrackUi(); updateSignalUi();
+  refreshWakeLock(!!(device || serialPort)); // keep the phone awake on a real board
   $("conn").textContent = demoBoard ? "simulated board"
     : connected ? "connected via " + (transportKind === "webserial" ? "Web Serial" : "WebUSB")
     : "not connected";
@@ -1952,6 +2016,17 @@ if ($("sigClear")) $("sigClear").onclick = () => {
   if (sigRunning) send("tool set signal clear");
   renderSignal(); updateSignalUi();
 };
+// WiFi / BLE sub-tabs inside the Signal panel (one list at a time — fits mobile).
+function showSigSubtab(kind) {
+  const wifi = kind === "wifi";
+  $("sigWifiPane").hidden = !wifi; $("sigBlePane").hidden = wifi;
+  $("sigTabWifi").classList.toggle("active", wifi);
+  $("sigTabBle").classList.toggle("active", !wifi);
+  $("sigTabWifi").setAttribute("aria-selected", wifi ? "true" : "false");
+  $("sigTabBle").setAttribute("aria-selected", wifi ? "false" : "true");
+}
+if ($("sigTabWifi")) $("sigTabWifi").onclick = () => showSigSubtab("wifi");
+if ($("sigTabBle")) $("sigTabBle").onclick = () => showSigSubtab("ble");
 function renderSdr(j) {
   const bins = (Array.isArray(j.bins) ? j.bins : []).map(clamp100);
   if (typeof j.freqMHz === "number")

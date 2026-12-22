@@ -415,11 +415,13 @@ test("mobile header: outside click closes the sheet, inside click keeps it", asy
   assert.equal(p.els.connectSheet.hidden, true, "outside click closes it");
 });
 
-test("Flash tab: lazy-loads the embedded flasher iframe (flash.html)", async t => {
+test("Flash tab: flasher UI is inline (no iframe); lazy-inits flash.js", async t => {
   const p = loadPage(t);
-  assert.equal(p.els.flashFrame.getAttribute("src"), null, "iframe src unset until opened");
-  p.api.showTab("Flash");
-  assert.equal(p.els.flashFrame.getAttribute("src"), "flash.html");
+  assert.equal(p.els.flashFrame, undefined, "old iframe is gone");
+  assert.ok(p.els.fl_flashBtn, "Connect & flash button inlined in the panel");
+  assert.ok(p.els.fl_log, "flasher log inlined in the panel");
+  p.api.showTab("Flash");  // triggers the lazy import of flash.js (unavailable in the vm, caught)
+  assert.equal(p.api.currentTab, "Flash");
   // System tab's flash button also routes to the Flash tab, not a new page.
   assert.equal(typeof p.els.sysFlash.onclick, "function");
 });

@@ -9,9 +9,13 @@ import { fileURLToPath } from "node:url";
 import { webcrypto } from "node:crypto";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const html = readFileSync(path.join(here, "../../webui-usb/flash.html"), "utf8");
-const src = html.match(/<script type="module">([\s\S]*)<\/script>/)[1]
+// The flasher now lives in a shared module (flash.js); flash.html and the Flash
+// tab both import it and call initFlasher(). Load the module, neutralise the
+// export + the dynamic esptool import, and invoke it against the mock document.
+const js = readFileSync(path.join(here, "../../webui-usb/flash.js"), "utf8")
+  .replace("export function initFlasher", "function initFlasher")
   .replace('await import("./esptool-js.bundle.js")', 'await deps.loadEsptool()');
+const src = js + "\ninitFlasher(document);";
 
 class El {
   constructor() { this.children = []; this.style = {}; this.disabled = false;

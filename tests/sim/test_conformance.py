@@ -647,14 +647,21 @@ class TestBrowserFlasher(unittest.TestCase):
 
     def test_flash_page_linked_and_sw(self):
         self.assertEqual(read("webui-usb/flash.html"), read("docs/flash.html"))
+        # The flasher logic lives in a shared module (flash.js) imported by both
+        # flash.html (standalone) and the Flash tab in index.html.
+        self.assertEqual(read("webui-usb/flash.js"), read("docs/flash.js"))
         self.assertEqual(read("webui-usb/esptool-js.bundle.js"),
                          read("docs/esptool-js.bundle.js"))
         self.assertIn("Apache License", read("webui-usb/esptool-js.LICENSE"))
         self.assertIn('href="flash.html"', PAGE)
-        flash = read("webui-usb/flash.html")
-        self.assertIn("esptool-js.bundle.js", flash)
-        self.assertIn("ESP32-S3", flash)
+        flash_html = read("webui-usb/flash.html")
+        self.assertIn("flash.js", flash_html)        # page imports the module
+        flash = read("webui-usb/flash.js")
+        self.assertIn("esptool-js.bundle.js", flash)  # module loads esptool-js
+        self.assertIn("ESP32-S3", flash)              # chip guard lives here
+        self.assertIn('import("./flash.js")', PAGE)   # Flash tab inits in-page
         sw = read("webui-usb/sw.js")
         self.assertIn('"./flash.html"', sw)
+        self.assertIn('"./flash.js"', sw)             # module precached
         precache = re.search(r"PRECACHE = \[(.*?)\]", sw).group(1)
         self.assertNotIn(".bin", precache)  # 4 MB bin runtime-fetched only
