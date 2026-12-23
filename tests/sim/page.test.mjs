@@ -2559,6 +2559,40 @@ test("wifite: Rescan button sends tool set rescan", async t => {
   assert.ok(p.device.sentText().includes("tool set rescan\n"));
 });
 
+test("about: the WiFi and Bluetooth menu rows have their own text, not the fallback", async t => {
+  const p = await demoPage(t);
+  // Read the rows from the firmware menus, so a new tool without a text fails here.
+  const rows = [];
+  for (const [file, skip] of [["WifiMenu.cpp", ["ReverseShell", "Dual Band Analyzer"]], ["BleMenu.cpp", ["BLE Sniffer"]]]) {
+    const src = readFileSync(path.join(here, "../../src/core/menu_items/" + file), "utf8");
+    const menu = src.slice(src.indexOf("::optionsMenu()"), src.indexOf("loopOptions("));
+    for (const m of menu.matchAll(/\{"([^"]+)",/g))
+      if (!skip.includes(m[1]) && m[1] !== "Config") rows.push(m[1]);
+  }
+  assert.ok(rows.length > 25, "menu rows found: " + rows.length);
+  for (const label of rows) {
+    p.api.updateAbout(label);
+    const parts = p.els.aboutBody.children;
+    assert.ok(!/^Bruce tool:/.test(parts[0].textContent), "no About text for " + label);
+    assert.ok(parts[1].children.length > 0, "no steps for " + label);
+    assert.match(parts[2].textContent, /^Output: \S/, label);
+    assert.match(parts[3].textContent, /^Limits: \S/, label);
+  }
+});
+
+test("launch: only tools the page can't finish ask first", async t => {
+  const p = await demoPage(t);
+  const asked = [];
+  p.ctx.confirm = msg => { asked.push(msg); return false; };
+  for (const label of ["Start WiFi AP", "Connect to Wifi", "SOCKS4 Proxy", "Jam Detect"]) p.api.launchMenuItem(label, 0, 1);
+  assert.deepEqual(asked, []);
+  p.api.launchMenuItem("SSH", 0, 1);
+  assert.match(asked[0], /type on the board itself.*Back cancels/);
+  p.api.launchMenuItem("Bad BLE", 0, 1);
+  assert.match(asked[1], /can hang/);
+  assert.equal(asked.length, 2);
+});
+
 test("wifite: the WiFi menu label launches the engine (tool start wifite)", async t => {
   const p = await connected(t);
   assert.equal(p.api.MENU_ENGINE_PANELS["WiFite"], "wifite");

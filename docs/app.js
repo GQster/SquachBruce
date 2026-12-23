@@ -295,14 +295,70 @@ const ABOUT = {
   ["RF → Jammer.", "Back to stop immediately."],
   "Jamming state on the tool screen.",
   "Jamming is illegal almost everywhere and blocks emergency/safety signals. Don't use it."],
-"Connect to Wifi": ["Join a WiFi network as a station.",
-  ["WiFi → Connect to Wifi, pick a saved or scanned network.", "Enter the password on the tool screen if asked."],
-  "Connected SSID/IP shows in System info.",
-  "Saved networks are managed in System → Saved WiFi networks."],
+"Connect to Wifi": ["Joins the board to a WiFi network, for the tools that need one (Scan Hosts, SSH, SOCKS4 Proxy).",
+  ["First add the network and its password in System → Saved WiFi networks.", "WiFi → Connect to Wifi, then tap the network in the list."],
+  "The network name and the board's address show in System info.",
+  "A network that isn't saved asks for its password on the board itself, which this page can't fill in. Back cancels."],
 "Start WiFi AP": ["Starts the board's own access point (Bruce AP config page).",
   ["WiFi → Start WiFi AP.", "Join the AP from a phone/PC; credentials are in System."],
   "AP SSID/password on the tool screen.",
   "Uses the radio: detector and WiFi tools stop while the AP runs."],
+"Turn Off WiFi": ["Leaves the network or stops the board's own access point, and switches the WiFi radio off.",
+  ["WiFi → Turn Off WiFi. The row only shows while WiFi is on."],
+  "The menu comes back with Connect to Wifi and Start WiFi AP again.",
+  "Anything using WiFi stops. Saved networks and passwords are kept."],
+"AP info": ["Details about the network the board is connected to right now. It is not a list of nearby networks.",
+  ["Connect to a network first; the row only shows then.", "WiFi → AP info.", "Back to leave."],
+  "Name, saved password, internet yes/no, signal, addresses, channel, maker and security type.",
+  "Shows that network's password in plain text, so mind who can see the screen."],
+"Listen TCP": ["Waits for another device to connect to a port on the board and shows the text it sends.",
+  ["Connect to WiFi first.", "WiFi → Listen TCP, then enter a port number on the board.", "Connect the other device to the address and port shown.", "Back to stop."],
+  "The board's address and port, then incoming text as it arrives.",
+  "The port has to be typed on the board itself, which this page can't do yet; Back cancels. One connection at a time, not encrypted."],
+"Client TCP": ["Connects to a server's address and port and shows the text it sends back.",
+  ["Connect to WiFi first.", "WiFi → Client TCP, then enter the address and port on the board.", "Back to disconnect."],
+  "Text from the server as it arrives.",
+  "The address has to be typed on the board itself, which this page can't do yet; Back cancels. Not encrypted. Only servers you own or may test."],
+"SOCKS4 Proxy": ["Lets other devices on your network send their traffic through the board (port 1080).",
+  ["Connect to WiFi first.", "WiFi → SOCKS4 Proxy.", "Enter the address shown, port 1080, as SOCKS4 proxy on the other device.", "Back to stop."],
+  "The board's address, then a line for each connection and where it goes.",
+  "No password and no encryption: anyone on that network can use it. One connection at a time, so it is slow."],
+"TelNET": ["Logs in to a device that offers Telnet, an old remote command line without encryption.",
+  ["Connect to WiFi first.", "WiFi → TelNET, then enter the server and port (normally 23) on the board.", "Back to end the session."],
+  "The other device's prompt and answers as text.",
+  "Everything is typed on the board itself, which this page can't do yet; Back cancels. Passwords travel unencrypted. Only devices you own or may use."],
+"SSH": ["Logs in to a computer over SSH, an encrypted remote command line.",
+  ["Connect to WiFi first.", "WiFi → SSH, then enter host, port (normally 22), user and password on the board.", "Back to end the session."],
+  "The other computer's answers as text.",
+  "Everything is typed on the board itself, which this page can't do yet; Back cancels. Password login only, no key files. Only computers you own or may use."],
+"Jam Detect": ["Warns when someone is kicking devices off WiFi nearby (a deauth flood).",
+  ["WiFi → Jam Detect and leave it running.", "Back to stop."],
+  "Kick-off messages per second for each channel. ATTACK with the channel number shows when a channel reaches 10 per second.",
+  "It listens to channels 1–11 in turn, so short bursts can be missed. It does not detect plain radio noise. The board leaves its WiFi network while this runs."],
+"Wireguard": ["Connects the board to your WireGuard VPN using a settings file.",
+  ["Put your wg.conf on an SD card.", "Connect to WiFi first.", "WiFi → Wireguard and wait for “Connected”."],
+  "The tunnel address and the server it is connected to.",
+  "Needs an SD card slot wired to the board; without one it cannot load the file. The keys are printed on the USB connection (Terminal tab) while it reads the file."],
+"WiFi Pass Recovery": ["Checks a list of passwords against a saved WiFi handshake, on the board itself. It records nothing.",
+  ["Needs a word list in /wordlists and a handshake file in /BrucePCAP/handshakes.", "WiFi → WiFi Pass Recovery, pick the list, then the file.", "Select to stop."],
+  "Progress, and the password if it was in the list.",
+  "Very slow, about 13 tries a second, so only short lists make sense. Only for networks you own or may test."],
+"Disconnect": ["Ends the board's Bluetooth keyboard connection and switches Bluetooth off.",
+  ["Bluetooth → Disconnect. The row only shows while a computer or phone is connected."],
+  "The Bluetooth menu comes back without this row.",
+  "Only ends the board's own connection, not other people's devices."],
+"Media Cmds": ["Turns the board into a Bluetooth remote: play, pause, next, previous, volume, mute, screenshot.",
+  ["Bluetooth → Media Cmds.", "On your phone or computer, open the Bluetooth settings and pair with the board.", "Tap a command in the list.", "Back to stop."],
+  "The command list appears once a device is paired. The device reacts to each tap.",
+  "Only for your own devices."],
+"BLE Keyboard": ["Turns the board into a Bluetooth keyboard: arrows, function keys, number pad and shortcuts.",
+  ["Bluetooth → BLE Keyboard.", "On your computer or phone, open the Bluetooth settings and pair with the board.", "Pick a group, then a key.", "Start Queue collects keys, Send Queue sends them all. Exit Keyboard stops."],
+  "Groups of keys to tap; the paired device receives each key.",
+  "Typing a whole message (Keyboard) uses the board's own typing screen, which this page can't fill in yet. Only for your own devices."],
+"Presenter mode": ["Turns the board into a remote for slides, with a slide counter and a timer.",
+  ["Bluetooth → Presenter mode.", "On your computer, open the Bluetooth settings and pair with the board.", "The first press starts the timer. After that Down or Select goes forward, Up goes back.", "Back to stop."],
+  "Slide number and time since the start.",
+  "The slide number only counts your presses, so it is off if you also change slides on the computer."],
 "WiFi": ["WiFi tools menu.",
   ["Tap a tool to launch it in this view.", "Back = one level, Home = WiFi root."],
   "Running tool replaces the menu in this card; panels for Sniffer/Channel/Evil Portal/SDR.",
@@ -1475,11 +1531,10 @@ const MENU_TOOL_PANELS = { "Sniffer": "sniffer", "Evil Portal": "evilportal",
 // panels fed by their native tool) deliberately stay on menu-launch.
 const MENU_ENGINE_PANELS = { "Sniffer": "sniffer", "Channel Analyzer": "channel",
   "WiFite": "wifite" };
-// P5 (RC-JAM): tools that open a blocking on-screen keyboard/file prompt the
-// headless board cannot satisfy -- they wedge the menu until a reboot. Confirm
-// before launching so a tap can't silently brick the session.
-const JAM_LABELS = new Set(["Connect to Wifi", "Start WiFi AP", "Listen TCP",
-  "Client TCP", "TelNET", "SSH", "SOCKS4 Proxy", "Wireguard", "Bad BLE"]);
+// P5 (RC-JAM): confirm before tools the headless board can't finish. TYPING_LABELS ask
+// for text on the board's own keyboard (Back cancels); JAM_LABELS can need a Reboot.
+const TYPING_LABELS = new Set(["Listen TCP", "Client TCP", "TelNET", "SSH"]);
+const JAM_LABELS = new Set(["Wireguard", "Bad BLE"]);
 let lastSelect = null;   // {label,seq} of the last menu.select, for P3 retry
 let selectRetry = "";    // label to re-select once a fresh snapshot lands (P3)
 let toolStartErr = "";   // last `tool start` failure, surfaced in the menu state
@@ -1493,6 +1548,9 @@ function launchMenuItem(label, n, seq) {
     // a menu tool still running) surfaces instead of a silently empty panel.
     lastSelect = null; send("tool start " + eng); send("tool status"); return;
   }
+  if (TYPING_LABELS.has(label) &&
+      !confirm(label + " asks you to type on the board itself, which this page " +
+               "can't do yet. Back cancels it. Open it anyway?")) return;
   if (JAM_LABELS.has(label) &&
       !confirm(label + " needs on-device buttons and can hang the headless " +
                "board (use Reboot to recover). Launch anyway?")) return;
