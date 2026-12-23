@@ -399,7 +399,8 @@ stops) and detector/tool starts stop the capture.
 
 ## Tests (host-side, all passing at last run)
 
-- `tests/host/run.sh` - 733 checks, ASan+UBSan (`run.ps1` on Windows).
+- `tests/host/run.sh` - 757 checks (detector 735 + radio memory gates 7 +
+  serial JSON 15), ASan+UBSan (`run.ps1` on Windows).
   Compiles the real `signatures.cpp` + `remote_id.cpp` and `#include`s the
   real `detector.cpp` against stubs; nothing replicated. Covers signature
   tables (all 338 OUI rows
