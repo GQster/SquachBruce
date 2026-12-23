@@ -43,8 +43,7 @@ int main() {
     CHECK(!b64Decode(String("!!!!"), out, 8));  // invalid char
     CHECK(!b64Decode(String("abc"), out, 8));   // not a multiple of 4
     CHECK(!b64Decode(String("=abc"), out, 8));  // '=' cannot lead
-    // Known gap (reported to Claude, not asserted here): "ab=c" is accepted -
-    // the padding check allows '=' at len-2 without requiring it at len-1.
+    CHECK(!b64Decode(String("ab=c"), out, 8));  // '=' at len-2 must be followed by '='
 
     // String variant: valid text passes, embedded NUL is rejected.
     String str;
