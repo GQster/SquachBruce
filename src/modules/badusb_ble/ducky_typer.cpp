@@ -1055,7 +1055,7 @@ void ducky_keyboard(HIDInterface *&hid, bool ble) {
     // Double cleanup before starting
     if (ble) safeCleanupDuckyBLE(hid);
     ducky_startKb(hid, ble, 0); // functionId 0 = Keyboard
-    if (returnToMenu) return;
+    if (returnToMenu) goto EXIT; // the flag may be left over from before, with BLE now up
 
     if (ble) {
         displayTextLine("Waiting Victim");
@@ -1242,6 +1242,7 @@ void MediaCommands(HIDInterface *hid, bool ble) {
     // Double cleanup before starting
     safeCleanupDuckyBLE(hid);
     ducky_startKb(hid, true, 1); // functionId 1 = Media
+    if (!hid) return;            // BLE refused to start; the reason is already on screen
 
     displayTextLine("Pairing...");
 
@@ -1445,12 +1446,14 @@ void PresenterMode(HIDInterface *&hid, bool ble) {
     // Double cleanup before starting
     if (ble) safeCleanupDuckyBLE(hid);
     ducky_startKb(hid, ble, 3); // functionId 3 = Presenter
+    if (!hid) return;           // BLE refused to start; the reason is already on screen
 
     displayTextLine("Pairing...");
 
     while (!hid->isConnected() && !check(EscPress)) { vTaskDelay(pdMS_TO_TICKS(1)); }
 
     if (!hid->isConnected()) {
+        if (ble) safeCleanupDuckyBLE(hid);
         displayWarning("Canceled", true);
         returnToMenu = true;
         return;
