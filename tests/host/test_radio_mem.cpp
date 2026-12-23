@@ -99,6 +99,15 @@ int main() {
     CHECK(canRun(2048, false, true) == "ble");
     CHECK(canRun(kWifi, false, true) == "both"); // detector order: WiFi after BLE
 
+    auto reason = [](size_t dma, bool running, bool wifiUp, bool bleUp) {
+        return std::string(radioReasonFor(dma, running, wifiUp, bleUp));
+    };
+    CHECK(reason(22516, true, true, true) == "ok"); // detector from a fresh boot
+    CHECK(reason(6132, true, true, true) == "low_memory"); // both up after Sniffer
+    CHECK(reason(31732, true, true, false) == "degraded");
+    CHECK(reason(2048, true, false, true) == "degraded");
+    CHECK(reason(2048, false, false, false) == "ok"); // nothing running, nothing starved
+
     // The block left after Sniffer: one radio at a time, never both (HW-measured).
     CHECK(canRun(31732, false, false) != "both");
     g_largestDmaBlock = 31732;

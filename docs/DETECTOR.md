@@ -54,8 +54,9 @@ so it can channel-hop and scan full-time.
    memory. If they don't (some tools leave it fragmented), the detector
    and the Signal panel run one, and the WiFi/BLE tab open on the page
    decides which. `radio` in the status and signal events reports what is
-   on: `{bleUp,wifiUp,canRun,owner,reason,dmaLargest}`. If the radio you
-   switch to can't start, the previous one comes back.
+   on: `{bleUp,wifiUp,canRun,owner,reason,dmaLargest}`. `reason` is `ok`,
+   `degraded` (one radio only) or `low_memory` (both on, but starved). If
+   the radio you switch to can't start, the previous one comes back.
    The phone UI talks to the board over the USB wire, so it works
    while the detector scans full-time — the radio is never used to
    serve the phone. What starting the detector *does* stop, deliberately,

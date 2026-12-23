@@ -14,3 +14,8 @@ static inline const char *radioBleLowMemMsg() { return "Low RAM"; }
 static inline bool radioBleControllerUp() { return false; }
 static inline bool radioWifiDriverUp() { return false; }
 static inline void radioForceWifiDown() {}
+// Same rule as the real header, which test_radio_mem.cpp checks.
+inline const char *radioReasonFor(size_t dma, bool running, bool wifiUp, bool bleUp) {
+    if (running && !(wifiUp && bleUp)) return "degraded";
+    return wifiUp && bleUp && dma < 8 * 1024 ? "low_memory" : "ok";
+}

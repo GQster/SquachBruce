@@ -174,6 +174,17 @@ static inline const char *radioCanRun() {
     return radioCanRunFor(radioLargestDmaBlock(), radioWifiDriverUp(), radioBleControllerUp());
 }
 
+// How the radios are doing, for status reporting:
+//   "degraded"    running, but not both
+//   "low_memory"  both running with little left: results stop coming in
+//   "ok"
+// HW-measured with both up: healthy 9-25 KiB, starved 1-6 KiB.
+constexpr size_t RADIO_LOW_DMA_BLOCK = 8 * 1024;
+static inline const char *radioReasonFor(size_t dma, bool running, bool wifiUp, bool bleUp) {
+    if (running && !(wifiUp && bleUp)) return "degraded";
+    return wifiUp && bleUp && dma < RADIO_LOW_DMA_BLOCK ? "low_memory" : "ok";
+}
+
 // Human-facing reason the BLE gate refused, tuned to the cause. After radio
 // churn the DMA pool fragments: lots of total free DMA but no large contiguous
 // block, so there is nothing to "free" and only a reboot defragments it. Real

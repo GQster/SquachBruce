@@ -1033,7 +1033,7 @@ String radioVerdictJson(const char *owner) {
     j += "\",\"owner\":\"";
     j += owner;
     j += "\",\"reason\":\"";
-    j += (running && !(bleLive && wifiLive)) ? "degraded" : "ok";
+    j += radioReasonFor(radioLargestDmaBlock(), running, wifiLive, bleLive);
     j += "\",\"dmaLargest\":" + String((unsigned)radioLargestDmaBlock());
     j += "}";
     return j;

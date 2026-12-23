@@ -15,6 +15,7 @@
 #include <WiFi.h>
 #include <algorithm>
 #include <esp_wifi.h>
+#include <freertos/idf_additions.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <globals.h>
@@ -1401,6 +1402,14 @@ void streamTaskFn(void *) {
 
 void ensureStreamTask() {
     if (streamTask) return;
+    // Lives until reboot. From internal RAM its stack lands in the middle of the block
+    // BLE needs (HW-measured: 31,732 -> 26,612, below BLE's 28 KiB), so once Signal had
+    // run, every BLE start was refused. It never touches flash, so PSRAM is safe.
+    if (psramFound() && xTaskCreatePinnedToCoreWithCaps(
+                            streamTaskFn, "tool-stream", 8192, nullptr, 1, &streamTask, 1,
+                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT
+                        ) == pdPASS)
+        return;
     xTaskCreatePinnedToCore(streamTaskFn, "tool-stream", 8192, nullptr, 1, &streamTask, 1);
 }
 
