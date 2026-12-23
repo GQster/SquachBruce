@@ -738,9 +738,10 @@
     </label>
     <label><input type="checkbox" id="fl_eraseAll" data-tip="Erase the whole flash before writing — wipes saved settings and files for a clean slate. Leave off to keep them."> Erase all first <span class="warn">(wipes settings/files — clean slate)</span></label>
     <label><input type="checkbox" id="fl_showAll" data-tip="Drop the Espressif-VID filter in the port picker and show every serial port — use if the board isn't listed."> Show all serial ports (if the board isn't listed)</label>
-    <label><input type="checkbox" id="fl_autoBoot" checked data-tip="Automatically ask the running board to reboot into boot mode over USB (1200-baud touch) before flashing - no BOOT/RESET buttons needed. Turn off if the board is already in download mode."> Auto boot mode <span class="muted">(USB touch - no BOOT/RESET buttons needed)</span></label>
+
     <p>
       <button id="fl_flashBtn" class="primary" disabled data-tip="Download + verify the firmware, pick the board's port, check the chip is ESP32-S3, then flash and verify.">Connect &amp; flash</button>
+      <button id="fl_bootBtn" data-tip="Reboot the running board into USB boot mode (1200-baud touch) so you don't need the BOOT/RESET buttons. Then tap Connect & flash and pick the ESP32 port.">⟳ Boot mode</button>
       <span id="fl_status" class="status"></span>
     </p>
     <progress id="fl_bar" value="0" max="100" hidden></progress>
@@ -1215,7 +1216,11 @@ function showTab(name) {
   if (name === "Flash" && !flashInited) {
     flashInited = true;
     Promise.resolve().then(() => import("./flash.js"))
-      .then(m => m.initFlasher($("panelFlash"), "fl_"))
+      .then(m => m.initFlasher($("panelFlash"), "fl_", {
+      // The Flash tab shares the board's single USB port with the Connect
+      // session: close it before the flasher touches/opens the port.
+      releaseSerial: async () => { if (connectedNow()) await cleanupConnection("flash"); },
+    }))
       .catch(e => { flashInited = false; const s = $("fl_status");
         if (s) { s.textContent = "Flasher failed to load: " + e.message; s.className = "bad"; } });
   }
