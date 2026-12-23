@@ -138,8 +138,20 @@ class TestFirmwareSchemas(unittest.TestCase):
         # huntMac is conditional in firmware: absent when not hunting.
         s = BoardSimulator({"detections": []})
         st2 = json.loads(s.handle_line("detector status")[0])
-        self.assertEqual(list(st2.keys()), fw_keys[:-1])
+        self.assertEqual(list(st2.keys()), [k for k in fw_keys if k != "huntMac"])
         self.assertIn('if (_huntActive) j += ",\\"huntMac\\"', body)
+
+    def test_status_radio_verdict(self):
+        body = function_body(DET_CPP, "static String radioVerdictJson")
+        for s in (started_sim(), BoardSimulator({"detections": []})):
+            radio = json.loads(s.handle_line("detector status")[0])["radio"]
+            self.assertEqual(list(radio.keys()), json_keys_in_order(body))
+            self.assertIn(radio["canRun"], ("both", "either", "wifi", "ble", "neither"))
+            self.assertIsInstance(radio["dmaLargest"], int)
+        # Status is polled: it must use the read-only query, never a gate that
+        # can hand memory over or tear a radio down.
+        self.assertIn("radioCanRun()", body)
+        self.assertNotIn("radioHasMem", body)
 
     def test_list_shape(self):
         body = function_body(DET_CPP, "DetectorEngine::listJson")

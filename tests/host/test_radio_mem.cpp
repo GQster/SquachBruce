@@ -10,6 +10,8 @@
 #include "../../src/core/radio_mem.h"
 
 #include <cstdio>
+#include <cstring>
+#include <string>
 
 static int checks = 0, fails = 0;
 #define CHECK(cond)                                                              \
@@ -56,8 +58,19 @@ int main() {
     g_wifiMode = WIFI_MODE_STA;
     g_btStatus = ESP_BT_CONTROLLER_STATUS_IDLE;
     int stopsBefore = g_wifiStopCalls, deinitsBefore = g_wifiDeinitCalls;
-    (void)radioHasMemForBle();
+    // WiFi went down, so only this board's BLE-alone threshold decides (devkit 28 KiB
+    // admits 31,732; the 48 KiB default refuses it).
+    CHECK(radioHasMemForBle() == (g_largestDmaBlock >= RADIO_BLE_MIN_DMA_BLOCK));
     CHECK(g_wifiStopCalls > stopsBefore && g_wifiDeinitCalls > deinitsBefore);
+    CHECK(!radioWifiDriverUp());
+
+    // Teardown that does not take: refuse even with plenty of DMA, and say why.
+    g_largestDmaBlock = 64 * 1024;
+    g_wifiGetModeResult = 0;
+    g_wifiDeinitResult = -1;
+    CHECK(!radioHasMemForBle());
+    CHECK(std::strstr(radioBleLowMemMsg(), "WiFi stuck") != nullptr);
+    g_wifiDeinitResult = 0;
 
     // Detector (regime B) coexistence preflight is check-only: no WiFi teardown,
     // refuses below the coexistence block and passes at the fresh-boot level.
@@ -69,6 +82,28 @@ int main() {
     g_largestDmaBlock = 64 * 1024;
     CHECK(radioHasMemForCoexist());
     CHECK(g_wifiStopCalls == stops2); // check-only: never tore WiFi down
+
+    // Status capacity. Thresholds are per board, so step off the constants.
+    auto canRun = [](size_t dma, bool wifiUp, bool bleUp) {
+        return std::string(radioCanRunFor(dma, wifiUp, bleUp));
+    };
+    const size_t kWifi = RADIO_WIFI_MIN_DMA_BLOCK, kBle = RADIO_BLE_MIN_DMA_BLOCK,
+                 kBoth = RADIO_COEXIST_MIN_DMA_BLOCK;
+    CHECK(canRun(kBoth, false, false) == "both");
+    CHECK(canRun(kBoth - 1, false, false) == (kBle < kBoth ? "either" : "wifi"));
+    CHECK(canRun(kBle - 1, false, false) == "wifi"); // the BLE tab must refuse here
+    CHECK(canRun(kWifi - 1, false, false) == "neither");
+    // Live radios hold their memory already: a running pair is never "neither".
+    CHECK(canRun(2048, true, true) == "both");
+    CHECK(canRun(31732, true, false) == "wifi"); // the HW crash point
+    CHECK(canRun(2048, false, true) == "ble");
+    CHECK(canRun(kWifi, false, true) == "both"); // detector order: WiFi after BLE
+
+    // Status is polled, so asking must not change radio state.
+    g_wifiGetModeResult = 0;
+    int stops3 = g_wifiStopCalls, deinits3 = g_wifiDeinitCalls;
+    (void)radioCanRun();
+    CHECK(g_wifiStopCalls == stops3 && g_wifiDeinitCalls == deinits3 && radioWifiDriverUp());
 
     std::printf("%d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;

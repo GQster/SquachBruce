@@ -27,7 +27,9 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(
             sim().handle_line("detector status"),
             ['{"running":false,"mode":"stopped","channel":0,'
-             '"filter":"med","count":0,"hunting":false}'])
+             '"filter":"med","count":0,"hunting":false,'
+             '"radio":{"bleUp":false,"wifiUp":false,"canRun":"both",'
+             '"owner":"none","reason":"ok","dmaLargest":59380}}'])
 
     def test_bare_detector_is_status(self):
         s = sim()

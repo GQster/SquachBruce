@@ -67,10 +67,6 @@ inline esp_err_t esp_wifi_stop() {
     g_wifiStopCalls++;
     return ESP_OK;
 }
-inline esp_err_t esp_wifi_deinit() {
-    g_wifiDeinitCalls++;
-    return ESP_OK;
-}
 inline esp_err_t esp_wifi_set_promiscuous_filter(const wifi_promiscuous_filter_t *) { return ESP_OK; }
 inline esp_err_t esp_wifi_set_promiscuous_rx_cb(wifi_promiscuous_cb_t) { return ESP_OK; }
 inline esp_err_t esp_wifi_set_promiscuous(bool) { return ESP_OK; }
@@ -82,4 +78,12 @@ inline esp_err_t g_wifiGetModeResult = -1; // ESP_ERR_WIFI_NOT_INIT
 inline esp_err_t esp_wifi_get_mode(wifi_mode_t *mode) {
     if (mode) *mode = g_wifiMode;
     return g_wifiGetModeResult;
+}
+// A deinit that succeeds takes the driver down, as on the board. Set
+// g_wifiDeinitResult to a failure to model a driver that will not go away.
+inline esp_err_t g_wifiDeinitResult = ESP_OK;
+inline esp_err_t esp_wifi_deinit() {
+    g_wifiDeinitCalls++;
+    if (g_wifiDeinitResult == ESP_OK) g_wifiGetModeResult = -1;
+    return g_wifiDeinitResult;
 }

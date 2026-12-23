@@ -123,6 +123,9 @@ static inline bool radioHasMemForBle() {
     // is a menu BLE tool; the detector runs both radios on purpose and uses
     // radioHasMemForCoexist() instead, never reaching this function.
     radioForceWifiDown();
+    // Teardown did not take: refuse. Going on would init BLE next to a live WiFi
+    // driver, which is the crash this gate exists to prevent.
+    if (radioWifiDriverUp()) return false;
     if (radioLargestDmaBlock() >= RADIO_BLE_MIN_DMA_BLOCK) return true;
 
     // Tight heap: hand the SDR bank back to the heap and retry.
@@ -146,12 +149,39 @@ static inline bool radioHasMemForCoexist() {
     return radioLargestDmaBlock() >= RADIO_COEXIST_MIN_DMA_BLOCK;
 }
 
+// What the board could run right now, for status reporting. Strictly read-only:
+// it is polled (`detector status`, `sys info`), so unlike the gates above it must
+// never hand the SDR bank over or tear a radio down.
+//   "both"          WiFi and BLE together
+//   "either"        one at a time, whichever the user picks
+//   "wifi" / "ble"  only that one
+//   "neither"
+// A radio that is already up counts as running: its memory is spent, so the free
+// block only says whether the OTHER one still fits on top. BLE on top of live WiFi
+// needs the coexistence block; WiFi on top of live BLE is the detector's own
+// bring-up order and needs just the WiFi block.
+static inline const char *radioCanRunFor(size_t dma, bool wifiUp, bool bleUp) {
+    if (wifiUp && bleUp) return "both";
+    if (wifiUp) return dma >= RADIO_COEXIST_MIN_DMA_BLOCK ? "both" : "wifi";
+    if (bleUp) return dma >= RADIO_WIFI_MIN_DMA_BLOCK ? "both" : "ble";
+    if (dma >= RADIO_COEXIST_MIN_DMA_BLOCK) return "both";
+    const bool wifiFits = dma >= RADIO_WIFI_MIN_DMA_BLOCK;
+    const bool bleFits = dma >= RADIO_BLE_MIN_DMA_BLOCK;
+    if (wifiFits && bleFits) return "either";
+    return wifiFits ? "wifi" : bleFits ? "ble" : "neither";
+}
+static inline const char *radioCanRun() {
+    return radioCanRunFor(radioLargestDmaBlock(), radioWifiDriverUp(), radioBleControllerUp());
+}
+
 // Human-facing reason the BLE gate refused, tuned to the cause. After radio
 // churn the DMA pool fragments: lots of total free DMA but no large contiguous
 // block, so there is nothing to "free" and only a reboot defragments it. Real
 // memory pressure (little total free DMA) still wants WiFi/SD freed. Measured
 // fragmentation case on ESP32-S3: dmaFree ~96 KiB with dmaLargest ~22 KiB.
 static inline const char *radioBleLowMemMsg() {
+    // The gate always tears WiFi down first, so WiFi still up here means that failed.
+    if (radioWifiDriverUp()) return "WiFi stuck on: reboot to use BLE";
     if (heap_caps_get_free_size(MALLOC_CAP_DMA) >= 64 * 1024 &&
         radioLargestDmaBlock() < RADIO_BLE_MIN_DMA_BLOCK)
         return "Low RAM: reboot to free memory";

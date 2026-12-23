@@ -244,6 +244,12 @@ class BoardSimulator:
         }
         if self.hunting:
             obj["huntMac"] = self.hunt_mac
+        # Healthy board: both radios fit, and the detector runs both.
+        obj["radio"] = {
+            "bleUp": self.running, "wifiUp": self.running, "canRun": "both",
+            "owner": "detector" if self.running else "none", "reason": "ok",
+            "dmaLargest": 5876 if self.running else 59380,
+        }
         return _dumps(obj)
 
     def list_json(self):

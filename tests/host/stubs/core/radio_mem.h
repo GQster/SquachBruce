@@ -8,6 +8,7 @@ static inline size_t radioLargestDmaBlock() { return 64 * 1024; }
 static inline bool radioHasMemForWifi() { return true; }
 static inline bool radioHasMemForBle() { return true; }
 static inline bool radioHasMemForCoexist() { return true; }
+static inline const char *radioCanRun() { return "both"; }
 static inline bool radioBleControllerUp() { return false; }
 static inline bool radioWifiDriverUp() { return false; }
 static inline void radioForceWifiDown() {}

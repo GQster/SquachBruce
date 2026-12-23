@@ -970,6 +970,26 @@ String DetectorEngine::detectionJson(const Detection &d) {
     return j;
 }
 
+// Radio state for the phone, always derived from the live controller/driver and
+// never from a cached selection. canRun is capacity (values: see radioCanRunFor);
+// bleUp/wifiUp are what is actually on.
+static String radioVerdictJson(bool detectorRunning) {
+    const bool bleLive = radioBleControllerUp();
+    const bool wifiLive = radioWifiDriverUp();
+    String j = "{\"bleUp\":";
+    j += bleLive ? "true" : "false";
+    j += ",\"wifiUp\":";
+    j += wifiLive ? "true" : "false";
+    j += ",\"canRun\":\"" + String(radioCanRun());
+    j += "\",\"owner\":\"";
+    j += detectorRunning ? "detector" : "none";
+    j += "\",\"reason\":\"";
+    j += (detectorRunning && !(bleLive && wifiLive)) ? "degraded" : "ok";
+    j += "\",\"dmaLargest\":" + String((unsigned)radioLargestDmaBlock());
+    j += "}";
+    return j;
+}
+
 String DetectorEngine::statusJson() const {
     String j = "{\"running\":";
     j += running() ? "true" : "false";
@@ -981,28 +1001,7 @@ String DetectorEngine::statusJson() const {
     j += ",\"hunting\":";
     j += _huntActive ? "true" : "false";
     if (_huntActive) j += ",\"huntMac\":\"" + macString(_huntMac) + "\"";
-    // Structured radio verdict for the phone (detector tab + Signals tabs render
-    // this DERIVED state, never a cached selection): capacity vs actual, owner and
-    // the degraded reason. canRun is what the heap could support right now
-    // ("both" = coexistence fits, "one" = only a single radio fits, "neither");
-    // bleUp/wifiUp are what is actually live, read from controller/driver status.
-    bool bleUp = radioBleControllerUp();
-    bool wifiUp = radioWifiDriverUp();
-    const char *canRun = radioHasMemForCoexist()
-                             ? "both"
-                             : (radioLargestDmaBlock() >= RADIO_BLE_MIN_DMA_BLOCK ? "one" : "neither");
-    j += ",\"radio\":{\"bleUp\":";
-    j += bleUp ? "true" : "false";
-    j += ",\"wifiUp\":";
-    j += wifiUp ? "true" : "false";
-    j += ",\"canRun\":\"";
-    j += canRun;
-    j += "\",\"owner\":\"";
-    j += running() ? "detector" : "none";
-    j += "\",\"reason\":\"";
-    j += (running() && !(bleUp && wifiUp)) ? "degraded" : "ok";
-    j += "\",\"dmaLargest\":" + String((unsigned)radioLargestDmaBlock());
-    j += "}";
+    j += ",\"radio\":" + radioVerdictJson(running());
     j += "}";
     return j;
 }
