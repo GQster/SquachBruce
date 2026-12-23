@@ -204,17 +204,20 @@ void BleKeyboard::begin(const uint8_t *layout, uint16_t showAs) {
 }
 
 void BleKeyboard::end(void) {
-    int i = 0;
-    i = pServer->getConnectedCount();
-    if (i > 0) {
-        int j;
-        for (j = 0; j < i; j++) pServer->disconnect(pServer->getPeerInfo(i).getConnHandle());
+    this->connected = false;
+    // Never begun, ended twice, or another tool already took BLE down (and freed these).
+    if (!pServer || !NimBLEDevice::isInitialized()) {
+        pServer = nullptr;
+        hid = nullptr;
+        return;
     }
+    for (int i = pServer->getConnectedCount() - 1; i >= 0; i--)
+        pServer->disconnect(pServer->getPeerInfo(i).getConnHandle());
     delete hid;
     hid = nullptr;
 
     BLEDevice::deinit(true);
-    this->connected = false;
+    pServer = nullptr;
 }
 
 bool BleKeyboard::isConnected(void) { return this->connected; }

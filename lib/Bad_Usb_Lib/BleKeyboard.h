@@ -35,7 +35,7 @@ private:
     BLECharacteristic *inputMediaKeys;
     BLEAdvertising *advertising;
     NimBLEConnInfo *activeConnection = nullptr;
-    NimBLEServer *pServer;
+    NimBLEServer *pServer = nullptr;
     KeyReport _keyReport;
     MediaKeyReport _mediaKeyReport;
     String deviceName;

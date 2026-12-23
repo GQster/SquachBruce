@@ -39,7 +39,8 @@ void bleUseRandomScanAddress() {
             scanOwnAddr[0]
         );
     }
-    if (NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_RANDOM))
+    // Aborts with BLE off, see bleRestorePublicAddress()
+    if (NimBLEDevice::isInitialized() && NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_RANDOM))
         NimBLEDevice::setOwnAddr(scanOwnAddr);
 }
 
@@ -125,8 +126,12 @@ static bool is_ble_inited = false;
 void stopBLEStack() {
     bleRestorePublicAddress();
     if (pBLEScan) {
-        pBLEScan->stop();
-        pBLEScan->clearResults();
+        // Ask NimBLE for the object: another tool's deinit(true) may have freed ours.
+        if (NimBLEDevice::isInitialized()) {
+            NimBLEScan *scan = NimBLEDevice::getScan();
+            scan->stop();
+            scan->clearResults();
+        }
         pBLEScan = nullptr;
     }
 #if !defined(LITE_VERSION)
@@ -163,6 +168,7 @@ void stopBLEStack() {
         delete hid_ble;
         hid_ble = nullptr;
     }
+    activeBLEInstances = 0; // left counting, the next keyboard tool never shuts BLE down
 #endif
 }
 

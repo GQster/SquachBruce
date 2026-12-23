@@ -1604,7 +1604,7 @@ static void bleSpamDeinitAdvertiser() {
     // host (ble_hs_id_copy_addr -> ble_npl_mutex_pend), which requires the
     // host task/mutex still be alive. Calling it after deinit() pends on a
     // torn-down mutex and crashes (Load access fault seen on ESP32-C5).
-    NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_PUBLIC);
+    if (NimBLEDevice::isInitialized()) NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_PUBLIC);
 #endif
     // FIX: Always deinit - self-contained module
     BLEDevice::deinit();

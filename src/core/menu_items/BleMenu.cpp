@@ -21,6 +21,7 @@ void BleMenu::optionsMenu() {
                                BLEConnected = false;
                                delete hid_ble;
                                hid_ble = nullptr;
+                               activeBLEInstances = 0;
                            }});
     }
 #endif
