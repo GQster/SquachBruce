@@ -487,7 +487,27 @@ export function initFlasher(root = document, prefix = "", hooks = {}) {
   }
 
   $("flashBtn").onclick = flashFirmware;
-  if ($("bootBtn")) $("bootBtn").onclick = bootMode;
+  // Pages deployed before the Boot mode button existed only have the old Auto
+  // boot checkbox: add the button next to the flash button and hide the
+  // checkbox, so the feature is available without waiting for the HTML.
+  let bootBtn = $("bootBtn");
+  if (!bootBtn && $("flashBtn") && $("flashBtn").parentNode &&
+      $("flashBtn").parentNode.appendChild) {
+    bootBtn = document.createElement("button");
+    bootBtn.id = prefix + "bootBtn";
+    bootBtn.textContent = "⟳ Boot mode";
+    bootBtn.setAttribute("data-tip",
+      "Reboot the running board into USB boot mode (1200-baud touch) so you " +
+      "don't need the BOOT/RESET buttons. Then tap Connect & flash.");
+    $("flashBtn").parentNode.appendChild(bootBtn);
+  }
+  const oldAutoBoot = $("autoBoot");
+  if (oldAutoBoot && bootBtn) {
+    oldAutoBoot.checked = false;
+    const holder = oldAutoBoot.parentNode || oldAutoBoot;
+    if (holder.style) holder.style.display = "none";
+  }
+  if (bootBtn) bootBtn.onclick = bootMode;
   loadManifest().catch(e => { setStatus("Manifest failed: " + e.message, "bad"); log("Could not load firmware/manifest.json: " + e.message, "bad"); });
   globalThis.__flash = { flashFirmware, bootMode, loadManifest, md5hex, sha256Hex, WebUSBTransport, get manifest() { return manifest; } };
 
