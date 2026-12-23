@@ -21,6 +21,7 @@ bool wf_checkpoint_write(const char *path,const char *text);
 void wf_checkpoint_remove(const char *path);
 bool wf_platform_prepare(void);
 void wf_platform_restore(void);
+void wf_platform_diag_json(char *out, size_t cap);
 #ifdef __cplusplus
 }
 #endif

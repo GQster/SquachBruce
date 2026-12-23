@@ -53,6 +53,11 @@
 #include <WiFi.h>
 #include <globals.h>
 
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(LITE_VERSION)
+// WiFite platform DMA diagnostics (lib/BruceWifite); surfaced in `sys info`.
+extern "C" void wf_platform_diag_json(char *out, size_t cap);
+#endif
+
 static void reply(const String &j) { serialJsonPrintln(j); }
 static bool fail(const String &cmd, const String &err) {
     reply("{\"ok\":false,\"cmd\":" + jsonStr(cmd) + ",\"error\":" + jsonStr(err) + "}");
@@ -150,6 +155,15 @@ static bool sysInfo() {
     j += ",\"psramTotal\":" + String((unsigned)ESP.getPsramSize());
     j += ",\"psramFree\":" + String((unsigned)ESP.getFreePsram());
     j += ",\"dmaLargest\":" + String((unsigned)radioLargestDmaBlock());
+    j += ",\"dmaFree\":" + String((unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA));
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(LITE_VERSION)
+    {
+        char wfd[400];
+        wf_platform_diag_json(wfd, sizeof(wfd));
+        j += ",\"wfDiag\":";
+        j += wfd;
+    }
+#endif
     j += ",\"uptimeMs\":" + String((unsigned)millis());
     j += ",\"battery\":" + String(batt < 0 ? "null" : String(batt));
     j += ",\"littlefs\":" + fsUsageJson(true, LittleFS.totalBytes(), LittleFS.usedBytes());
