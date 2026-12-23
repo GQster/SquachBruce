@@ -1873,9 +1873,9 @@ test("demo back/home: Back one level, Home = category root", async t => {
 
 test("branding: SquachBruce title/header, upstream attribution kept", async t => {
   assert.match(html, /<title>SquachBruce/);
-  assert.match(html, /<h1>🦈 SquachBruce<\/h1>/);
+  assert.match(html, /<h1><img class="logo" src="icons\/icon-192\.png" alt="">SquachBruce<\/h1>/);
   assert.doesNotMatch(html, /<title>Bruce/);
-  assert.doesNotMatch(html, /<h1>🦈 Bruce<\/h1>/);
+  assert.doesNotMatch(html, /<h1>(?:<img[^>]*>)?Bruce<\/h1>/);
   assert.match(html, /fork of the Bruce firmware/);
   assert.match(html, /SquachWatch/);
 });

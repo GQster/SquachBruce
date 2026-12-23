@@ -450,7 +450,8 @@ class TestScreenToolContract(unittest.TestCase):
 
     def test_page_branding_and_collapsed_screen_settings(self):
         self.assertIn("<title>SquachBruce", PAGE)
-        self.assertIn("<h1>🦈 SquachBruce</h1>", PAGE)
+        self.assertIn('<h1><img class="logo" src="icons/icon-192.png" '
+                      'alt="">SquachBruce</h1>', PAGE)
         self.assertNotIn("<title>Bruce", PAGE)
         manifest = read("webui-usb/manifest.webmanifest")
         self.assertIn('"name": "SquachBruce Phone Page"', manifest)
@@ -507,9 +508,23 @@ class TestScreenToolContract(unittest.TestCase):
             self.assertIn("controllerchange", page, name)
             self.assertIn("sb-sw-reloaded", page, name)
             self.assertIn("reg.update()", page, name)
-        # favicon is a real file (not a fragile data-URI), kept in sync across trees
-        self.assertEqual(read("webui-usb/favicon.svg"), read("docs/favicon.svg"))
-        self.assertIn('href="favicon.svg"', PAGE)
+        # logo/favicon are real files (not fragile data-URIs), kept in
+        # sync across trees; manifest icons make the installed app use
+        # the SquachBruce logo instead of a generic placeholder
+        for icon in ("icon-192.png", "icon-512.png",
+                     "icon-maskable-512.png", "apple-touch-icon.png",
+                     "favicon-32.png"):
+            with open(os.path.join(ROOT, "webui-usb/icons", icon),
+                      "rb") as f:
+                webui_icon = f.read()
+            with open(os.path.join(ROOT, "docs/icons", icon), "rb") as f:
+                self.assertEqual(webui_icon, f.read(), icon)
+        self.assertIn('href="icons/favicon-32.png"', PAGE)
+        self.assertIn('href="icons/apple-touch-icon.png"', PAGE)
+        manifest = read("webui-usb/manifest.webmanifest")
+        self.assertIn('"src": "icons/icon-192.png"', manifest)
+        self.assertIn('"src": "icons/icon-512.png"', manifest)
+        self.assertIn('"purpose": "maskable"', manifest)
         # back links go to explicit current index, not bare ./
         self.assertIn('href="index.html"', read("webui-usb/flash.html"))
         self.assertNotIn('href="./"', read("webui-usb/flash.html"))

@@ -6,7 +6,8 @@
 <meta name="theme-color" content="#0b0f14">
 <meta name="description" content="SquachBruce — browser control page for the ESP32 surveillance-device detector: live WiFi/BLE scanning (Flock, drones, AirTags, cameras), a signal-strength monitor, and in-browser firmware flashing over USB.">
 <title>SquachBruce — Phone / PC Page (USB)</title>
-<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <!--
   Single-file phone/PC page for SquachBruce (Grant's fork of Bruce
@@ -47,6 +48,7 @@
     padding-left:env(safe-area-inset-left); padding-right:env(safe-area-inset-right); }
   header { padding:12px 16px; border-bottom:1px solid #1f2937; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   h1 { font-size:20px; margin:0; flex:1 1 auto; }
+  .logo { height:36px; width:36px; vertical-align:-11px; margin-right:2px; }
   /* Mobile header: a title row with a compact help button, and one Connect menu. */
   .titlebar { display:flex; align-items:center; gap:8px; flex:1 1 220px; min-width:0; }
   .iconbtn { width:40px; min-width:40px; height:40px; min-height:40px; padding:0; border-radius:50%;
@@ -291,7 +293,7 @@
 <body>
 <header>
   <div class="titlebar">
-    <h1>🦈 SquachBruce</h1>
+    <h1><img class="logo" src="icons/icon-192.png" alt="">SquachBruce</h1>
     <button id="tips" class="iconbtn" aria-pressed="false" data-tip="Tips mode: tap any control to see what it does without activating it. On touch, you can also long-press any control for its tooltip.">?</button>
   </div>
   <span class="status" id="conn">not connected</span>
