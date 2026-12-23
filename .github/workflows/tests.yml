@@ -50,7 +50,7 @@ jobs:
           python-version: "3.12"
       - name: Run
         working-directory: tests/sim
-        run: python -m unittest test_simulator test_conformance
+        run: python -m unittest test_simulator test_conformance test_e2e_menu
 
   page-tests:
     name: Page + flasher (node)
