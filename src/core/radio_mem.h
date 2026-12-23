@@ -35,7 +35,20 @@ constexpr size_t RADIO_WIFI_MIN_DMA_BLOCK = 15 * 1024;
 // ~15.8 kB contiguous and the controller still fails ("Malloc failed"), so the
 // threshold must sit comfortably above that; the SDR bank hand-off below gives
 // the heap ~64 kB more when the check fails.
+#ifdef ESP32S3DEVKITC1
+// ESP32-S3-DevKitC-1 (N16R8, SquachBruce): the 48 KiB figure above is Cardputer-ADV
+// tuning and over-refuses here. On this board any first radio use (WiFi *or* BLE) takes
+// a one-time ~27 KiB DMA-pool fragmentation split that esp_wifi_deinit cannot undo
+// (HW-measured: fresh dmaLargest 59,380 -> 31,732 after a WiFite cycle, stable across
+// cycles; BLE-only and detector-only land at 53,236). esp_bt was HW-verified to init and
+// actively scan (34 devices w/ RSSI) at dmaLargest=31,732 with no failure, so 48 KiB was
+// blocking WiFite->BLE / detector->BLE tool switches for no real reason. 28 KiB admits the
+// stable 31,732 gate point with ~3 KiB headroom for boot variance, and sits well above any
+// observed esp_bt floor. Board-gated so Cardputer and every other board keep 48 KiB.
+constexpr size_t RADIO_BLE_MIN_DMA_BLOCK = 28 * 1024;
+#else
 constexpr size_t RADIO_BLE_MIN_DMA_BLOCK = 48 * 1024;
+#endif
 
 // SDR bank hand-off (implemented in modules/wifi/sdr.cpp): the SDR engine's
 // 64 KiB SRAM bank is kept out of the heap behind a fence allocation so the IQ
