@@ -2629,6 +2629,10 @@ function renderPinFields(pins) {
   box.appendChild(grid);
 }
 $("bleApiToggle").onclick = async () => {
+  // The board then answers over Bluetooth only, so this page cannot turn it off again.
+  if ($("bleApiToggle").ariaPressed !== "true" &&
+      !confirm("Turn on the BLE API? The board will only answer over Bluetooth, so this page " +
+               "loses it until you unplug the board and plug it back in.")) return;
   const r = await request("sys bleapi toggle", "sys.bleapi");
   $("cfgStatus").textContent = r.ok ? "BLE API " + (r.bleApi ? "on" : "off") : r.error;
   setPressed($("bleApiToggle"), !!(r.ok && r.bleApi));

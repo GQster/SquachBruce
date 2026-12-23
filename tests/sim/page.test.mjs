@@ -282,7 +282,7 @@ function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = nul
     return e;
   };
   const tipEl = () => body.children.find(c => c.id === "tipbubble");
-  return { els, device, port, api, document, pickerCalls, serialPickerCalls,
+  return { ctx, els, device, port, api, document, pickerCalls, serialPickerCalls,
            listeners, serialListeners, downloads, body, fire, tipEl,
            feed: async chunk => { device.push(chunk); await tick(); },
            feedSerial: async chunk => { port.push(chunk); await tick(); },
@@ -2198,6 +2198,12 @@ test("system config: Config-menu settings round-trip in demo", async t => {
 test("system power/bleapi/appstore commands in demo", async t => {
   const p = await demoPage(t);
   await p.els.tabSystem.click(); await tick();
+  // It takes the board away from this page, so it asks first.
+  let asked = ""; p.ctx.confirm = msg => { asked = msg; return false; };
+  await p.els.bleApiToggle.click(); await tick();
+  assert.match(asked, /only answer over Bluetooth/);
+  assert.equal(p.api.demoBoard.cfg.bleApi, false);
+  p.ctx.confirm = () => true;
   await p.els.bleApiToggle.click(); await tick();
   assert.equal(p.api.demoBoard.cfg.bleApi, true);
   assert.match(p.els.bleApiToggle.className, /state-on/);
