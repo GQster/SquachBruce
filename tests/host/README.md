@@ -7,6 +7,12 @@ to disable); sanitizers are off by default on MinGW.
 
 ## What is tested directly (real firmware code, nothing replicated)
 
+- `src/core/radio_mem.h` - the WiFi/BLE DMA gates: a radio whose driver is
+  already initialized passes even with a low largest DMA block (the RC-MEM
+  regression), an uninitialized radio still needs the block.
+- `src/core/serial_json.cpp` - base64 decode/encode edge cases (exact-size
+  input accepted, over-maxOut rejected, malformed input, embedded NUL in the
+  String variant, encode/decode round-trip).
 - `src/modules/detector/signatures.cpp` — compiled and linked as-is:
   OUI/UUID/BT-name/SSID/manufacturer-ID lookups (incl. Flock HIGH
   MA-L vs LOW module-vendor rows, first-match-wins via the exact

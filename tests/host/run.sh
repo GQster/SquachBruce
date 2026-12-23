@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Host unit tests for the detector module. No PlatformIO, no hardware.
-# Compiles the REAL signatures.cpp and #includes the REAL detector.cpp
-# against stub headers in stubs/ (Arduino/NimBLE/esp_wifi/FreeRTOS/...).
+# Host unit tests: detector engine, radio memory gates, serial JSON helpers.
+# No PlatformIO, no hardware. Compiles REAL sources against stub headers.
 # See README.md for what is/isn't covered.
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(cd ../.. && pwd)"
-BIN="$(mktemp -d)/test_detector"
-trap 'rm -rf "$(dirname "$BIN")"' EXIT
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
 
 CXX="${CXX:-g++}"
 # -D_GNU_SOURCE: signatures.cpp uses strcasestr/strcasecmp (glibc).
@@ -15,12 +14,27 @@ CXX="${CXX:-g++}"
 # toolchain lacks them, rerun with SANITIZE= (empty).
 SANITIZE="${SANITIZE--fsanitize=address,undefined -fno-sanitize-recover=all}"
 
+echo "== detector engine =="
+# shellcheck disable=SC2086
 "$CXX" -std=c++17 -g -O1 -Wall -Wextra -D_GNU_SOURCE $SANITIZE \
-    -I stubs \
-    -I "$ROOT/src/modules/detector" \
+    -I stubs -I "$ROOT/src/modules/detector" \
     test_detector.cpp \
     "$ROOT/src/modules/detector/signatures.cpp" \
     "$ROOT/src/modules/detector/remote_id.cpp" \
-    -o "$BIN"
+    -o "$TMP/test_detector"
+"$TMP/test_detector"
 
-"$BIN"
+echo "== radio memory gates =="
+# shellcheck disable=SC2086
+"$CXX" -std=c++17 -g -O1 -Wall -Wextra -DBRUCE_NO_SDR_JAMMER=1 $SANITIZE \
+    -I stubs -I "$ROOT/src" \
+    test_radio_mem.cpp -o "$TMP/test_radio_mem"
+"$TMP/test_radio_mem"
+
+echo "== serial JSON helpers =="
+# shellcheck disable=SC2086
+"$CXX" -std=c++17 -g -O1 -Wall -Wextra $SANITIZE \
+    -I stubs -I "$ROOT/src/core" \
+    test_serial_json.cpp "$ROOT/src/core/serial_json.cpp" \
+    -o "$TMP/test_serial_json"
+"$TMP/test_serial_json"

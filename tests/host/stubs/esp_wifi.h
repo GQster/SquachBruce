@@ -75,3 +75,11 @@ inline esp_err_t esp_wifi_set_promiscuous_filter(const wifi_promiscuous_filter_t
 inline esp_err_t esp_wifi_set_promiscuous_rx_cb(wifi_promiscuous_cb_t) { return ESP_OK; }
 inline esp_err_t esp_wifi_set_promiscuous(bool) { return ESP_OK; }
 inline esp_err_t esp_wifi_set_channel(uint8_t, wifi_second_chan_t) { return ESP_OK; }
+
+// Driver-state probe used by the radio memory gates. Default: not initialized.
+inline wifi_mode_t g_wifiMode = WIFI_MODE_NULL;
+inline esp_err_t g_wifiGetModeResult = -1; // ESP_ERR_WIFI_NOT_INIT
+inline esp_err_t esp_wifi_get_mode(wifi_mode_t *mode) {
+    if (mode) *mode = g_wifiMode;
+    return g_wifiGetModeResult;
+}

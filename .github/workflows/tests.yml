@@ -1,0 +1,65 @@
+name: Tests (host)
+
+# The other workflows only build firmware. This one runs the fast host-side
+# suites that catch logic regressions without hardware:
+#   - C++ host tests (detector engine, radio memory gates, serial JSON)
+#   - Python board simulator + protocol conformance
+#   - Node page/flasher tests
+
+on:
+  push:
+    branches:
+      - squach-detector
+      - main
+      - dev
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "webui-usb/**"
+      - "docs/**"
+      - "lib/**"
+      - "platformio.ini"
+      - ".github/workflows/tests.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "webui-usb/**"
+      - "docs/**"
+      - "lib/**"
+      - "platformio.ini"
+      - ".github/workflows/tests.yml"
+  workflow_dispatch:
+
+jobs:
+  host-tests:
+    name: C++ host tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run (detector + radio mem + serial json)
+        run: bash tests/host/run.sh
+
+  sim-tests:
+    name: Simulator + conformance (python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run
+        working-directory: tests/sim
+        run: python -m unittest test_simulator test_conformance
+
+  page-tests:
+    name: Page + flasher (node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run
+        working-directory: tests/sim
+        run: node --test page.test.mjs flash.test.mjs
