@@ -78,7 +78,10 @@ PHONE_CPP = read("src/core/serial_commands/phone_commands.cpp")
 CRACK_CPP = read("src/modules/wifi/crack_capture.cpp")
 SNAP_CPP = read("src/core/menu_snapshot.cpp")
 DOCS = read("docs/DETECTOR.md")
-PAGE = read("webui-usb/index.html")
+# The page's JS now lives in an external, deferred app.js; index.html keeps only
+# markup. Concatenate both so JS-content checks below see the behaviour and markup
+# checks see the HTML (the two halves don't overlap).
+PAGE = read("webui-usb/index.html") + "\n" + read("webui-usb/app.js")
 
 DET = {"mac": "AA:BB:CC:DD:EE:FF", "type": "FLOCK", "conf": "high",
        "rssi": -60, "ch": 6, "ble": False, "name": "x", "vendor": "y"}
@@ -505,9 +508,16 @@ class TestScreenToolContract(unittest.TestCase):
         for name in ("index.html", "flash.html", "commands.html"):
             page = read("webui-usb/" + name)
             self.assertEqual(page, read("docs/" + name), name)
-            self.assertIn("controllerchange", page, name)
-            self.assertIn("sb-sw-reloaded", page, name)
-            self.assertIn("reg.update()", page, name)
+            # index.html's SW registration lives in app.js (external); the others inline.
+            js = read("webui-usb/app.js") if name == "index.html" else page
+            self.assertIn("controllerchange", js, name)
+            self.assertIn("sb-sw-reloaded", js, name)
+            self.assertIn("reg.update()", js, name)
+        # The page's JS is an external, deferred app.js: kept in sync across trees,
+        # linked from the page, and precached by the service worker.
+        self.assertEqual(read("webui-usb/app.js"), read("docs/app.js"))
+        self.assertIn('<script defer src="app.js"></script>', read("webui-usb/index.html"))
+        self.assertIn('"./app.js"', read("webui-usb/sw.js"))
         # logo/favicon are real files (not fragile data-URIs), kept in
         # sync across trees; manifest icons make the installed app use
         # the SquachBruce logo instead of a generic placeholder

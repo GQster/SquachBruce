@@ -18,7 +18,9 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(path.join(here, "../../webui-usb/index.html"), "utf8");
-const scriptSrc = html.match(/<script>([\s\S]*)<\/script>/)[1];
+// The page's JS now lives in an external, deferred app.js (loaded from <head>);
+// index.html keeps only markup. Run app.js unmodified in the vm; scan `html` for markup.
+const scriptSrc = readFileSync(path.join(here, "../../webui-usb/app.js"), "utf8");
 const HOOK = `
 ;globalThis.__test = { handleLine, connect, send, render, detections, history,
   huntPoints, showTab, fsList, request, b64enc, b64dec,
