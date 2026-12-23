@@ -30,12 +30,41 @@ ASSERT = {
     "Detector": ["DETECTOR"],
     "Sniffer": ["SNIFFER", "Sniff"],
 
-    # Jam Detect is graphics-heavy: its text is drawn only on change and was
-    # missing in one HW capture (1,560 draw ops, no text). Accept non-blank.
-    "Jam Detect": [],
+    # Anchored HW capture (stream on before entry) shows the title "JAM DETECT";
+    # its spectrum text is intermittent, so assert only the stable title.
+    "Jam Detect": ["JAM DETECT"],
     "Brucegotchi": ["FRND", "CH "],
     "AP info": ["AP", "Info"],
+    # Graphics-only: no text, no entry keyframe - [] accepts an unanchored,
+    # non-blank capture (harness supports this now).
+    "Channel Analyzer": [],
 }
+
+# Path sanity map (NOT a security gate): a label is only descended into when
+# the current menu title is one of its known parents. It catches bookkeeping
+# bugs - a BLE tool recorded under the WiFi menu, scanned AP names under
+# Config, etc. Unknown parents/titles default to allowed, so menus can evolve.
+ALLOWED_PARENTS = {
+    "Main Menu": {"WiFi", "BLE", "Bluetooth", "RF", "NRF24", "LoRa", "FM", "IR",
+                  "Ethernet", "GPS", "RFID", "Files", "JS Interpreter", "Clock",
+                  "Others", "Wire Tools", "Config"},
+    "WiFi": {"Connect to Wifi", "Start WiFi AP", "Turn Off WiFi", "AP info",
+             "Detector", "Wifi Atks", "Evil Portal", "NetCut", "Listen TCP",
+             "Client TCP", "SOCKS4 Proxy", "TelNET", "SSH", "Sniffer",
+             "Channel Analyzer", "Jam Detect", "Scan Hosts", "Wireguard",
+             "Responder", "Brucegotchi", "WiFite", "WiFi Pass Recovery",
+             "Config"},
+}
+_BLE_CHILDREN = {"Media Cmds", "BLE Scan", "iBeacon", "Bad BLE", "BLE Keyboard",
+                 "BLE Spam", "BLE Suite", "Ninebot", "Presenter mode"}
+ALLOWED_PARENTS["Bluetooth"] = _BLE_CHILDREN
+ALLOWED_PARENTS["BLE"] = _BLE_CHILDREN
+
+
+def parent_allows(parent_title, label):
+    """Path-sanity check: is `label` a plausible child of `parent_title`?"""
+    allowed = ALLOWED_PARENTS.get(parent_title)
+    return True if allowed is None else label in allowed
 
 # SCANNED/DYNAMIC CONTENT - NOT A MENU TREE. These entries open a list of
 # scanned APs or filesystem entries: select the entry and record the snapshot,
@@ -74,11 +103,7 @@ DENY = {
     "Wireguard": "JAM: config keyboard",
     "BLE Spam": "native TFT loop that transmits spam",
     "BLE Suite": "native TFT loop",
-    # Graphics-only and it never emits an entry fillScreen keyframe (1,235 draw
-    # ops captured, no keyframe) - the current harness model cannot confirm
-    # entry for it, so it is not walkable until the harness supports keyframe-
-    # less graphics tools.
-    "Channel Analyzer": "no entry keyframe (graphics-only)",
+
     "Wifite": "native TFT app; use the WiFite panel instead",
     "Scan networks": "native WiFite scan table",
     "Router table": "native WiFite table",
