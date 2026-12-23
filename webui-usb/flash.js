@@ -49,6 +49,18 @@ export function initFlasher(root = document, prefix = "", hooks = {}) {
     }
   }
 
+  // Restart from download mode into the firmware just written, as esptool does on
+  // the ESP32-S3. Boot mode's 1200-baud touch sets a "force download" flag that
+  // survives a reset, so clear it first (RTC_CNTL_OPTION1_REG, bit 0). Then pulse
+  // RTS: the bundled hard_reset only releases it, which resets nothing by itself.
+  async function restartIntoApp(loader, transport) {
+    try { await loader.writeReg(0x6000812c, 0, 1); }
+    catch (e) { log("Could not clear the download flag: " + ((e && e.message) || e), "warn"); }
+    await transport.setDTR(false);   // DTR on would select download mode again
+    await transport.setRTS(true);
+    await loader.after("hard_reset", true);
+  }
+
   async function bootMode() {
     if (busy) return;
     const sel = ($("transportSel") && $("transportSel").value) || "auto";
@@ -471,9 +483,15 @@ export function initFlasher(root = document, prefix = "", hooks = {}) {
       });
       bar.value = 100;
       log("Written and MD5-verified in flash.", "ok");
-      await loader.after("hard_reset", true);
-      setStatus("Done — board resetting. Unplug, then plug into your phone.", "ok");
-      log("Done. Open the SquachBruce page and Connect USB.", "ok");
+      // The flash is already verified: a failed restart must not report it as failed.
+      try {
+        await restartIntoApp(loader, transport);
+        setStatus("Done. The board is restarting: wait a few seconds, then tap Connect.", "ok");
+        log("Done. If the board doesn't show up when you connect, tap RESET or replug it.", "ok");
+      } catch (e) {
+        setStatus("Done, but the board may still be in boot mode: tap RESET or replug it, then Connect.", "ok");
+        log("Restart after flashing not confirmed: " + ((e && e.message) || e), "warn");
+      }
     } catch (e) {
       const msg = (e && e.message) || String(e);
       setStatus("Failed: " + msg, "bad");

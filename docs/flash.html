@@ -39,7 +39,7 @@
       <li><b>Android Chrome (experimental):</b> WebUSB flashing. Tap <b>Boot mode</b> first - it asks the running board to reboot into download mode over USB, so you don't need the buttons - then Connect &amp; flash and pick the board. If it fails, hold <b>BOOT</b> while plugging the board in (ROM download mode), then Connect &amp; flash - or use a PC, the supported path.</li>
       <li>Plug the board into the PC with a data USB cable, using the board's <b>native USB port</b> (usually labeled USB, not COM/UART).</li>
       <li>Click <b>Connect &amp; flash</b> and pick the board's port. The chip is checked first — only ESP32-S3 is flashed.</li>
-      <li>Wait for “Done”, then unplug and plug into your phone.</li>
+      <li>Wait for “Done”. The board restarts by itself; then connect to it, or plug it into your phone.</li>
     </ol>
     <p class="warn">No port listed, or connect fails? Tap <b>Boot mode</b> first - it reboots the board into download mode over USB. If that still fails, hold <b>BOOT</b>, tap <b>RESET</b> (or replug USB while holding BOOT), release BOOT, then try again. Also close anything else using the port (serial monitors, PlatformIO).</p>
   </div>

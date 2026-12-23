@@ -42,13 +42,22 @@ async function makePage(opts = {}) {
   for (const id of ["log","status","fwInfo","flashBtn","bootBtn","baud","eraseAll","showAll","bar","transportSel"])
     els[id] = new El();
   els.baud.value = "460800"; els.flashBtn.disabled = true; els.transportSel.value = opts.transportSel ?? "auto";
-  const calls = { writeFlash: null, after: null, requestPort: null, confirm: [] };
-  class FakeTransport { constructor(port) { this.port = port; } async disconnect() { calls.disconnected = true; } }
+  const calls = { writeFlash: null, after: null, requestPort: null, confirm: [], reset: [] };
+  class FakeTransport {
+    constructor(port) { this.port = port; }
+    async disconnect() { calls.disconnected = true; }
+    async setDTR(v) { calls.reset.push("DTR=" + v); }
+    async setRTS(v) { if (opts.resetFail) throw new Error("port gone"); calls.reset.push("RTS=" + v); }
+  }
   class FakeLoader {
     constructor(o) { calls.loaderOpts = o; }
     async main() { if (opts.connectFail) throw new Error("Failed to connect with the device"); return opts.chip ?? "ESP32-S3 (QFN56) (revision v0.2)"; }
     async writeFlash(o) { calls.writeFlash = o; o.reportProgress(0, 50, 100); o.reportProgress(0, 100, 100); }
-    async after(mode, otg) { calls.after = [mode, otg]; }
+    async after(mode, otg) { calls.after = [mode, otg]; calls.reset.push(mode); }
+    async writeReg(addr, value, mask) {
+      if (opts.writeRegFail) throw new Error("no reply");
+      calls.reset.push("reg " + addr.toString(16) + "=" + value + "&" + mask);
+    }
   }
   const ctx = {
     console, document: { getElementById: id => els[id], createElement: () => new El() },
@@ -97,6 +106,29 @@ test("happy path: verify sha, chip guard, writeFlash 0x0, progress, reset", asyn
   assert.equal(JSON.stringify(calls.after), JSON.stringify(["hard_reset", true]));
   assert.match(els.status.textContent, /Done/);
   assert.equal(calls.disconnected, true);
+});
+
+test("after flashing: clears the forced download flag, then pulses RTS with DTR off", async () => {
+  const { ctx, els, calls } = await makePage();
+  await ctx.__flash.flashFirmware();
+  assert.deepEqual(calls.reset, ["reg 6000812c=0&1", "DTR=false", "RTS=true", "hard_reset"]);
+  assert.match(els.status.textContent, /restarting.*Connect/);
+});
+
+test("after flashing: the reset still runs if the flag write gets no reply", async () => {
+  const { ctx, els, calls } = await makePage({ writeRegFail: true });
+  await ctx.__flash.flashFirmware();
+  assert.deepEqual(calls.reset, ["DTR=false", "RTS=true", "hard_reset"]);
+  assert.match(els.status.textContent, /Done/);
+});
+
+test("after flashing: a failed restart still reports the verified flash as done", async () => {
+  const { ctx, els, calls } = await makePage({ resetFail: true });
+  await ctx.__flash.flashFirmware();
+  assert.ok(calls.writeFlash);
+  assert.match(els.status.textContent, /^Done.*tap RESET or replug/);
+  assert.doesNotMatch(els.status.textContent, /Failed/);
+  assert.equal(els.flashBtn.disabled, false);
 });
 
 test("erase-all requires confirm text and passes through", async () => {
