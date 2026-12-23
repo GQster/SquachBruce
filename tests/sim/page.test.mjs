@@ -2559,17 +2559,17 @@ test("wifite: Rescan button sends tool set rescan", async t => {
   assert.ok(p.device.sentText().includes("tool set rescan\n"));
 });
 
-test("about: the WiFi and Bluetooth menu rows have their own text, not the fallback", async t => {
+test("about: the WiFi, Bluetooth and RF menu rows have their own text, not the fallback", async t => {
   const p = await demoPage(t);
   // Read the rows from the firmware menus, so a new tool without a text fails here.
   const rows = [];
-  for (const [file, skip] of [["WifiMenu.cpp", ["ReverseShell", "Dual Band Analyzer"]], ["BleMenu.cpp", ["BLE Sniffer"]]]) {
+  for (const [file, skip] of [["WifiMenu.cpp", ["ReverseShell", "Dual Band Analyzer"]], ["BleMenu.cpp", ["BLE Sniffer"]], ["RFMenu.cpp", []]]) {
     const src = readFileSync(path.join(here, "../../src/core/menu_items/" + file), "utf8");
     const menu = src.slice(src.indexOf("::optionsMenu()"), src.indexOf("loopOptions("));
     for (const m of menu.matchAll(/\{"([^"]+)",/g))
       if (!skip.includes(m[1]) && m[1] !== "Config") rows.push(m[1]);
   }
-  assert.ok(rows.length > 25, "menu rows found: " + rows.length);
+  assert.ok(rows.length > 36, "menu rows found: " + rows.length);
   for (const label of rows) {
     p.api.updateAbout(label);
     const parts = p.els.aboutBody.children;
@@ -2578,6 +2578,21 @@ test("about: the WiFi and Bluetooth menu rows have their own text, not the fallb
     assert.match(parts[2].textContent, /^Output: \S/, label);
     assert.match(parts[3].textContent, /^Limits: \S/, label);
   }
+});
+
+test("about: submenu rows, same name in two menus, and rows that carry their value", async t => {
+  const p = await connected(t);
+  const about = label => { p.api.updateAbout(label);
+    return p.els.aboutSummary.textContent + " | " + p.els.aboutBody.children[0].textContent; };
+  await p.feed(menuLine(41, "SDR", ["Spectrum", "Freq: 2437"], { type: 1 }) + "\n");
+  assert.match(about("Spectrum"), /About: SDR Spectrum \| Receive-only/);
+  assert.match(about("Freq: 2437"), /Sets the frequency/);
+  assert.match(about("Rate: 80M"), /samples per second/);
+  await p.feed(menuLine(42, "Radio Frequency", ["Spectrum"], { type: 1 }) + "\n");
+  assert.match(about("Spectrum"), /About: Spectrum \|/);
+  for (const label of ["Target Atks", "Deauth Flood", "Record IQ", "RSSI Spectrum", "Listen"])
+    assert.doesNotMatch(about(label), /Bruce tool:/, label);
+  assert.match(about("Something new"), /Bruce tool: Something new/);
 });
 
 test("launch: only tools the page can't finish ask first", async t => {
