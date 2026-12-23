@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0b0f14">
 <meta name="description" content="SquachBruce — browser control page for the ESP32 surveillance-device detector: live WiFi/BLE scanning (Flock, drones, AirTags, cameras), a signal-strength monitor, and in-browser firmware flashing over USB.">
 <title>SquachBruce — Phone / PC Page (USB)</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦈</text></svg>">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="manifest" href="manifest.webmanifest">
 <!--
   Single-file phone/PC page for SquachBruce (Grant's fork of Bruce
@@ -5254,12 +5254,16 @@ if ("serviceWorker" in navigator) {
     } catch (e) {}
     location.reload();
   });
-  navigator.serviceWorker.register("sw.js").then(reg => {
+  // Defer registration until the page is interactive so it adds nothing to initial
+  // main-thread work (lower TBT); it only enables offline/caching, not first paint.
+  const registerSW = () => navigator.serviceWorker.register("sw.js").then(reg => {
     reg.update().catch(() => {});
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) reg.update().catch(() => {});
     });
   }).catch(() => {});
+  if (document.readyState === "complete") registerSW();
+  else addEventListener("load", registerSW, { once: true });
 }
 if (new URLSearchParams(location.search).get("demo") === "1") startDemo();
 </script>

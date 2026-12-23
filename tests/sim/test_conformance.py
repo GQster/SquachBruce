@@ -507,6 +507,9 @@ class TestScreenToolContract(unittest.TestCase):
             self.assertIn("controllerchange", page, name)
             self.assertIn("sb-sw-reloaded", page, name)
             self.assertIn("reg.update()", page, name)
+        # favicon is a real file (not a fragile data-URI), kept in sync across trees
+        self.assertEqual(read("webui-usb/favicon.svg"), read("docs/favicon.svg"))
+        self.assertIn('href="favicon.svg"', PAGE)
         # back links go to explicit current index, not bare ./
         self.assertIn('href="index.html"', read("webui-usb/flash.html"))
         self.assertNotIn('href="./"', read("webui-usb/flash.html"))
