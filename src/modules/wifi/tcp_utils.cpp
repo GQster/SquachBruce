@@ -9,6 +9,7 @@ bool inputMode;
 
 void listenTcpPort() {
     if (!wifiConnected) wifiConnectMenu();
+    if (!wifiConnected) return; // backed out: don't ask for a server that can't be reached
 
     String portNumber = num_keyboard("", 5, "TCP port to listen");
     if (portNumber.length() == 0 || portNumber == "\x1B") {
@@ -90,6 +91,7 @@ void listenTcpPort() {
 
 void clientTCP() {
     if (!wifiConnected) wifiConnectMenu();
+    if (!wifiConnected) return; // backed out: don't ask for a server that can't be reached
 
     String _ip = WiFi.localIP().toString();
     _ip = _ip.substring(0, _ip.lastIndexOf('.')) + ".";

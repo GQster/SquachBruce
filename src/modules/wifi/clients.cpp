@@ -1162,7 +1162,9 @@ void runSessionUiLoop(const String &title) {
         if (check(SelPress)) {
             String message = keyboard("", 76, title + " Command:");
 
-            if (message == "cls" || message == "clear") {
+            if (message == "\x1B") {
+                // backed out: send nothing
+            } else if (message == "cls" || message == "clear") {
                 appendSessionCommandToLog(message);
                 resetClientScreen(title.c_str());
             } else {
@@ -1199,6 +1201,7 @@ char *stringTochar(const String &s) {
 
 void ssh_setup(String host) {
     if (!wifiConnected) wifiConnectMenu();
+    if (!wifiConnected) return; // backed out: don't ask for a server that can't be reached
     if (!initClientMutex()) {
         displayError("SSH mutex creation failed.", true);
         returnToMenu = true;
@@ -1257,6 +1260,7 @@ void telnet_loop() { telnetWorkerTask(nullptr); }
 
 void telnet_setup() {
     if (!wifiConnected) wifiConnectMenu();
+    if (!wifiConnected) return; // backed out: don't ask for a server that can't be reached
     if (!initClientMutex()) {
         displayError("Telnet mutex creation failed.", true);
         returnToMenu = true;

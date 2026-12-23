@@ -828,6 +828,10 @@ String generalKeyboard(
         }
         // Prioritize Serial Input for navigation
         if (SerialCmdPress) { // only for Remote Control, if no type of input was detected on device
+            if (check(EscPress)) { // Back/Home from the phone page: same as the on-screen BACK key
+                current_text = "\x1B";
+                break;
+            }
             if (check(SelPress)) {
                 selection_made = true;
             }
