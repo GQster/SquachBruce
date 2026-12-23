@@ -565,7 +565,7 @@ function showTab(name) {
   // P1 (RC-A): drop any stale native menu/screen state so a previous tab's
   // tool mirror can't flash before this tab's fresh snapshot lands. A genuinely
   // running panel is in toolState and survives; goCategory re-syncs the menu.
-  menuRunning = ""; screenState.lines = []; screenState.texts = [];
+  menuRunning = ""; clearNativeConfirm(); screenState.lines = []; screenState.texts = [];
   for (const t of TABS) {
     $("tab" + t).className = t === name ? "active" : "";
     $("tab" + t).ariaPressed = t === name ? "true" : "false";
@@ -1215,13 +1215,39 @@ function trackNavPath(title) {
   if (i >= 0) navPath = navPath.slice(0, i + 1);   // went back up
   else navPath.push(title);                        // descended
 }
+// Tapping a submenu makes the board emit a brief {active:false, running:<label>}
+// dispatch frame before the submenu's own {active:true} snapshot arrives. A real
+// screen-only tool (BLE Spam, ...) stays in that running-no-active state. The two are
+// indistinguishable in a single snapshot, so the purple screen mirror is shown only
+// after the state survives a short confirm (a submenu resolves to an active menu long
+// before that). On a slow/dropped stream the confirm also re-polls so the blink can't
+// strand the mirror. Demo emits no dispatch frame, so it confirms immediately.
+let nativeConfirmed = false;
+let nativeTimers = [];
+function clearNativeConfirm() {
+  nativeConfirmed = false;
+  nativeTimers.forEach(clearTimeout);
+  nativeTimers = [];
+}
+function armNativeConfirm() {
+  if (nativeConfirmed || nativeTimers.length) return;
+  nativeTimers.push(setTimeout(() => {
+    if (connectedNow() && menuRunning && !(menuSnap && menuSnap.active)) send("menu get");
+    nativeTimers.push(setTimeout(() => {
+      nativeTimers = [];
+      if (menuRunning && !(menuSnap && menuSnap.active)) { nativeConfirmed = true; updateNavUi(); }
+    }, 400));
+  }, 300));
+}
 function navMode() {
   if (!connectedNow()) return "off";
   if (effectiveTool()) return "tool";
   // RC-A: an active (tappable) menu always wins over a stray `running`, so the
   // purple screen mirror is never shown while a usable menu is available.
   if (menuSnap && menuSnap.active) return "menu";
-  if (menuRunning) return "native";
+  // A running-no-active state shows as "waiting" (keeps the prior rows, watchdog re-polls)
+  // until it is confirmed a real screen-only tool. Demo has no dispatch blink.
+  if (menuRunning) return (demoBoard || nativeConfirmed) ? "native" : "waiting";
   return "waiting";
 }
 function updateNavUi() {
@@ -1294,6 +1320,7 @@ function renderMenu(j) {
   // RC-A: treat `running` as a real native tool only when there is no active
   // menu and it is not a category entry label (a transient dispatch frame).
   menuRunning = (j.active || CATEGORY_MENU_LABELS.has(j.running)) ? "" : (j.running || "");
+  if (menuRunning && !demoBoard) armNativeConfirm(); else clearNativeConfirm();
   if (j.active) trackNavPath(j.title);
   else if (!navPath.length && j.title) trackNavPath(j.title);
   const list = $("menuList");

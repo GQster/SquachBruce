@@ -1624,6 +1624,7 @@ test("menu: native screen tool exposes Up/Down/Select keys that drive the tool",
   // Jam Detect is a native tool with no panel -> native mode.
   await p.feed(JSON.stringify({ seq: 5, type: 1, title: "WiFi", index: 0, active: false,
     running: "Jam Detect", options: [] }) + "\n");
+  await sleep(820); await tick();   // a running-no-active state is confirmed native after the dispatch-blink grace
   assert.equal(p.els.navUp.style.display, "");           // visible in native mode
   assert.equal(p.els.navSel.style.display, "");
   assert.equal(p.els.navReboot.style.display, "");
@@ -2606,6 +2607,29 @@ test("launch: only tools the page can't finish ask first", async t => {
   p.api.launchMenuItem("Bad BLE", 0, 1);
   assert.match(asked[1], /can hang/);
   assert.equal(asked.length, 2);
+});
+
+test("nav: a submenu dispatch blink does not flash the purple screen; a real tool shows after a confirm", async t => {
+  const p = await connected(t);
+  p.api.showTab("Bluetooth");
+  const runFrame = (seq, running) => JSON.stringify({ ev: "menu", seq, type: 1, active: false,
+    running, title: "Bluetooth", index: -1,
+    options: [{ n: 0, label: "BLE Spam", enabled: true, selected: false },
+              { n: 1, label: "BLE Scan", enabled: true, selected: false }] }) + "\n";
+  await p.feed(menuLine(10, "Bluetooth", ["BLE Spam", "BLE Scan"]) + "\n");
+  assert.equal(p.els.navScreen.style.display, "none");
+  // dispatch blink: running label, no active menu, parent rows still present
+  await p.feed(runFrame(11, "BLE Spam"));
+  assert.equal(p.els.navScreen.style.display, "none", "no purple on the dispatch blink");
+  assert.equal(p.els.menuList.style.display, "block");
+  // a submenu resolves to an active menu -> still no purple, blink forgotten
+  await p.feed(menuLine(12, "Wifi Atks", ["Target Atks"]) + "\n");
+  assert.equal(p.els.navScreen.style.display, "none");
+  // a real screen-only tool stays running-no-active; purple appears only after the confirm
+  await p.feed(runFrame(13, "BLE Spam"));
+  assert.equal(p.els.navScreen.style.display, "none", "not confirmed yet");
+  await sleep(820); await tick();
+  assert.equal(p.els.navScreen.style.display, "block", "confirmed real tool -> screen shown");
 });
 
 test("wifite: the WiFi menu label launches the engine (tool start wifite)", async t => {
