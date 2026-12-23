@@ -301,7 +301,7 @@ bool BLEStateManager::initBLE(const String &name, int powerLevel) {
     }
 
     if (!radioHasMemForBle()) {
-        displayError("Low RAM: free WiFi/SD first", true);
+        displayError(radioBleLowMemMsg(), true);
         return false;
     }
 

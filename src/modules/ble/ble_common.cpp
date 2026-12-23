@@ -169,18 +169,33 @@ bool ble_scan_setup() {
 
     // FIX: Always try to init - if already init'd, it's a no-op
     if (!radioHasMemForBle()) {
-        displayError("Low RAM: free WiFi/SD first", true);
+        displayError(radioBleLowMemMsg(), true);
         returnToMenu = true;
         return false;
     }
 
-    BLEDevice::init("");
+    // NimBLEDevice::init returns false if the controller/host could not come up
+    // (typically no contiguous DMA); it may be left half-initialized, so tear it
+    // fully down (deinit(true) = clearAll releases the memory) rather than leave a
+    // wedged stack that makes every later BLE tool fail until a reboot.
+    if (!BLEDevice::init("")) {
+        BLEDevice::deinit(true);
+        is_ble_inited = false;
+        displayError("Failed to init BLE", true);
+        return false;
+    }
     is_ble_inited = true;
     bleUseRandomScanAddress();
 
     RAM_LOG("ble-scan post-init");
     pBLEScan = BLEDevice::getScan();
     if (!pBLEScan) {
+        // Init failed (e.g. the controller could not get enough contiguous DMA
+        // and came up half-initialized). Tear it fully back down instead of
+        // leaving a wedged stack that makes every later BLE tool fail until a
+        // reboot; this lets the next attempt start clean once memory frees.
+        BLEDevice::deinit(true);
+        is_ble_inited = false;
         displayError("Failed to get scan object", true);
         return false;
     }

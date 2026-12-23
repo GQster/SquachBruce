@@ -116,4 +116,16 @@ static inline bool radioHasMemForBle() {
     return false;
 }
 
+// Human-facing reason the BLE gate refused, tuned to the cause. After radio
+// churn the DMA pool fragments: lots of total free DMA but no large contiguous
+// block, so there is nothing to "free" and only a reboot defragments it. Real
+// memory pressure (little total free DMA) still wants WiFi/SD freed. Measured
+// fragmentation case on ESP32-S3: dmaFree ~96 KiB with dmaLargest ~22 KiB.
+static inline const char *radioBleLowMemMsg() {
+    if (heap_caps_get_free_size(MALLOC_CAP_DMA) >= 64 * 1024 &&
+        radioLargestDmaBlock() < RADIO_BLE_MIN_DMA_BLOCK)
+        return "Low RAM: reboot to free memory";
+    return "Low RAM: free WiFi/SD first";
+}
+
 #endif // __RADIO_MEM_H__

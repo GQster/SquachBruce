@@ -10,3 +10,8 @@ constexpr uint32_t MALLOC_CAP_SPIRAM = 1u << 10;
 
 inline size_t g_largestDmaBlock = 64 * 1024;
 inline size_t heap_caps_get_largest_free_block(uint32_t) { return g_largestDmaBlock; }
+
+// Total free DMA-capable memory, used by radioBleLowMemMsg() to tell
+// fragmentation (lots free, no big block) from real pressure. Tests set g_freeDma.
+inline size_t g_freeDma = 128 * 1024;
+inline size_t heap_caps_get_free_size(uint32_t) { return g_freeDma; }

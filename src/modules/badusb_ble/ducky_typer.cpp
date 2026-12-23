@@ -630,7 +630,7 @@ void ducky_startKb(HIDInterface *&hid, bool ble, int functionId) {
         Serial.printf("Creating new HID instance for BLE=%d\n", ble);
         if (ble) {
             if (!radioHasMemForBle()) {
-                displayError("Low RAM: free WiFi/SD first", true);
+                displayError(radioBleLowMemMsg(), true);
                 returnToMenu = true;
                 return;
             }
