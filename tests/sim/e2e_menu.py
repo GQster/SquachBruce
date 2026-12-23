@@ -190,6 +190,25 @@ def _parse_screen(lines):
     return bytes(raw), noise, dead
 
 
+def _select_reply(lines, current="no-reply"):
+    """Scan drained lines for the firmware's `menu select` reply; return "ok", its
+    error string (e.g. "stale seq, menu changed"), or `current` if not present.
+    Format (src/core/serial_commands/phone_commands.cpp): okCmd ->
+    {"ok":true,"cmd":"menu.select",...}, fail -> {"ok":false,"cmd":"menu.select",
+    "error":"..."}."""
+    for x in lines:
+        if '"cmd":"menu.select"' not in x:
+            continue
+        try:
+            j = json.loads(x[x.find("{"):])
+        except Exception:
+            continue
+        if j.get("ok"):
+            return "ok"
+        return j.get("error") or "fail"
+    return current
+
+
 def capture_tool(board, parent_snap, label, expect, settle_s=CAPTURE_SETTLE_S, max_s=CAPTURE_MAX_S):
     """Turn the stream ON, THEN enter the tool, so the entry draw (fillScreen +
     title) is captured - starting the stream after the select misses the once-drawn
@@ -200,11 +219,18 @@ def capture_tool(board, parent_snap, label, expect, settle_s=CAPTURE_SETTLE_S, m
     e.g. BLE scan/iBeacon tear WiFi down first and show a progress screen for several
     seconds before their own screen, which a fixed short window missed (opencode's
     BLE-Scan/iBeacon "WiFi" false-negative). A no-title tool captures settle_s.
-    Returns (raw, noise, dead, found, capped, capture_s). capped = the title poll
-    hit max_s without the title appearing (a hang vs a token mismatch)."""
+    Returns (raw, noise, dead, found, capped, capture_s, diag). capped = the title
+    poll hit max_s without the title appearing (a hang vs a token mismatch). diag =
+    {"select","seq_src"}: the firmware's `menu select` reply ("ok" / its error, e.g.
+    "stale seq, menu changed" / "no-reply") and whether the seq was "fresh" (re-fetched)
+    or "fallback" (menu_get returned nothing -> parent_snap's possibly-stale seq). For a
+    capped capture this disambiguates (Muse 02:46): select=ok -> accepted, so a still-
+    capped is a teardown hang or a no-text/no-fillScreen tool (check final layout), not a
+    nav miss; select=stale+fresh -> residual race (add a retry); select=stale+fallback ->
+    the fallback fired and used a stale seq (fix the fallback, not add a retry)."""
     o = next((o for o in parent_snap.get("options", []) if o["label"] == label), None)
     if not o:
-        return b"", [], False, False, False, 0.0
+        return b"", [], False, False, False, 0.0, {"select": "n/a", "seq_src": "n/a"}
     board.send("screen stream on", 0.3)
     # Flush the parent-menu re-dump so the capture after the select starts at the
     # entry draw (anchors the window ~at the select keypress). Drain until quiet
@@ -220,25 +246,32 @@ def capture_tool(board, parent_snap, label, expect, settle_s=CAPTURE_SETTLE_S, m
     # iBeacon capped=True, final='... | WiFi'). menu_get also drains parent frames
     # before the select. Falls back to parent_snap's seq if menu_get returns nothing.
     fresh = board.menu_get()
-    sel, seq = o, parent_snap.get("seq")
+    sel, seq, seq_src = o, parent_snap.get("seq"), "fallback"
     if fresh:
         sel = next((x for x in fresh.get("options", []) if x["label"] == label), o)
         seq = fresh.get("seq", seq)
+        seq_src = "fresh"
     try:
         board.s.write(("menu select %d %d\n" % (sel["n"], seq)).encode())
         board.s.flush()
     except Exception as e:
-        return b"", ["SERIAL-DIED: %s" % e], True, True, False, round(time.time() - t0, 1)
+        return (b"", ["SERIAL-DIED: %s" % e], True, True, False, round(time.time() - t0, 1),
+                {"select": "write-failed", "seq_src": seq_src})
     wants = expect if isinstance(expect, (list, tuple)) else ([expect] if expect else [])
     raw, noise = bytearray(), []
+    sel_resp = "no-reply"  # the firmware's `menu select` reply, scanned from the stream
     t0 = time.time()
     hit_title = False
     while time.time() - t0 < (max_s if wants else settle_s):
-        r, n, dead = _parse_screen(board.drain(POLL_CHUNK_S))
+        chunk = board.drain(POLL_CHUNK_S)
+        if sel_resp == "no-reply":
+            sel_resp = _select_reply(chunk, sel_resp)
+        r, n, dead = _parse_screen(chunk)
         raw += r
         noise += n
+        diag = {"select": sel_resp, "seq_src": seq_src}
         if dead:
-            return bytes(raw), noise[:8], True, True, False, round(time.time() - t0, 1)
+            return bytes(raw), noise[:8], True, True, False, round(time.time() - t0, 1), diag
         if wants:
             ever, _ = _scan_bytes(bytes(raw))
             if any(str(w).lower() in ever.lower() for w in wants):
@@ -246,15 +279,20 @@ def capture_tool(board, parent_snap, label, expect, settle_s=CAPTURE_SETTLE_S, m
                 # catches a tool that draws its title then crashes/bounces right after
                 # (Muse 01:49 #1). A crash here still surfaces as SERIAL-DIED.
                 hit_title = True
-                r2, n2, dead2 = _parse_screen(board.drain(POLL_CHUNK_S))
+                chunk2 = board.drain(POLL_CHUNK_S)
+                if sel_resp == "no-reply":
+                    sel_resp = _select_reply(chunk2, sel_resp)
+                r2, n2, dead2 = _parse_screen(chunk2)
                 raw += r2
                 noise += n2
+                diag = {"select": sel_resp, "seq_src": seq_src}
                 if dead2:
-                    return bytes(raw), noise[:8], True, True, False, round(time.time() - t0, 1)
+                    return bytes(raw), noise[:8], True, True, False, round(time.time() - t0, 1), diag
                 break
     capped = bool(wants) and not hit_title  # hit the cap without the title (hang)
     board.send("screen stream off", 0.4)
-    return bytes(raw), noise[:8], False, True, capped, round(time.time() - t0, 1)
+    return (bytes(raw), noise[:8], False, True, capped, round(time.time() - t0, 1),
+            {"select": sel_resp, "seq_src": seq_src})
 
 
 def goto(board, path):
@@ -296,8 +334,15 @@ def act_assert(board, path, label, expect, report):
         report.append(entry)
         return
     entry["parent"] = str(snap.get("title") or (path[-1] if path else "(root)"))
-    raw, noise, dead, found, capped, capture_s = capture_tool(board, snap, label, expect)
+    raw, noise, dead, found, capped, capture_s, diag = capture_tool(board, snap, label, expect)
     entry["capture_s"] = capture_s
+    # The firmware's `menu select` reply + seq source (Muse 02:46): decisive for a
+    # capped capture - select=ok means the tool was entered (so a still-capped is a
+    # teardown hang or a no-text/no-fillScreen tool, not a nav miss), while a stale-seq
+    # reply means the select was rejected (residual race if seq_src=fresh, a bad
+    # fallback if seq_src=fallback). Recorded on every entry, printed on failures.
+    entry["select"] = diag.get("select")
+    entry["seq_src"] = diag.get("seq_src")
     if capped:
         # Title never appeared within the cap: a hang/slow setup, distinct from a
         # tool that drew a (wrong-token) screen fast (Muse 01:49 #2). The last-seen
@@ -505,6 +550,9 @@ def summarize(report, out_path, **meta):
     for e in report:
         mark = {True: "PASS", False: "FAIL", None: "skip"}[e.get("pass")]
         extra = "" if e.get("pass") else "  <- %s" % (e.get("detail") or e.get("reason") or "")
+        if not e.get("pass") and e.get("select") is not None:
+            # select reply + seq source make a capped/no-title failure interpretable.
+            extra += "  [select=%s seq=%s]" % (e.get("select"), e.get("seq_src"))
         print("  [%s] %-28s %s%s" % (mark, e["path"], e.get("timeout_class") or e.get("action") or "", extra))
     if anomalies:
         print("  !! %d POLICY ANOMALY (label under unexpected parent, never selected)" % len(anomalies))

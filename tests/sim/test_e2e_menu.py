@@ -276,7 +276,7 @@ class CaptureToolPaths(unittest.TestCase):
             [_screen_line(self.TITLE)],                # title appears
             [_screen_line(_text(10, 40, "Packets 5"))],  # settle chunk: still alive
         ])
-        raw, noise, dead, found, capped, cs = e2e_menu.capture_tool(
+        raw, noise, dead, found, capped, cs, diag = e2e_menu.capture_tool(
             board, self.SNAP, "Sniffer", ["SNIFFER"], settle_s=0.3, max_s=2.0)
         self.assertTrue(found)
         self.assertFalse(dead)
@@ -290,7 +290,7 @@ class CaptureToolPaths(unittest.TestCase):
             [_screen_line(self.TITLE)],                # title appears...
             ["SERIAL-DIED: port closed"],             # ...then crashes in settle chunk
         ])
-        raw, noise, dead, found, capped, cs = e2e_menu.capture_tool(
+        raw, noise, dead, found, capped, cs, diag = e2e_menu.capture_tool(
             board, self.SNAP, "Sniffer", ["SNIFFER"], settle_s=0.3, max_s=2.0)
         self.assertTrue(dead)  # a crash right after the title is NOT a silent pass
 
@@ -301,7 +301,7 @@ class CaptureToolPaths(unittest.TestCase):
             [],
             ["SERIAL-DIED: port closed"],
         ])
-        raw, noise, dead, found, capped, cs = e2e_menu.capture_tool(
+        raw, noise, dead, found, capped, cs, diag = e2e_menu.capture_tool(
             board, self.SNAP, "Sniffer", ["SNIFFER"], settle_s=0.3, max_s=2.0)
         self.assertTrue(dead)
         self.assertFalse(capped)
@@ -330,12 +330,48 @@ class CaptureToolPaths(unittest.TestCase):
         sel = [w for w in board.written if b"menu select" in w]
         self.assertIn(b"menu select 1 7", sel[0])
 
+    def test_diag_reports_select_ok_and_fresh_seq(self):
+        # The firmware's okCmd reply is scanned from the stream; seq_src=fresh when
+        # menu_get supplied the seq. This is what makes a capped capture interpretable.
+        ok = '{"ok":true,"cmd":"menu.select","n":1,"label":"Sniffer"}'
+        board = _FakeBoard(
+            [[], [ok, _screen_line(self.TITLE)], [_screen_line(_text(10, 40, "x"))]],
+            menu={"options": [{"label": "Sniffer", "n": 1}], "seq": 99})
+        snap = {"options": [{"label": "Sniffer", "n": 1}], "seq": 1}
+        _, _, _, _, _, _, diag = e2e_menu.capture_tool(
+            board, snap, "Sniffer", ["SNIFFER"], settle_s=0.3, max_s=2.0)
+        self.assertEqual(diag["select"], "ok")
+        self.assertEqual(diag["seq_src"], "fresh")
+
+    def test_diag_reports_stale_seq_reject_and_fallback(self):
+        # menu_get returns nothing -> fallback seq; the firmware rejects it -> the
+        # fail reply is surfaced verbatim, and the capture is (correctly) capped.
+        stale = '{"ok":false,"cmd":"menu.select","error":"stale seq, menu changed"}'
+        board = _FakeBoard([[], [stale], [stale]], menu=None)
+        snap = {"options": [{"label": "Sniffer", "n": 1}], "seq": 7}
+        _, _, _, _, capped, _, diag = e2e_menu.capture_tool(
+            board, snap, "Sniffer", ["SNIFFER"], settle_s=0.2, max_s=0.6)
+        self.assertEqual(diag["select"], "stale seq, menu changed")
+        self.assertEqual(diag["seq_src"], "fallback")
+        self.assertTrue(capped)  # rejected select -> no title -> capped
+
+    def test_diag_no_reply_when_firmware_silent(self):
+        # No menu.select line in the stream -> "no-reply" (distinguishes a silent
+        # board from a parsed ok/fail).
+        board = _FakeBoard(
+            [[], [_screen_line(self.TITLE)], [_screen_line(_text(10, 40, "x"))]],
+            menu={"options": [{"label": "Sniffer", "n": 1}], "seq": 5})
+        snap = {"options": [{"label": "Sniffer", "n": 1}], "seq": 5}
+        _, _, _, _, _, _, diag = e2e_menu.capture_tool(
+            board, snap, "Sniffer", ["SNIFFER"], settle_s=0.3, max_s=2.0)
+        self.assertEqual(diag["select"], "no-reply")
+
     def test_title_never_appears_is_capped(self):
         board = _FakeBoard([
             [],
             [_screen_line(_info() + _clear() + _text(10, 4, "WiFi"))],  # wrong/setup screen
         ])
-        raw, noise, dead, found, capped, cs = e2e_menu.capture_tool(
+        raw, noise, dead, found, capped, cs, diag = e2e_menu.capture_tool(
             board, self.SNAP, "Sniffer", ["BLUETOOTH"], settle_s=0.2, max_s=0.6)
         self.assertFalse(dead)
         self.assertTrue(capped)  # hit the cap without the title = hang/slow-setup
