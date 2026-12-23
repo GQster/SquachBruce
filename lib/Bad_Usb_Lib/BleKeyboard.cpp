@@ -167,9 +167,10 @@ void BleKeyboard::begin(const uint8_t *layout, uint16_t showAs) {
     outputKeyboard = hid->getOutputReport(KEYBOARD_ID);
     inputMediaKeys = hid->getInputReport(MEDIA_KEYS_ID);
 
-    inputKeyboard->setCallbacks(new CharacteristicCallbacks(this));
-    outputKeyboard->setCallbacks(new CharacteristicCallbacks(this));
-    inputMediaKeys->setCallbacks(new CharacteristicCallbacks(this));
+    // NimBLE never frees these. One leaked set per session splits the block BLE needs.
+    inputKeyboard->setCallbacks(&charCallbacks);
+    outputKeyboard->setCallbacks(&charCallbacks);
+    inputMediaKeys->setCallbacks(&charCallbacks);
 
     hid->setManufacturer("Espressif");
     hid->setPnp(0x02, vid, pid, version);

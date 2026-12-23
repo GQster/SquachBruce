@@ -110,6 +110,7 @@ protected:
             NimBLECharacteristic *pCharacteristic, NimBLEConnInfo &connInfo, uint16_t subValue
         ) override;
     };
+    CharacteristicCallbacks charCallbacks{this};
     uint8_t getSubscribedCount() { return m_subCount; }
 
 private:
