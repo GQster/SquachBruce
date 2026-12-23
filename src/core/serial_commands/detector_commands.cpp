@@ -89,9 +89,27 @@ static uint32_t detectorCallback(cmd *c) {
 #if !defined(LITE_VERSION)
         crackStop(); // one radio owner: capture ends before scanning starts
 #endif
+        arg.toLowerCase();
+        if (arg == "wifi" || arg == "ble")
+            e.pickRadio(arg == "wifi" ? RadioPick::WIFI : RadioPick::BLE);
         bool ok = e.start();
         serialJsonPrintln(
             String("{\"ok\":") + (ok ? "true" : "false") + ",\"cmd\":\"start\"}"
+        );
+        printStatus();
+        return ok;
+    }
+    if (sub == "radio") {
+        // Which radio to run when both do not fit. No effect while both are on.
+        arg.toLowerCase();
+        if (arg != "wifi" && arg != "ble") {
+            serialJsonPrintln("{\"ok\":false,\"error\":\"radio wifi|ble\"}");
+            return false;
+        }
+        bool ok = e.pickRadio(arg == "wifi" ? RadioPick::WIFI : RadioPick::BLE);
+        serialJsonPrintln(
+            ok ? "{\"ok\":true,\"cmd\":\"radio\"}"
+               : "{\"ok\":false,\"cmd\":\"radio\",\"error\":\"not enough memory for that radio\"}"
         );
         printStatus();
         return ok;
@@ -159,7 +177,7 @@ static uint32_t detectorCallback(cmd *c) {
         return true;
     }
     serialJsonPrintln(
-        "{\"ok\":false,\"error\":\"detector start|stop|status|list|clear|"
+        "{\"ok\":false,\"error\":\"detector start|stop|status|list|clear|radio <wifi|ble>|"
         "filter <high|med|low>|hunt <mac|off>|stream <on|off>\"}"
     );
     return false;

@@ -117,6 +117,11 @@ const COMMAND_REFERENCE = [
     "detector hunt AA:BB:CC:DD:EE:FF"
    ],
    [
+    "detector radio <wifi|ble>",
+    "Which radio to run when both don't fit in memory. No effect while both are on.",
+    "detector radio ble"
+   ],
+   [
     "detector stream <on|off>",
     "Unsolicited detect/lost/hunt JSON events on/off."
    ]
@@ -217,8 +222,8 @@ const COMMAND_REFERENCE = [
     "Which panel tool owns the radio, if any."
    ],
    [
-    "tool start <sdr|channel|sniffer|evilportal|ble>",
-    "Arm/start a panel tool; stops the detector.",
+    "tool start <sdr|channel|sniffer|evilportal|ble|signal> [wifi|ble]",
+    "Arm/start a panel tool; stops the detector. wifi|ble: signal only, the radio to run if both don't fit.",
     "tool start channel"
    ],
    [
@@ -227,7 +232,7 @@ const COMMAND_REFERENCE = [
    ],
    [
     "tool set <key> <value>",
-    "Panel option, e.g. channel dwell/mode, sniffer channel."
+    "Panel option, e.g. channel dwell/mode, sniffer channel, signal radio wifi|ble."
    ],
    [
     "screen get",

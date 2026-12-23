@@ -39,6 +39,11 @@ struct Detection {
 
 enum class DetectorMode : uint8_t { STOPPED, FIXED_CHANNEL, FULL_SCAN };
 enum class DetectorEvent : uint8_t { DETECTED, LOST, HUNT_RSSI };
+enum class RadioPick : uint8_t { WIFI, BLE };
+
+// Radio state for the phone, read live from the drivers. owner names who is
+// running them ("none" when nobody is).
+String radioVerdictJson(const char *owner);
 
 using DetectorEventCb = std::function<void(DetectorEvent ev, const Detection &d)>;
 
@@ -50,6 +55,10 @@ public:
     // normal mode: full channel-hop + BLE.
     bool start(DetectorMode mode = DetectorMode::FULL_SCAN, uint8_t fixedChannel = 6);
     void stop();
+    // Both radios run whenever they fit. The pick only decides which one runs when
+    // they do not. Returns false if the picked radio could not start; the previous
+    // one is then back on (or the detector stopped, if that failed too).
+    bool pickRadio(RadioPick pick);
     bool running() const { return _mode != DetectorMode::STOPPED; }
     DetectorMode mode() const { return _mode; }
     uint8_t channel() const { return _channel; }
@@ -82,6 +91,8 @@ public:
 
 private:
     DetectorEngine() = default;
+    bool bringUpRadios();
+    RadioPick _pick = RadioPick::WIFI;
     DetectorMode _mode = DetectorMode::STOPPED;
     Confidence _minConf = Confidence::MED_CONF;
     volatile uint8_t _channel = 0;

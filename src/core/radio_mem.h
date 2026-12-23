@@ -134,14 +134,14 @@ static inline bool radioHasMemForBle() {
     return radioLargestDmaBlock() >= RADIO_BLE_MIN_DMA_BLOCK;
 }
 
-// Detector (regime B) runs WiFi+BLE concurrently by design; it cannot deinit
-// either, so its entry preflight needs enough contiguous DMA to bring BOTH stacks
-// up in sequence. PLACEHOLDER - UNVALIDATED until opencode's HW dmaLargest numbers
-// land; sized at the pre-fragmentation fresh-boot level where the detector is
-// known to run both today (the WiFi-first-then-BLE crash sits at ~31,732 bytes).
-// Check-only - no teardown; a false is the degraded / pick-swap path, never a
-// crash.
-constexpr size_t RADIO_COEXIST_MIN_DMA_BLOCK = 48 * 1024; // TODO(HW): validate on BOARD A/B
+// Block needed, with both radios off, to then run WiFi and BLE together (regime B:
+// Signal panel, detector). Below it they run one radio and let the user pick.
+// These are starting requirements, not what is left once both are up.
+// HW-measured on ESP32-S3 N16R8. From 53,236 both run with room to spare. From
+// 31,732 (after Sniffer) they still come up, but Signal is left with ~300 bytes of
+// heap and finds nothing, and the detector's largest block sinks to 1.3 KB in 40 s.
+constexpr size_t RADIO_COEXIST_MIN_DMA_BLOCK = 48 * 1024;
+
 static inline bool radioHasMemForCoexist() {
     if (radioLargestDmaBlock() >= RADIO_COEXIST_MIN_DMA_BLOCK) return true;
     sdrBankHeapInit();

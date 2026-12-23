@@ -597,6 +597,10 @@ void stopWifi() {
     wifiUp = false;
 }
 
+// Set while pickRadio() swaps radios under the running task, which must not touch
+// the WiFi driver as it is being torn down.
+volatile bool radioSwapping = false;
+
 bool startWifi() {
     if (!radioHasMemForWifi()) {
         Serial.println("[detector] not enough contiguous DMA memory for WiFi");
@@ -694,7 +698,7 @@ void detectorTaskFn(void *) {
         while (xQueueReceive(bleQ, &d, 0) == pdTRUE) upsert(d);
 
         uint32_t now = millis();
-        if (e._mode == DetectorMode::FULL_SCAN && now - lastHop >= DWELL_MS) {
+        if (wifiUp && !radioSwapping && e._mode == DetectorMode::FULL_SCAN && now - lastHop >= DWELL_MS) {
             lastHop = now;
             uint8_t ch = CHANNELS[chIdx++ % (sizeof(CHANNELS) / sizeof(CHANNELS[0]))];
             esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
@@ -737,25 +741,13 @@ bool DetectorEngine::start(DetectorMode mode, uint8_t fixedCh) {
     fixedChannel = fixedCh;
 
     if (!running()) {
-        // Radio never serves the phone: take WiFi away from WebUI/AP.
-        cleanlyStopWebUiForWiFiFeature();
-        // Robust teardown: wifiDisconnect() alone skips a raw esp_wifi_init'd
-        // driver a prior tool left in mode-NULL; radioForceWifiDown() clears that
-        // too, so startBle() below never coexists with a live WiFi driver.
-        radioForceWifiDown();
-        // BLE first: its controller wants one large contiguous DMA block
-        // (~21 KiB measured). WiFi's static buffers fragment the DMA heap,
-        // and BLE init after WiFi fails with almost nothing left (1.7 KiB
-        // largest block measured). WiFi's gate (15 KiB) still passes after.
-        if (!startBle()) Serial.println("[detector] BLE scan failed to start");
-        if (!startWifi()) {
-            Serial.println("[detector] WiFi failed to start");
+        if (!bringUpRadios()) {
             stop();
             return false;
         }
     }
     _mode = mode;
-    if (mode == DetectorMode::FIXED_CHANNEL) {
+    if (mode == DetectorMode::FIXED_CHANNEL && wifiUp) {
         esp_wifi_set_channel(fixedChannel, WIFI_SECOND_CHAN_NONE);
         _channel = fixedChannel;
     }
@@ -793,6 +785,53 @@ bool DetectorEngine::start(DetectorMode mode, uint8_t fixedCh) {
         }
     }
     return true;
+}
+
+// Start both radios if they fit, else only the picked one. True if any came up.
+bool DetectorEngine::bringUpRadios() {
+    // Radio never serves the phone: take WiFi away from WebUI/AP.
+    cleanlyStopWebUiForWiFiFeature();
+    // Robust teardown: wifiDisconnect() alone skips a raw esp_wifi_init'd driver a
+    // prior tool left in mode-NULL; BLE must never start next to a live one.
+    radioForceWifiDown();
+    const bool both = radioHasMemForCoexist();
+    // BLE first: its controller wants one large contiguous DMA block
+    // (~21 KiB measured). WiFi's static buffers fragment the DMA heap,
+    // and BLE init after WiFi fails with almost nothing left (1.7 KiB
+    // largest block measured). WiFi's gate (15 KiB) still passes after.
+    if ((both || _pick == RadioPick::BLE) && !(radioHasMemForBle() && startBle()))
+        Serial.println("[detector] BLE scan failed to start");
+    if ((both || _pick == RadioPick::WIFI) && !startWifi())
+        Serial.println("[detector] WiFi failed to start");
+    return bleUp || wifiUp;
+}
+
+bool DetectorEngine::pickRadio(RadioPick pick) {
+    const RadioPick previous = _pick;
+    _pick = pick;
+    if (!running()) return true; // takes effect at the next start
+    const bool &wanted = pick == RadioPick::WIFI ? wifiUp : bleUp;
+    if (wanted) return true;
+    radioSwapping = true;
+    vTaskDelay(pdMS_TO_TICKS(30)); // let the task finish a channel hop in progress
+    stopBle();
+    stopWifi();
+    _channel = 0;
+    bringUpRadios();
+    const bool ok = wanted;
+    if (!ok) {
+        _pick = previous;
+        stopBle();
+        stopWifi();
+        bringUpRadios();
+    }
+    radioSwapping = false;
+    if (!bleUp && !wifiUp) stop(); // never "running" with no radio
+    else if (wifiUp && _mode == DetectorMode::FIXED_CHANNEL) {
+        esp_wifi_set_channel(fixedChannel, WIFI_SECOND_CHAN_NONE);
+        _channel = fixedChannel;
+    }
+    return ok;
 }
 
 void DetectorEngine::stop() {
@@ -970,10 +1009,9 @@ String DetectorEngine::detectionJson(const Detection &d) {
     return j;
 }
 
-// Radio state for the phone, always derived from the live controller/driver and
-// never from a cached selection. canRun is capacity (values: see radioCanRunFor);
-// bleUp/wifiUp are what is actually on.
-static String radioVerdictJson(bool detectorRunning) {
+// canRun is capacity (values: see radioCanRunFor); bleUp/wifiUp are what is on.
+String radioVerdictJson(const char *owner) {
+    const bool running = strcmp(owner, "none") != 0;
     const bool bleLive = radioBleControllerUp();
     const bool wifiLive = radioWifiDriverUp();
     String j = "{\"bleUp\":";
@@ -982,9 +1020,9 @@ static String radioVerdictJson(bool detectorRunning) {
     j += wifiLive ? "true" : "false";
     j += ",\"canRun\":\"" + String(radioCanRun());
     j += "\",\"owner\":\"";
-    j += detectorRunning ? "detector" : "none";
+    j += owner;
     j += "\",\"reason\":\"";
-    j += (detectorRunning && !(bleLive && wifiLive)) ? "degraded" : "ok";
+    j += (running && !(bleLive && wifiLive)) ? "degraded" : "ok";
     j += "\",\"dmaLargest\":" + String((unsigned)radioLargestDmaBlock());
     j += "}";
     return j;
@@ -1001,7 +1039,7 @@ String DetectorEngine::statusJson() const {
     j += ",\"hunting\":";
     j += _huntActive ? "true" : "false";
     if (_huntActive) j += ",\"huntMac\":\"" + macString(_huntMac) + "\"";
-    j += ",\"radio\":" + radioVerdictJson(running());
+    j += ",\"radio\":" + radioVerdictJson(running() ? "detector" : "none");
     j += "}";
     return j;
 }

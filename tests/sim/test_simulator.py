@@ -31,6 +31,28 @@ class TestCommands(unittest.TestCase):
              '"radio":{"bleUp":false,"wifiUp":false,"canRun":"both",'
              '"owner":"none","reason":"ok","dmaLargest":59380}}'])
 
+    def test_one_radio_runs_the_picked_one(self):
+        # Both radios fit: a pick changes nothing.
+        s = sim()
+        s.handle_line("detector start ble")
+        r = jlines(s.handle_line("detector status"))[0]["radio"]
+        self.assertTrue(r["bleUp"] and r["wifiUp"])
+        # They don't fit: only the picked one runs, and only it finds things.
+        s = BoardSimulator({"coexist": False, "detections": [
+            {"mac": "AA:00:00:00:00:01", "type": "FLOCK", "conf": "high",
+             "rssi": -50, "ch": 6, "ble": False, "name": "", "vendor": "v"},
+            {"mac": "AA:00:00:00:00:02", "type": "TILE", "conf": "high",
+             "rssi": -50, "ch": 0, "ble": True, "name": "", "vendor": "v"}]})
+        s.handle_line("detector start wifi")
+        seen = [e["type"] for e in jlines(s.advance(1000)) if e.get("ev") == "detect"]
+        self.assertEqual(seen, ["FLOCK"])
+        ok, st = jlines(s.handle_line("detector radio ble"))
+        self.assertEqual(ok, {"ok": True, "cmd": "radio"})
+        self.assertTrue(st["running"] and st["radio"]["bleUp"])
+        self.assertFalse(st["radio"]["wifiUp"])
+        seen = [e["type"] for e in jlines(s.advance(1000)) if e.get("ev") == "detect"]
+        self.assertEqual(seen, ["TILE"])
+
     def test_bare_detector_is_status(self):
         s = sim()
         self.assertEqual(s.handle_line("detector"),
@@ -61,7 +83,7 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(
             sim().handle_line("detector bogus"),
             ['{"ok":false,"error":"detector start|stop|status|list|clear|'
-             'filter <high|med|low>|hunt <mac|off>|stream <on|off>"}'])
+             'radio <wifi|ble>|filter <high|med|low>|hunt <mac|off>|stream <on|off>"}'])
 
     def test_unknown_command_non_json_error(self):
         out = sim().handle_line("wifi scan")

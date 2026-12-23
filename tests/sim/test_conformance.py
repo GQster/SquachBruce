@@ -142,7 +142,7 @@ class TestFirmwareSchemas(unittest.TestCase):
         self.assertIn('if (_huntActive) j += ",\\"huntMac\\"', body)
 
     def test_status_radio_verdict(self):
-        body = function_body(DET_CPP, "static String radioVerdictJson")
+        body = function_body(DET_CPP, "String radioVerdictJson")
         for s in (started_sim(), BoardSimulator({"detections": []})):
             radio = json.loads(s.handle_line("detector status")[0])["radio"]
             self.assertEqual(list(radio.keys()), json_keys_in_order(body))
@@ -212,13 +212,14 @@ class TestCommandSurface(unittest.TestCase):
 
     def test_subcommands(self):
         self.assertEqual(self.fw_subcommands(),
-                         ["start", "stop", "status", "list", "clear",
+                         ["start", "radio", "stop", "status", "list", "clear",
                           "filter", "hunt", "stream"])
         # Every firmware subcommand is accepted by the simulator.
         s = BoardSimulator({"detections": []})
         for cmd in ["detector start", "detector stop", "detector status",
                     "detector list", "detector clear",
                     "detector filter med", "detector hunt off",
+                    "detector radio ble",
                     "detector stream on"]:
             out = s.handle_line(cmd)
             self.assertTrue(out, cmd)
@@ -233,6 +234,8 @@ class TestCommandSurface(unittest.TestCase):
             '{"ok":true,"cmd":"hunt","hunting":false}',
             '{"ok":false,"error":"hunt AA:BB:CC:DD:EE:FF|off"}',
             '{"ok":false,"error":"stream on|off"}',
+            '{"ok":true,"cmd":"radio"}',
+            '{"ok":false,"error":"radio wifi|ble"}',
         ]
         s = BoardSimulator({"detections": []})
         sim_out = []
@@ -242,6 +245,8 @@ class TestCommandSurface(unittest.TestCase):
         sim_out += s.handle_line("detector hunt off")
         sim_out += s.handle_line("detector hunt nope")
         sim_out += s.handle_line("detector stream nope")
+        sim_out += s.handle_line("detector radio wifi")
+        sim_out += s.handle_line("detector radio nope")
         for lit in literals:
             # present verbatim (escaped) in firmware source...
             self.assertIn(lit.replace('"', '\\"'), CMD_CPP, lit)

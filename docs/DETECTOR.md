@@ -43,12 +43,19 @@ so it can channel-hop and scan full-time.
    — the primary interface, over native USB CDC:
    ```
    detector start | stop | status | list | clear
+   detector radio wifi|ble       (which radio runs if both don't fit)
    detector filter high|med|low
    detector hunt AA:BB:CC:DD:EE:FF | hunt off
    detector stream on|off        (unsolicited events, default on)
    ```
    Output is JSON lines; while running you get unsolicited
    `{"ev":"detect",…}`, `{"ev":"lost",…}`, `{"ev":"hunt","mac":…,"rssi":…}`.
+   **One radio or two:** both radios run whenever they fit in internal
+   memory. If they don't (some tools leave it fragmented), the detector
+   and the Signal panel run one, and the WiFi/BLE tab open on the page
+   decides which. `radio` in the status and signal events reports what is
+   on: `{bleUp,wifiUp,canRun,owner,reason,dmaLargest}`. If the radio you
+   switch to can't start, the previous one comes back.
    The phone UI talks to the board over the USB wire, so it works
    while the detector scans full-time — the radio is never used to
    serve the phone. What starting the detector *does* stop, deliberately,
@@ -305,7 +312,7 @@ behavior, and `saveFile()` no longer dumps the whole config (with
 passwords) to Serial.
 
 ```
-detector start|stop|status|list|clear|filter high|med|low|hunt <mac|off>|stream on|off
+detector start [wifi|ble]|radio <wifi|ble>|stop|status|list|clear|filter high|med|low|hunt <mac|off>|stream on|off
 sys info                       version/commit/device/chip/flash/heap+PSRAM
                                free+total/largest DMA/uptime/battery (null =
                                no gauge)/LittleFS+SD usage/wifi/detector/
@@ -364,12 +371,13 @@ screen get                     {seq,w,h,data:b64 binlog} one frame
 screen stream on|off           unsolicited {"ev":"screen",...} <=4 Hz,
                                changed frames only (category tabs)
 tool status                    {tool,running,detector,menuRunning}
-tool start <sdr|channel|sniffer|evilportal|ble>
+tool start <sdr|channel|sniffer|evilportal|ble|signal> [wifi|ble]
                                arm/start panel (stops detector;
                                sdr/evilportal arm, then launch from
                                the category menu)
 tool stop                      stop panel, return to parent menu
 tool set freq_up|freq_down <steps>   SDR tuning (armed sdr panel)
+tool set radio <wifi|ble>      signal panel: radio to run if both don't fit
                                unsolicited {"ev":"tool",...} ~2 Hz
 crack scan                     APs: {count, aps:[{ssid,bssid,rssi,
                                channel,auth}]} (stops the detector scan)

@@ -387,6 +387,11 @@
     </div>
     <canvas id="huntgraph" width="800" height="180" data-tip="RSSI of the hunted device over the last 60 seconds."></canvas>
   </details>
+  <div class="subtabs" role="tablist">
+    <button id="detTabWifi" class="subtab active" role="tab" aria-selected="true" data-tip="Show WiFi detections. If the board can't run both radios at once, this also switches it to WiFi.">📶 WiFi <span class="status" id="detWifiCount"></span></button>
+    <button id="detTabBle" class="subtab" role="tab" aria-selected="false" data-tip="Show Bluetooth detections. If the board can't run both radios at once, this also switches it to BLE.">🔵 BLE <span class="status" id="detBleCount"></span></button>
+  </div>
+  <p class="status" id="detRadioNote" role="status" hidden></p>
   <div class="row" id="typeFilters" data-tip="Show only these kinds in the list below. Everything is still logged and exported — this only filters what's displayed."><span class="status">Show:</span></div>
   <table>
     <thead><tr>
@@ -438,9 +443,10 @@
   <canvas id="sigGraph" width="800" height="170" data-tip="Signal strength (RSSI) of every locked signal over the last 60 seconds. Lock rows below to add lines."></canvas>
   <div id="sigLegend" class="status">Lock a signal (tap a row) to chart its strength here.</div>
   <div class="subtabs" role="tablist">
-    <button id="sigTabWifi" class="subtab active" role="tab" aria-selected="true" data-tip="Show the WiFi signal list.">📶 WiFi <span class="status" id="sigWifiCount"></span></button>
-    <button id="sigTabBle" class="subtab" role="tab" aria-selected="false" data-tip="Show the BLE signal list.">🔵 BLE <span class="status" id="sigBleCount"></span></button>
+    <button id="sigTabWifi" class="subtab active" role="tab" aria-selected="true" data-tip="Show the WiFi signal list. If the board can't run both radios at once, this also switches it to WiFi.">📶 WiFi <span class="status" id="sigWifiCount"></span></button>
+    <button id="sigTabBle" class="subtab" role="tab" aria-selected="false" data-tip="Show the BLE signal list. If the board can't run both radios at once, this also switches it to BLE.">🔵 BLE <span class="status" id="sigBleCount"></span></button>
   </div>
+  <p class="status" id="sigRadioNote" role="status" hidden></p>
   <div id="sigWifiPane" role="tabpanel"><div id="sigWifiList"><div class="status">—</div></div></div>
   <div id="sigBlePane" role="tabpanel" hidden><div id="sigBleList"><div class="status">—</div></div></div>
 </section>

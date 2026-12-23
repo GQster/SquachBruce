@@ -626,6 +626,64 @@ if (typeof window !== "undefined" && window.addEventListener)
   ov.addEventListener("dblclick", e => e.preventDefault());
   ov.addEventListener("touchmove", e => e.preventDefault(), { passive: false });
 })();
+// ---- WiFi / BLE tabs (Detector and Signal) ----
+// When both radios fit in the board's memory they both run, and a tab only picks
+// the list on screen. When they don't, the board runs one and the open tab decides
+// which: opening the other tab swaps it. `info` is the board's own report of what
+// is on, so the tab always settles on the radio that is really scanning.
+const RADIO_NAME = { wifi: "WiFi", ble: "BLE" };
+function makeRadioTabs(prefix, running, swap, onShow) {
+  const r = { view: "wifi", info: null, want: null, err: "" };
+  const up = kind => !!(r.info && r.info[kind + "Up"]);
+  const single = () => running() && up("wifi") !== up("ble");
+  const follow = () => { if (!r.want && single()) r.view = up("wifi") ? "wifi" : "ble"; };
+  const note = () => {
+    if (r.want) return "Switching to " + RADIO_NAME[r.want] + "…";
+    if (!single()) return r.err;
+    const on = up("wifi") ? "wifi" : "ble", off = on === "wifi" ? "ble" : "wifi";
+    return r.err ? r.err + " Still scanning " + RADIO_NAME[on] + "."
+      : "The board can't fit both radios in memory right now, so only " + RADIO_NAME[on] +
+        " is scanning. Open the " + RADIO_NAME[off] + " tab to switch.";
+  };
+  r.paint = () => {
+    for (const kind of ["wifi", "ble"]) {
+      const tab = $(prefix + (kind === "wifi" ? "TabWifi" : "TabBle"));
+      setClass(tab, "active", r.view === kind);
+      tab.setAttribute("aria-selected", r.view === kind ? "true" : "false");
+    }
+    const text = note();
+    $(prefix + "RadioNote").textContent = text;
+    $(prefix + "RadioNote").hidden = !text;
+    onShow();
+  };
+  r.count = (kind, n) => single() && !up(kind) ? "off" : String(n);
+  r.open = kind => {
+    const needSwap = single() && (!up(kind) || !!r.want);
+    r.err = ""; r.view = kind;
+    if (needSwap) { r.want = kind; swap(kind); }
+    r.paint();
+  };
+  r.report = info => {
+    if (!running()) r.want = null;
+    // Both off while running is the middle of a swap: wait for the next report.
+    if (running() && info && !info.wifiUp && !info.bleUp) return;
+    r.info = info || null;
+    if (r.want && up(r.want)) r.want = null;
+    follow(); r.paint();
+  };
+  r.fail = why => {
+    if (!r.want) return;
+    r.err = "Couldn't switch to " + RADIO_NAME[r.want] + ": " + why + ".";
+    r.want = null; follow(); r.paint();
+  };
+  r.setError = text => { r.err = text; r.paint(); };
+  r.reset = () => { r.info = null; r.want = null; r.err = ""; r.paint(); };
+  $(prefix + "TabWifi").onclick = () => r.open("wifi");
+  $(prefix + "TabBle").onclick = () => r.open("ble");
+  return r;
+}
+const detRadio = makeRadioTabs("det", () => scanRunning,
+  kind => send("detector radio " + kind), () => render());
 function updateScanUi() {
   const connected = connectedNow();
   const on = scanRunning && connected;
@@ -697,7 +755,8 @@ function setUi(connected) {
   $("demo").disabled = connected && !demoBoard;
   setPressed($("connect"), connected && !demoBoard);
   setPressed($("demo"), !!demoBoard);
-  if (!connected) { scanRunning = false; huntMacActive = null; crackRunning = false; sigRunning = false; resetScreenToolUi(); }
+  if (!connected) { scanRunning = false; huntMacActive = null; crackRunning = false; sigRunning = false;
+    detRadio.reset(); sigRadio.reset(); resetScreenToolUi(); }
   updateScanUi(); updateSelectUi(); updateToggleUi(); updateNavUi(); updateCrackUi(); updateSignalUi();
   refreshWakeLock(!!(device || serialPort)); // keep the phone awake on a real board
   $("conn").textContent = demoBoard ? "simulated board"
@@ -856,15 +915,24 @@ function matchesAlertRules(d) {
 }
 function render() {
   const all = [...detections.values()];
+  const kindOf = d => d.ble ? "ble" : "wifi";
+  const inTab = all.filter(d => kindOf(d) === detRadio.view);
   const counts = {}; for (const c of DET_CAT_NAMES) counts[c] = 0;
-  for (const d of all) counts[typeToCat(d.type)]++;
+  for (const d of inTab) counts[typeToCat(d.type)]++;
   for (const c of DET_CAT_NAMES) { const chip = $("catchip_" + c); if (chip) chip.textContent = c + (counts[c] ? " " + counts[c] : ""); }
-  const rows = all.filter(d => catShown[typeToCat(d.type)]).sort((a,b) => (b._t||0) - (a._t||0));
+  const shown = all.filter(d => catShown[typeToCat(d.type)]);
+  const rows = shown.filter(d => kindOf(d) === detRadio.view).sort((a,b) => (b._t||0) - (a._t||0));
+  const elsewhere = shown.length - rows.length;
+  for (const [kind, id] of [["wifi", "detWifiCount"], ["ble", "detBleCount"]])
+    $(id).textContent = detRadio.count(kind, shown.filter(d => kindOf(d) === kind).length);
   const tb = $("rows");
   tb.innerHTML = "";
   if (!rows.length) {
     tb.innerHTML = '<tr><td colspan="6" class="status">' +
-      (all.length ? "All " + all.length + " detection(s) hidden by the Show filter." : "No detections yet.") +
+      (inTab.length ? "All " + inTab.length + " detection(s) hidden by the Show filter."
+        : elsewhere ? "No " + RADIO_NAME[detRadio.view] + " detections yet. " + elsewhere + " on the " +
+          RADIO_NAME[detRadio.view === "wifi" ? "ble" : "wifi"] + " tab."
+        : "No detections yet.") +
       '</td></tr>';
     return;
   }
@@ -1560,7 +1628,7 @@ function renderSignalList(kind) {
     box.appendChild(row);
   }
   $(kind === "wifi" ? "sigWifiCount" : "sigBleCount").textContent =
-    rows.length + (locks.size ? " · " + locks.size + " locked" : "");
+    sigRadio.count(kind, rows.length) + (locks.size ? " · " + locks.size + " locked" : "");
 }
 function renderSignal() { renderSignalList("wifi"); renderSignalList("ble"); }
 function updateSignalUi() {
@@ -1583,12 +1651,16 @@ function handleSignalEvent(j) {
   }
   if (j.running && !wasRunning) sendSigPins();          // resync locks to the fresh panel
   if (j.running) sampleSigHistory();
+  sigRadio.report(j.radio);
   updateSignalUi();
   renderSignal();
   updateSigGraph();
 }
-if ($("sigToggle")) $("sigToggle").onclick = () =>
-  sigRunning ? send("tool stop") : send("tool start signal");
+if ($("sigToggle")) $("sigToggle").onclick = () => {
+  if (sigRunning) return send("tool stop");
+  sigRadio.setError("");
+  return send("tool start signal " + sigRadio.view);
+};
 if ($("sigClear")) $("sigClear").onclick = () => {
   sigLock.wifi.clear(); sigLock.ble.clear();
   sigHistory.clear(); sigColorIdx.clear(); sigMeta.clear();
@@ -1598,16 +1670,11 @@ if ($("sigClear")) $("sigClear").onclick = () => {
   renderSignal(); updateSignalUi(); updateSigGraph();
 };
 // WiFi / BLE sub-tabs inside the Signal panel (one list at a time — fits mobile).
-function showSigSubtab(kind) {
-  const wifi = kind === "wifi";
-  $("sigWifiPane").hidden = !wifi; $("sigBlePane").hidden = wifi;
-  $("sigTabWifi").classList.toggle("active", wifi);
-  $("sigTabBle").classList.toggle("active", !wifi);
-  $("sigTabWifi").setAttribute("aria-selected", wifi ? "true" : "false");
-  $("sigTabBle").setAttribute("aria-selected", wifi ? "false" : "true");
-}
-if ($("sigTabWifi")) $("sigTabWifi").onclick = () => showSigSubtab("wifi");
-if ($("sigTabBle")) $("sigTabBle").onclick = () => showSigSubtab("ble");
+const sigRadio = makeRadioTabs("sig", () => sigRunning,
+  kind => send("tool set radio " + kind), () => {
+    $("sigWifiPane").hidden = sigRadio.view !== "wifi";
+    $("sigBlePane").hidden = sigRadio.view !== "ble";
+  });
 function renderSdr(j) {
   const bins = (Array.isArray(j.bins) ? j.bins : []).map(clamp100);
   if (typeof j.freqMHz === "number")
@@ -1833,6 +1900,12 @@ function handleToolReply(j) {
     // P2: a `tool start` refusal (low RAM, menu tool running, ...) stays visible
     // in the menu state line, not just the terminal log.
     if (j.cmd === "tool.start") toolStartErr = j.error || "tool start failed";
+    if (j.cmd === "tool.start" && currentTab === "Signal")
+      sigRadio.setError("Couldn't start: " + (j.error || "tool start failed") + ".");
+    if (j.cmd === "tool.set" && sigRadio.want) {
+      sigRadio.fail(j.error || "not enough memory");
+      send("tool status");                 // the panel may have stopped altogether
+    }
     log("error: " + (j.error || "tool command failed"), "err");
     updateNavUi();
     return;
@@ -1841,6 +1914,10 @@ function handleToolReply(j) {
   if (TOOLS[j.tool]) toolState.tool = j.tool;
   if (typeof j.running === "boolean") {
     toolState.running = j.running;
+    // The board confirms a stop with this reply only, never with an event.
+    if (sigRunning && !(j.tool === "signal" && j.running)) {
+      sigRunning = false; sigRadio.report(null); updateSignalUi(); renderSignal();
+    }
     if (j.running) { scanRunning = false; updateScanUi(); }
   }
   if (j.tool === "sdr" && typeof j.freqMHz === "number")
@@ -2664,6 +2741,11 @@ const COMMAND_REFERENCE = [
     "detector hunt AA:BB:CC:DD:EE:FF"
    ],
    [
+    "detector radio <wifi|ble>",
+    "Which radio to run when both don't fit in memory. No effect while both are on.",
+    "detector radio ble"
+   ],
+   [
     "detector stream <on|off>",
     "Unsolicited detect/lost/hunt JSON events on/off."
    ]
@@ -2764,8 +2846,8 @@ const COMMAND_REFERENCE = [
     "Which panel tool owns the radio, if any."
    ],
    [
-    "tool start <sdr|channel|sniffer|evilportal|ble>",
-    "Arm/start a panel tool; stops the detector.",
+    "tool start <sdr|channel|sniffer|evilportal|ble|signal> [wifi|ble]",
+    "Arm/start a panel tool; stops the detector. wifi|ble: signal only, the radio to run if both don't fit.",
     "tool start channel"
    ],
    [
@@ -2774,7 +2856,7 @@ const COMMAND_REFERENCE = [
    ],
    [
     "tool set <key> <value>",
-    "Panel option, e.g. channel dwell/mode, sniffer channel."
+    "Panel option, e.g. channel dwell/mode, sniffer channel, signal radio wifi|ble."
    ],
    [
     "screen get",
@@ -3493,12 +3575,17 @@ function handleLine(line) {
   } else if ("ok" in j) {
     // detector ok replies carry no state; refresh status so UI never goes stale.
     if (!j.ok && j.error) log("error: " + j.error, "err");
+    if (!j.ok && j.cmd === "start")
+      detRadio.setError("Couldn't start: the board is out of radio memory. Reboot it from the System tab, then try again.");
+    if (!j.ok && j.cmd === "radio") detRadio.fail(j.error || "not enough memory");
+    else if (!j.ok && /^detector start\|/.test(j.error || ""))
+      detRadio.fail("this firmware is too old, update it in the Flash tab");
     send("detector status");
   } else if ("running" in j) {
     if (["high","med","low"].includes(j.filter)) $("filter").value = j.filter;
     scanRunning = !!j.running;
     huntMacActive = j.hunting && j.huntMac ? String(j.huntMac).toUpperCase() : null;
-    updateScanUi(); updateSelectUi(); render();
+    updateScanUi(); updateSelectUi(); detRadio.report(j.radio);
   }
 }
 
@@ -3556,12 +3643,17 @@ function demoEmit(obj) { handleLine(JSON.stringify(obj)); }
 function demoEvent(ev, sim) {
   if (demoBoard.stream && demoVisible(sim)) demoEmit({ ev, ...demoObj(sim) });
 }
+function demoRadio(on, owner) {                // the demo board always fits both radios
+  return { bleUp:on, wifiUp:on, canRun:"both", owner:on ? owner : "none", reason:"ok",
+    dmaLargest:on ? 5876 : 59380 };
+}
 function demoStatus() {
   const b = demoBoard;
   const s = { running:b.running, mode:b.running ? "full" : "stopped",
     channel:b.running ? b.channel : 0, filter:b.filter,
     count:[...b.store.values()].filter(demoVisible).length, hunting:!!b.huntMac };
   if (b.huntMac) s.huntMac = b.huntMac;
+  s.radio = demoRadio(b.running, "detector");
   return s;
 }
 function demoCrackBody() {
@@ -3718,7 +3810,7 @@ function demoToolData(name) {
       ["", "C8:5B:76:20:30:40", -79],
     ].map(([name, mac, r], i) =>
       ({ mac, name, rssi: r + Math.round(4 * Math.sin(t / 3 + i * 2)), age: 150 + i * 120 }));
-    return { scanning: (t % 2) === 0, wifi, ble };
+    return { scanning: (t % 2) === 0, radio: demoRadio(true, "signal"), wifi, ble };
   }
   return {};
 }
@@ -3862,6 +3954,9 @@ function demoCommand(line) {
       if (toolBlock()) return;
       b.running = true;
       reply({ ok:true, cmd:"start" }); reply(demoStatus());
+    } else if (sub === "radio") {
+      if (!/^(wifi|ble)$/i.test(arg)) { reply({ ok:false, error:"radio wifi|ble" }); return; }
+      reply({ ok:true, cmd:"radio" }); reply(demoStatus());
     } else if (sub === "stop") { b.running = false; reply({ ok:true, cmd:"stop" }); }
     else if (sub === "status" || sub === "") reply(demoStatus());
     else if (sub === "list") {
@@ -3895,7 +3990,7 @@ function demoCommand(line) {
       if (a !== "on" && a !== "off") { reply({ ok:false, error:"stream on|off" }); return; }
       b.stream = a === "on";
       reply({ ok:true, cmd:"stream", stream:b.stream });
-    } else reply({ ok:false, error:"detector start|stop|status|list|clear|filter <high|med|low>|hunt <mac|off>|stream <on|off>" });
+    } else reply({ ok:false, error:"detector start|stop|status|list|clear|radio <wifi|ble>|filter <high|med|low>|hunt <mac|off>|stream <on|off>" });
     return;
   }
 
@@ -4709,7 +4804,10 @@ $("connectAll").onclick = () => connect(false);
 $("demo").onclick = () => demoBoard ? stopDemo() : startDemo();
 $("scanToggle").onclick = async () => {
   if (scanRunning && connectedNow()) await send("detector stop");
-  else { await send("detector start"); await send("detector list"); }
+  else {
+    detRadio.setError("");
+    await send("detector start " + detRadio.view); await send("detector list");
+  }
 };
 // The detection list auto-refreshes: it updates live from the event stream, and a
 // light poll reconciles seen-counts / ages / drop-offs while scanning — no manual
@@ -4719,9 +4817,12 @@ setInterval(() => {
 }, 5000);
 $("clear").onclick = async () => { detections.clear(); render(); await send("detector clear"); };
 $("filter").onchange = async e => { updateSelectUi(); await send("detector filter " + e.target.value); await send("detector list"); };
-$("hunt").onclick = () => {
+$("hunt").onclick = async () => {
   const mac = $("huntmac").value.trim();
-  if (mac) send("detector hunt " + mac);
+  if (!mac) return;
+  // Hunting starts a stopped scan: make sure it is on the open tab's radio.
+  if (!scanRunning) await send("detector start " + detRadio.view);
+  await send("detector hunt " + mac);
 };
 $("huntoff").onclick = () => {
   huntMacActive = null; updateScanUi(); render();

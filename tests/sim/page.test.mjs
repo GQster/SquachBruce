@@ -441,7 +441,7 @@ test("Signal tab: start streams WiFi/BLE RSSI, sorted strongest-first", async t 
   p.api.showTab("Signal");
   assert.equal(p.els.sigToggle.disabled, false, "enabled once connected");
   await p.els.sigToggle.click();
-  assert.ok(p.device.sentText().includes("tool start signal\n"), "sends tool start signal");
+  assert.ok(p.device.sentText().includes("tool start signal wifi\n"), "starts on the open tab");
   p.api.handleLine(JSON.stringify({ ev: "tool", tool: "signal", running: true, scanning: true,
     wifi: [{ mac: "AA:AA:AA:AA:AA:AA", ssid: "Weak", ch: 1, rssi: -90, age: 100 },
            { mac: "BB:BB:BB:BB:BB:BB", ssid: "Strong", ch: 6, rssi: -40, age: 50 }],
@@ -471,6 +471,107 @@ test("Signal tab: locking a row pins it to the top and highlights it", async t =
     wifi: [{ mac: "AA:AA:AA:AA:AA:AA", ssid: "Weak", ch: 1, rssi: -91, age: 60 },
            { mac: "BB:BB:BB:BB:BB:BB", ssid: "Strong", ch: 6, rssi: -39, age: 40 }], ble: [] }));
   assert.match(p.els.sigWifiList.children[0].textContent, /Weak/, "lock survives re-render");
+});
+
+// ---------- WiFi / BLE tabs: one radio or two ----------
+const verdict = (wifiUp, bleUp) => ({ bleUp, wifiUp, canRun: wifiUp && bleUp ? "both" : "wifi",
+  owner: "detector", reason: wifiUp && bleUp ? "ok" : "degraded", dmaLargest: 9000 });
+const activeTab = (p, k) => /\bactive\b/.test(p.els[k + "TabWifi"].className) ? "wifi"
+  : /\bactive\b/.test(p.els[k + "TabBle"].className) ? "ble" : "none";
+const sigEvent = (radio, over = {}) => JSON.stringify({ ev: "tool", tool: "signal",
+  running: true, scanning: true, radio, wifi: [], ble: [], ...over });
+
+test("Detector tabs: with both radios on, a tab only filters the list", async t => {
+  const p = await connected(t);
+  await p.feed(status({ radio: verdict(true, true) }) + "\n");
+  await p.feed(det() + "\n" + det({ mac: "AA:BB:CC:00:00:01", type: "TILE", ble: true }) + "\n");
+  assert.equal(activeTab(p, "det"), "wifi");
+  assert.equal(p.els.rows.children.length, 1);
+  assert.equal(p.els.detBleCount.textContent, "1", "the other tab shows its count");
+  p.device.sent.length = 0;
+  p.els.detTabBle.onclick(); await tick();
+  assert.equal(activeTab(p, "det"), "ble");
+  assert.equal(p.els.rows.children.length, 1);
+  assert.equal(p.els.rows.children[0].children[4].textContent, "AA:BB:CC:00:00:01");
+  assert.deepEqual(p.device.sentText(), [], "no radio command when both already run");
+  assert.equal(p.els.detRadioNote.hidden, true);
+});
+
+test("Detector tabs: with one radio on, opening the other tab swaps it", async t => {
+  const p = await connected(t);
+  await p.feed(status({ radio: verdict(true, false) }) + "\n");
+  assert.match(p.els.detRadioNote.textContent, /only WiFi is scanning/);
+  assert.equal(p.els.detBleCount.textContent, "off");
+  p.device.sent.length = 0;
+  p.els.detTabBle.onclick(); await tick();
+  assert.deepEqual(p.device.sentText(), ["detector radio ble\n"]);
+  assert.match(p.els.detRadioNote.textContent, /Switching to BLE/);
+  await p.feed(status({ radio: verdict(true, false) }) + "\n");   // poll sent before the swap
+  assert.equal(activeTab(p, "det"), "ble", "an old status does not bounce the tab back");
+  await p.feed('{"ok":true,"cmd":"radio"}\n' + status({ radio: verdict(false, true) }) + "\n");
+  assert.equal(activeTab(p, "det"), "ble");
+  assert.match(p.els.detRadioNote.textContent, /only BLE is scanning/);
+});
+
+test("Detector tabs: a refused swap returns to the running radio and says why", async t => {
+  const p = await connected(t);
+  await p.feed(status({ radio: verdict(true, false) }) + "\n");
+  p.els.detTabBle.onclick(); await tick();
+  await p.feed('{"ok":false,"cmd":"radio","error":"not enough memory for that radio"}\n' +
+    status({ radio: verdict(true, false) }) + "\n");
+  assert.equal(activeTab(p, "det"), "wifi");
+  assert.match(p.els.detRadioNote.textContent, /Couldn't switch to BLE: not enough memory.*Still scanning WiFi/);
+  // Firmware from before this feature answers with its usage line instead.
+  p.els.detTabBle.onclick(); await tick();
+  await p.feed('{"ok":false,"error":"detector start|stop|status|list|clear|"}\n');
+  assert.equal(activeTab(p, "det"), "wifi");
+  assert.match(p.els.detRadioNote.textContent, /firmware is too old/);
+});
+
+test("Detector tabs: the tab follows the board, and Start uses the open tab", async t => {
+  const p = await connected(t);
+  await p.feed(status({ radio: verdict(false, true) }) + "\n");
+  assert.equal(activeTab(p, "det"), "ble", "connecting to a board that is on BLE opens BLE");
+  await p.feed(status({ running: false, radio: verdict(false, false) }) + "\n");
+  p.device.sent.length = 0;
+  await p.els.scanToggle.click(); await tick();
+  assert.deepEqual(p.device.sentText(), ["detector start ble\n", "detector list\n"]);
+  await p.feed('{"ok":false,"cmd":"start"}\n' + status({ running: false, radio: verdict(false, false) }) + "\n");
+  assert.match(p.els.detRadioNote.textContent, /Couldn't start/);
+});
+
+test("Signal tabs: one radio swaps with the tab; a mid-swap event is ignored", async t => {
+  const p = await connected(t);
+  p.api.showTab("Signal");
+  await p.els.sigToggle.click();
+  await p.feed(sigEvent(verdict(true, false)) + "\n");
+  p.device.sent.length = 0;
+  p.els.sigTabBle.onclick(); await tick();
+  assert.deepEqual(p.device.sentText(), ["tool set radio ble\n"]);
+  await p.feed(sigEvent(verdict(false, false)) + "\n");
+  assert.equal(activeTab(p, "sig"), "ble");
+  await p.feed(sigEvent(verdict(false, true)) + "\n");
+  assert.equal(p.els.sigBlePane.hidden, false);
+  assert.equal(p.els.sigWifiPane.hidden, true);
+  assert.equal(p.els.sigWifiCount.textContent, "off");
+  assert.match(p.els.sigRadioNote.textContent, /only BLE is scanning/);
+  // refused: back to the radio that is on
+  p.els.sigTabWifi.onclick(); await tick();
+  await p.feed('{"ok":false,"cmd":"tool.set","error":"wifi bring-up failed"}\n');
+  assert.equal(activeTab(p, "sig"), "ble");
+  assert.match(p.els.sigRadioNote.textContent, /Couldn't switch to WiFi: wifi bring-up failed/);
+});
+
+test("Signal tab: Stop resets the button from the board's reply (no stop event)", async t => {
+  const p = await connected(t);
+  p.api.showTab("Signal");
+  await p.els.sigToggle.click();
+  await p.feed('{"ok":true,"cmd":"tool.start","tool":"signal","running":true}\n' +
+    sigEvent(verdict(true, true)) + "\n");
+  assert.match(p.els.sigToggle.textContent, /Stop/);
+  await p.els.sigToggle.click();
+  await p.feed('{"ok":true,"cmd":"tool.stop","tool":"none","running":false,"stopped":"signal"}\n');
+  assert.match(p.els.sigToggle.textContent, /Start/);
 });
 
 test("Signal tab: a different tool starting stops the signal monitor (arbitration)", async t => {
@@ -515,12 +616,14 @@ test("Detector: type filter hides a category from the list but keeps logging", a
     conf: "high", rssi: -50, ble: false, ch: 6, name: "", vendor: "Flock Safety", seen: 1 }));
   p.api.handleLine(JSON.stringify({ ev: "detect", mac: "AA:BB:CC:DD:EE:02", type: "AIRTAG",
     conf: "med", rssi: -60, ble: true, name: "Tag", vendor: "Apple", seen: 1 }));
-  assert.equal(p.els.rows.children.length, 2, "both shown by default");
+  const types = () => p.els.rows.children.map(r => r.children[0].querySelector("b").textContent);
+  const onTab = tab => { p.els[tab].onclick(); return types(); };
+  assert.deepEqual([...onTab("detTabWifi")], ["FLOCK"]);
+  assert.deepEqual([...onTab("detTabBle")], ["AIRTAG"], "both shown by default, each on its tab");
   p.api.catShown.Tags = false; p.api.render();
-  const types = p.els.rows.children.map(r => r.children[0].querySelector("b").textContent);
-  assert.equal(p.els.rows.children.length, 1, "only one row shown after hiding Tags");
-  assert.ok(types.includes("FLOCK"), "Flock still shown");
-  assert.ok(!types.includes("AIRTAG"), "Tags hidden from the list");
+  assert.match(p.els.rows.innerHTML, /All 1 detection\(s\) hidden/, "Tags hidden from the list");
+  assert.equal(p.els.detBleCount.textContent, "0", "and from the tab's count");
+  assert.deepEqual([...onTab("detTabWifi")], ["FLOCK"], "Flock still shown");
   assert.equal(p.api.detections.size, 2, "everything is still logged (filter is display-only)");
 });
 
@@ -626,7 +729,7 @@ test("desktop Auto prefers Web Serial: VID filter, 115200 8N1, DTR/RTS once, pro
   // commands go out the serial writer, byte-exact
   p.port.sent.length = 0;
   await p.els.scanToggle.click(); await tick();
-  assert.deepEqual(p.port.sentText(), ["detector start\n", "detector list\n"]);
+  assert.deepEqual(p.port.sentText(), ["detector start wifi\n", "detector list\n"]);
 });
 
 test("Web Serial reads: fragmented packets + split UTF-8 reassemble", async t => {
@@ -758,7 +861,7 @@ test("scan toggle: one button starts when stopped, stops when running; clear", a
   assert.equal(p.els.scanToggle.textContent, "▶ Start scan");
   assert.doesNotMatch(p.els.scanToggle.className, /state-on/);
   await p.els.scanToggle.click(); await tick();
-  assert.deepEqual(p.device.sentText(), ["detector start\n", "detector list\n"]);
+  assert.deepEqual(p.device.sentText(), ["detector start wifi\n", "detector list\n"]);
   p.device.sent.length = 0;
   await p.feed(status({ running: true }) + "\n");
   assert.equal(p.els.scanToggle.textContent, "■ Stop");
@@ -791,7 +894,12 @@ test("hunt emits trimmed MAC; empty MAC sends nothing; hunt off resets meter", a
   const p = await connected(t);
   p.els.huntmac.value = "  AA:BB:CC:DD:EE:FF  ";
   p.els.hunt.click(); await tick();
-  assert.deepEqual(p.device.sentText(), ["detector hunt AA:BB:CC:DD:EE:FF\n"]);
+  assert.deepEqual(p.device.sentText(),
+    ["detector start wifi\n", "detector hunt AA:BB:CC:DD:EE:FF\n"], "stopped: starts on the open tab");
+  await p.feed(status() + "\n");
+  p.device.sent.length = 0;
+  p.els.hunt.click(); await tick();
+  assert.deepEqual(p.device.sentText(), ["detector hunt AA:BB:CC:DD:EE:FF\n"], "already scanning: just hunts");
   p.device.sent.length = 0;
   p.els.huntmac.value = "   ";
   p.els.hunt.click(); await tick();
@@ -806,7 +914,7 @@ test("hunt emits trimmed MAC; empty MAC sends nothing; hunt off resets meter", a
 
 test("tapping a row hunts that MAC", async t => {
   const p = await connected(t);
-  await p.feed(det() + "\n");
+  await p.feed(status() + "\n" + det() + "\n");
   p.els.rows.children[0].onclick(); await tick();
   assert.equal(p.els.huntmac.value, "AA:BB:CC:DD:EE:FF");
   assert.deepEqual(p.device.sentText(), ["detector hunt AA:BB:CC:DD:EE:FF\n"]);
@@ -908,6 +1016,7 @@ test("render: BLE vs channel, badge, name/vendor, seen default", async t => {
   const noSeen = JSON.parse(det({ ble: true, ch: 0, conf: "med", name: "", vendor: "Apple" }));
   delete noSeen.seen;
   await p.feed(JSON.stringify(noSeen) + "\n");
+  p.els.detTabBle.onclick();
   const row = p.els.rows.children[0];
   assert.match(row.getAttribute("data-tip"), /Tap to hunt AA:BB:CC:DD:EE:FF/);
   assert.match(row.innerHTML, /BLE/);
@@ -915,6 +1024,7 @@ test("render: BLE vs channel, badge, name/vendor, seen default", async t => {
   assert.match(row.innerHTML, /1×/);
   assert.equal(row.children[3].textContent, "Apple");
   await p.feed(det({ mac: "00:00:00:00:00:08", ch: 11 }) + "\n");
+  p.els.detTabWifi.onclick();
   assert.ok(p.els.rows.children.some(r => /ch11/.test(r.innerHTML)));
 });
 
@@ -936,6 +1046,7 @@ test("render: Remote ID drone detail, map links, history export fields", async t
     opLon:-73.9862, opAltM:12.5 };
   await p.feed(det({ type:"DRONE", ble:true, ch:0, name:rid.id,
                      vendor:"RemoteID", rid }) + "\n");
+  p.els.detTabBle.onclick();
   const cell = p.els.rows.children[0].children[3];
   assert.match(cell.textContent, /ID 1581F5FKD229400QZ0F7 · ble/);
   assert.match(cell.textContent, /Drone 40\.748441, -73\.985664/);
@@ -978,6 +1089,7 @@ test("demo: Remote ID drone appears with moving track updates", async t => {
   const drone2 = [...p.api.detections.values()].find(d => d.type === "DRONE");
   assert.notEqual(drone2.rid.lat, lat0, "track moves");
   assert.ok(p.api.history.filter(r => r.type === "DRONE").length > hist0);
+  p.els.detTabBle.onclick();
   const row = p.els.rows.children.find(r => r.children[0].querySelector("b").textContent === "DRONE");
   assert.match(row.children[3].textContent, /Operator 40\.747900/);
 });
@@ -1056,7 +1168,10 @@ test("demo: detections stream in over time through handleLine, med filter hides 
     assert.ok(types.includes(want), want);
   assert.ok(!types.includes("SKIMMER"), "low-conf hidden at med filter");
   assert.ok(!types.includes("CAMERA"), "low-conf hidden at med filter");
-  assert.equal(p.els.rows.children.length, types.length);
+  const wifiRows = p.els.rows.children.length;
+  p.els.detTabBle.onclick();
+  assert.ok(wifiRows > 0 && p.els.rows.children.length > 0);
+  assert.equal(wifiRows + p.els.rows.children.length, types.length, "every detection is on one tab");
   assert.match(p.logText(), /"ev":"detect".*"type":"FLOCK".*"conf":"high"/);
 });
 

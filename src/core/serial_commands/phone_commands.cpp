@@ -17,7 +17,7 @@
 //   cfg wifi_list [full] | wifi_add <b64ssid> <b64pwd> | wifi_remove <b64ssid>
 //   cfg ap <b64ssid> <b64pwd> | webui <b64user> <b64pwd>
 //   cfg colors <pri565> <sec565> <bg565>
-//   tool status|start <sdr|channel|sniffer|evilportal|ble>|stop|
+//   tool status|start <sdr|channel|sniffer|evilportal|ble|signal [wifi|ble]>|stop|
 //        set <key> <value>          (panels: core/tool_stream.h)
 //   screen get|stream on|off      (registered in screen_commands.cpp,
 //                                  sharing the legacy `screen` composite)
@@ -956,7 +956,7 @@ static uint32_t toolCallback(cmd *c) {
     if (sub == "start") {
         String err, hint;
         bool running = false;
-        if (!toolPanelStart(a1, err, hint, running)) return fail("tool.start", err);
+        if (!toolPanelStart(a1, err, hint, running, a2)) return fail("tool.start", err);
         String extra = ",\"tool\":" + jsonStr(toolPanelName()) +
                        ",\"running\":" + String(running ? "true" : "false");
         if (hint.length()) extra += ",\"hint\":" + jsonStr(hint);
@@ -979,7 +979,7 @@ static uint32_t toolCallback(cmd *c) {
                 ",\"value\":" + jsonStr(a2)
         );
     }
-    return fail("tool", "tool status|start <sdr|channel|sniffer|evilportal|ble>|stop|set <key> <value>");
+    return fail("tool", "tool status|start <sdr|channel|sniffer|evilportal|ble|signal [wifi|ble]>|stop|set <key> <value>");
 }
 
 // ---------------------------------------------------------------- crack

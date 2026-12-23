@@ -44,7 +44,10 @@ String screenGetJson();
 // name: sdr|channel|sniffer|evilportal|ble. On success err is empty,
 // hint may carry launch guidance (armed but not yet flowing), and
 // runningOut says whether data is already flowing.
-bool toolPanelStart(const String &name, String &err, String &hint, bool &runningOut);
+// pick (signal only): wifi|ble, the radio to run when both do not fit.
+bool toolPanelStart(
+    const String &name, String &err, String &hint, bool &runningOut, const String &pick = ""
+);
 // Stop whatever panel is armed/active (idempotent). For sdr/evilportal
 // with data flowing this injects Esc into the running Bruce tool
 // (evilportal: Esc + "Exit Portal" menu selection).

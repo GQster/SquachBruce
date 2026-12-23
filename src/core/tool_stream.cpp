@@ -503,8 +503,11 @@ ToolBleCallbacks bleCallbacks;
 // BLE scan for the Ble and Signal panels. The panel only shuts the stack down on
 // stop if it was the one to bring it up (BLE API may already own it).
 bool panelOwnsBle = false;
+bool panelBleOn = false;
 
 void stopPanelBle() {
+    if (!panelBleOn) return;
+    panelBleOn = false;
     if (NimBLEScan *scan = NimBLEDevice::getScan()) scan->stop();
     // Full teardown, like the detector: an initialized stack keeps ~60 KiB of
     // internal RAM that the next panel needs.
@@ -522,6 +525,7 @@ bool startPanelBle(String &err) {
         return false;
     }
     panelOwnsBle = !wasUp;
+    panelBleOn = true;
     NimBLEScan *scan = NimBLEDevice::getScan();
     if (!scan) {
         stopPanelBle();
@@ -826,6 +830,89 @@ void wifiteTaskFn(void *) {
 }
 #endif // TOOL_WIFITE
 
+// Signal panel: the radio to run when both do not fit (the phone's open tab).
+bool sigPickWifi = true;
+
+void stopSignalRadios() {
+    engineRun = false;
+    // The task may be inside a blocking scan: cut it short and wait it out, because
+    // the driver is torn down below.
+    if (radioWifiDriverUp()) esp_wifi_scan_stop();
+    for (int i = 0; i < 500 && engineTask; i++) vTaskDelay(pdMS_TO_TICKS(10));
+    stopPanelBle();
+    radioForceWifiDown();
+    sigScanning = false;
+}
+
+// Both radios if they fit (and start), else only the picked one.
+bool startSignalRadios(String &err, bool allowBoth = true) {
+    cleanlyStopWebUiForWiFiFeature();
+    radioForceWifiDown();
+#if defined(LITE_VERSION)
+    const bool both = false, wantBle = true, wantWifi = false; // no WiFi side in LITE builds
+#else
+    const bool both = allowBoth && radioHasMemForCoexist();
+    const bool wantBle = both || !sigPickWifi, wantWifi = both || sigPickWifi;
+#endif
+    engineRun = true;
+    bool ok = true;
+    // BLE first, WiFi second: BLE needs the large contiguous block (see detector).
+    if (wantBle) {
+        ok = radioHasMemForBle();
+        if (!ok) err = radioBleLowMemMsg();
+        else ok = startPanelBle(err);
+    }
+#if !defined(LITE_VERSION)
+    if (ok && wantWifi) {
+        ok = startSignalWifi(err);
+        if (ok) {
+            xTaskCreatePinnedToCore(signalWifiTaskFn, "tool-signal", 4096, nullptr, 1, &engineTask, 1);
+            if (!engineTask) {
+                ok = false;
+                err = "engine task create failed";
+            }
+        }
+    }
+#endif
+    if (ok) return true;
+    stopSignalRadios();
+    if (!both) return false;
+    err = "";
+    return startSignalRadios(err, false);
+}
+
+// Switch the Signal panel to one radio while it runs. No effect while both are on.
+// If the new radio cannot start the old one comes back; with neither, the panel ends.
+bool pickSignalRadio(bool wifi, String &err) {
+    OpLock op;
+    {
+        Lock lock;
+        if (panel != Panel::Signal) {
+            err = "signal panel not running";
+            return false;
+        }
+    }
+    const bool previous = sigPickWifi;
+    sigPickWifi = wifi;
+    if (wifi ? radioWifiDriverUp() : panelBleOn) return true;
+    stopSignalRadios();
+    {
+        Lock lock; // rows from the radio going off would look live
+        bleDevs.clear();
+        sigAps.clear();
+    }
+    if (startSignalRadios(err)) return true;
+    sigPickWifi = previous;
+    String ignored;
+    if (!startSignalRadios(ignored)) {
+        err += " (signal stopped)";
+        enginePanel = Panel::None;
+        Lock lock;
+        panel = Panel::None;
+    }
+    return false;
+}
+
 bool startEngine(Panel p, String &err) {
     enginePanel = p;
     engineRun = true;
@@ -882,29 +969,9 @@ bool startEngine(Panel p, String &err) {
             sigAps.clear();
             sigPins.clear();   // fresh panel: client re-sends locks on first stream tick
         }
-        sigScanning = false;
-        cleanlyStopWebUiForWiFiFeature();
-        radioForceWifiDown();
-        // BLE first, WiFi second: BLE needs the large contiguous block (see detector).
-        if (!startPanelBle(err)) {
-            engineRun = false;
-            enginePanel = Panel::None;
-            return false;
-        }
-#if !defined(LITE_VERSION)
-        if (startSignalWifi(err)) {
-            xTaskCreatePinnedToCore(signalWifiTaskFn, "tool-signal", 4096, nullptr, 1, &engineTask, 1);
-            if (engineTask) return true;
-            err = "engine task create failed";
-        }
-        engineRun = false;
-        stopPanelBle();
-        radioForceWifiDown();
-        enginePanel = Panel::None;
-        return false;
-#else
-        return true;
-#endif // !LITE_VERSION
+        const bool ok = startSignalRadios(err);
+        if (!ok) enginePanel = Panel::None;
+        return ok;
     }
 #ifdef TOOL_WIFITE
     if (p == Panel::Wifite) {
@@ -960,10 +1027,8 @@ void stopEngine() {
     engineRun = false;
     // Wifite's forced teardown cancels + drains up to ~6 s before it frees (or parks
     // a zombie); wait past that so the task is truly gone before a later startEngine.
-    // Signal may be inside a blocking scan: cut it short and wait it out, because the
-    // driver is torn down below.
-    int maxWait = (p == Panel::Wifite) ? 700 : (p == Panel::Signal) ? 500 : 100;
-    if (p == Panel::Signal && radioWifiDriverUp()) esp_wifi_scan_stop();
+    int maxWait = (p == Panel::Wifite) ? 700 : 100;
+    if (p == Panel::Signal) stopSignalRadios();
     for (int i = 0; i < maxWait && engineTask; i++) vTaskDelay(pdMS_TO_TICKS(10));
     if (p == Panel::Channel || p == Panel::Sniffer) stopWifiPromiscuous();
     if (p == Panel::Ble) {
@@ -972,9 +1037,6 @@ void stopEngine() {
         bleDevs.clear();
     }
     if (p == Panel::Signal) {
-        stopPanelBle();
-        radioForceWifiDown();
-        sigScanning = false;
         Lock lock;
         bleDevs.clear();
         sigAps.clear();
@@ -1190,6 +1252,7 @@ String toolEventJson() {
             brows.swap(kept);
         }
         j += ",\"scanning\":" + String(scanning ? "true" : "false");
+        j += ",\"radio\":" + radioVerdictJson("signal");
         j += ",\"wifi\":[";
         for (size_t i = 0; i < wrows.size(); i++) {
             if (i) j += ",";
@@ -1393,7 +1456,9 @@ String screenGetJson() {
            ",\"h\":" + String(h) + ",\"data\":\"" + data + "\"}";
 }
 
-bool toolPanelStart(const String &nameIn, String &err, String &hint, bool &runningOut) {
+bool toolPanelStart(
+    const String &nameIn, String &err, String &hint, bool &runningOut, const String &pick
+) {
     String name = nameIn;
     name.trim();
     name.toLowerCase();
@@ -1437,6 +1502,7 @@ bool toolPanelStart(const String &nameIn, String &err, String &hint, bool &runni
     }
     stopPanelInternal(false); // switching panels stops the previous one
     if (DetectorEngine::instance().running()) DetectorEngine::instance().stop();
+    if (want == Panel::Signal && (pick == "wifi" || pick == "ble")) sigPickWifi = pick == "wifi";
     if (direct && !startEngine(want, err)) return false;
     {
         Lock lock;
@@ -1547,7 +1613,12 @@ bool toolPanelSet(const String &keyIn, const String &valueIn, String &err) {
                 }
                 return true;
             }
-            err = "signal set clear|pins <csv>";
+            if (key == "radio") {
+                if (value == "wifi" || value == "ble") return pickSignalRadio(value == "wifi", err);
+                err = "signal set radio wifi|ble";
+                return false;
+            }
+            err = "signal set clear|pins <csv>|radio <wifi|ble>";
             return false;
 #ifdef TOOL_WIFITE
         case Panel::Wifite: {

@@ -46,7 +46,7 @@ EXPIRY_MS = 60000
 HUNT_PERIOD_MS = 250                   # ~4 Hz
 MAX_DETECTIONS = 128
 
-USAGE_ERROR = ('{"ok":false,"error":"detector start|stop|status|list|clear|'
+USAGE_ERROR = ('{"ok":false,"error":"detector start|stop|status|list|clear|radio <wifi|ble>|'
                'filter <high|med|low>|hunt <mac|off>|stream <on|off>"}')
 
 # Crack tab capture (mirrors modules/wifi/crack_capture.cpp). The hash is a
@@ -139,6 +139,9 @@ class BoardSimulator:
     def __init__(self, scenario=None):
         scenario = DEFAULT_SCENARIO if scenario is None else scenario
         self._script = [dict(d) for d in scenario.get("detections", [])]
+        # False: memory too fragmented for both radios, so one runs at a time.
+        self.coexist = scenario.get("coexist", True)
+        self.radio_pick = "wifi"
         self.now_ms = 0
         self.running = False
         self.mode = "stopped"          # stopped | full | fixed (fixed: menu only)
@@ -234,6 +237,9 @@ class BoardSimulator:
             obj["rid"] = d["rid"]  # conditional, like firmware rid.valid
         return obj
 
+    def _radio_up(self, kind):
+        return self.running and (self.coexist or self.radio_pick == kind)
+
     def status_json(self):
         obj = {
             "running": self.running, "mode": self.mode,
@@ -244,11 +250,15 @@ class BoardSimulator:
         }
         if self.hunting:
             obj["huntMac"] = self.hunt_mac
-        # Healthy board: both radios fit, and the detector runs both.
+        degraded = self.running and not self.coexist
         obj["radio"] = {
-            "bleUp": self.running, "wifiUp": self.running, "canRun": "both",
-            "owner": "detector" if self.running else "none", "reason": "ok",
-            "dmaLargest": 5876 if self.running else 59380,
+            "bleUp": self._radio_up("ble"), "wifiUp": self._radio_up("wifi"),
+            "canRun": "both" if self.coexist
+            else self.radio_pick if self.running else "either",
+            "owner": "detector" if self.running else "none",
+            "reason": "degraded" if degraded else "ok",
+            "dmaLargest": 5876 if self.running
+            else 59380 if self.coexist else 31732,
         }
         return _dumps(obj)
 
@@ -387,6 +397,8 @@ class BoardSimulator:
                     if key in self._store:
                         self._store[key]["lastSeenMs"] = self.now_ms - EXPIRY_MS - 1
                     self._emitted.discard(i)
+                continue
+            if not self._radio_up("ble" if s["ble"] else "wifi"):
                 continue
             key = (s["mac"].upper(), s["type"])
             if i not in self._emitted or key not in self._store:
@@ -1415,12 +1427,19 @@ class BoardSimulator:
                 return blocked
             self.crack["running"] = False   # one radio owner
             self.crack["deauth"] = False
+            if arg.lower() in ("wifi", "ble"):
+                self.radio_pick = arg.lower()
             self.running = True
             self.mode = "full"
             if self._started_at is None:
                 self._started_at = self.now_ms
                 self._last_hop = self.now_ms - DWELL_MS
             return ['{"ok":true,"cmd":"start"}', self.status_json()]
+        if sub == "radio":
+            if arg.lower() not in ("wifi", "ble"):
+                return ['{"ok":false,"error":"radio wifi|ble"}']
+            self.radio_pick = arg.lower()
+            return ['{"ok":true,"cmd":"radio"}', self.status_json()]
         if sub == "stop":
             self.running = False
             self.mode = "stopped"

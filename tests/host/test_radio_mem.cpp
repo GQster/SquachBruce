@@ -99,6 +99,13 @@ int main() {
     CHECK(canRun(2048, false, true) == "ble");
     CHECK(canRun(kWifi, false, true) == "both"); // detector order: WiFi after BLE
 
+    // The block left after Sniffer: one radio at a time, never both (HW-measured).
+    CHECK(canRun(31732, false, false) != "both");
+    g_largestDmaBlock = 31732;
+    CHECK(!radioHasMemForCoexist());
+    g_largestDmaBlock = 53236; // after a clean stop
+    CHECK(radioHasMemForCoexist());
+
     // Status is polled, so asking must not change radio state.
     g_wifiGetModeResult = 0;
     int stops3 = g_wifiStopCalls, deinits3 = g_wifiDeinitCalls;

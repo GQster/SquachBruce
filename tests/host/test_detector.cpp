@@ -1774,6 +1774,7 @@ static void resetLifecycle() {
     g_randomScanAddrCalls = g_restorePublicAddrCalls = 0;
     wifiUp = false;
     bleUp = false;
+    g_coexistFits = true;
     detectorTask = nullptr;
     detectorTaskPsram = false;
     taskRun = false;
@@ -1829,24 +1830,39 @@ static void testLifecycleStartStop() {
 static void testLifecycleFailures() {
     DetectorEngine &e = DetectorEngine::instance();
 
-    SECTION("lifecycle: WiFi init failure tears BLE down and reports not running");
+    SECTION("lifecycle: WiFi init failure leaves the detector running on BLE");
     resetEngine();
     resetLifecycle();
     g_wifiInitResult = ESP_FAIL;
-    CHECK(!e.start());
-    CHECK(!e.running());
-    CHECK_EQ(g_bleInitCalls, 1);
-    CHECK_EQ(g_bleDeinitCalls, 1); // stop() after the failed bring-up
+    CHECK(e.start());
+    CHECK(e.running());
+    CHECK(bleUp);
+    CHECK(!wifiUp);
+    CHECK_EQ(g_bleDeinitCalls, 0);
     CHECK_EQ(g_wifiDeinitCalls, 0); // never initialized
+    e.stop();
+    CHECK_EQ(g_bleDeinitCalls, 1);
 
     SECTION("lifecycle: WiFi start failure deinits the driver it initialized");
     resetEngine();
     resetLifecycle();
     g_wifiStartResult = ESP_FAIL;
-    CHECK(!e.start());
+    CHECK(e.start()); // BLE only
     CHECK_EQ(g_wifiStopCalls, 1);
     CHECK_EQ(g_wifiDeinitCalls, 1);
+    CHECK_EQ(g_bleDeinitCalls, 0);
+    e.stop();
+    CHECK_EQ(g_wifiDeinitCalls, 1); // not torn down twice
     CHECK_EQ(g_bleDeinitCalls, 1);
+
+    SECTION("lifecycle: neither radio starts, so the detector is not running");
+    resetEngine();
+    resetLifecycle();
+    g_bleInitResult = false;
+    g_wifiInitResult = ESP_FAIL;
+    CHECK(!e.start());
+    CHECK(!e.running());
+    CHECK_EQ(g_taskCreateWithCapsCalls, 0);
 
     SECTION("lifecycle: BLE init failure is non-fatal, WiFi detector still runs");
     resetEngine();
@@ -1896,6 +1912,70 @@ static void testLifecycleFailures() {
     CHECK_EQ(g_taskDeleteWithCapsCalls, 0);
 }
 
+// Which radio runs when both do not fit: the phone's open tab decides.
+static void testRadioPick() {
+    DetectorEngine &e = DetectorEngine::instance();
+
+    SECTION("radio pick: both fit, so a pick changes nothing");
+    resetEngine();
+    resetLifecycle();
+    CHECK(e.start());
+    CHECK(e.pickRadio(RadioPick::BLE));
+    CHECK(e.pickRadio(RadioPick::WIFI));
+    CHECK(bleUp && wifiUp);
+    CHECK_EQ(g_bleInitCalls, 1);
+    CHECK_EQ(g_wifiInitCalls, 1);
+    e.stop();
+
+    SECTION("radio pick: one fits, only the picked radio starts, then swaps both ways");
+    resetEngine();
+    resetLifecycle();
+    g_coexistFits = false;
+    CHECK(e.pickRadio(RadioPick::WIFI)); // stopped: only remembered
+    CHECK_EQ(g_wifiInitCalls, 0);
+    CHECK(e.start());
+    CHECK(wifiUp && !bleUp);
+    CHECK_EQ(g_bleInitCalls, 0);
+    CHECK(e.pickRadio(RadioPick::BLE));
+    CHECK(bleUp && !wifiUp);
+    CHECK(e.running());
+    CHECK_EQ(g_wifiDeinitCalls, 1); // WiFi fully released before BLE came up
+    CHECK_EQ(e.channel(), 0);
+    CHECK(e.pickRadio(RadioPick::WIFI));
+    CHECK(wifiUp && !bleUp);
+    CHECK_EQ(g_bleDeinitCalls, 1);
+    CHECK_EQ(g_taskCreateWithCapsCalls, 1); // same task throughout
+    e.stop();
+
+    SECTION("radio pick: a radio that will not start puts the old one back");
+    resetEngine();
+    resetLifecycle();
+    g_coexistFits = false;
+    CHECK(e.start());
+    CHECK(wifiUp);
+    g_bleInitResult = false;
+    CHECK(!e.pickRadio(RadioPick::BLE));
+    CHECK(wifiUp && !bleUp);
+    CHECK(e.running());
+    e.stop();
+    g_bleInitResult = true;
+    CHECK(e.start());
+    CHECK(wifiUp && !bleUp); // the failed pick was not kept
+    e.stop();
+
+    SECTION("radio pick: neither radio comes back, so the detector stops");
+    resetEngine();
+    resetLifecycle();
+    g_coexistFits = false;
+    CHECK(e.start());
+    g_bleInitResult = false;
+    g_wifiInitResult = ESP_FAIL;
+    CHECK(!e.pickRadio(RadioPick::BLE));
+    CHECK(!e.running());
+    CHECK(detectorTask == nullptr);
+    resetLifecycle();
+}
+
 int main() {
     testOui();
     testTableInvariants();
@@ -1923,6 +2003,7 @@ int main() {
     testRemoteId();
     testLifecycleStartStop();
     testLifecycleFailures();
+    testRadioPick();
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }
