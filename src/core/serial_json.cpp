@@ -63,6 +63,12 @@ bool b64Decode(const String &in, std::vector<uint8_t> &out, size_t maxOut) {
         if (!ok) return false;
         if (c == '=' && i < in.length() - 2) return false;
     }
+    // Padding must be well-formed: '=' is confined to the final two positions (loop above),
+    // and if the second-to-last char is '=' then the last must be '=' too. Without this,
+    // "ab=c" slips through (mbedtls_base64_decode accepts it). "a===", "====" and len%4==1
+    // are already rejected above (an '=' before len-2, or length not a multiple of 4).
+    if (in.length() >= 2 && in[in.length() - 2] == '=' && in[in.length() - 1] != '=')
+        return false;
     // No pre-check against maxOut: cap includes the base64 padding slop
     // (+3), so an exact-size input (e.g. 44 chars for maxOut 32) would be
     // rejected even though the decoded length fits. The outLen check below
