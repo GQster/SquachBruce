@@ -739,7 +739,10 @@ bool DetectorEngine::start(DetectorMode mode, uint8_t fixedCh) {
     if (!running()) {
         // Radio never serves the phone: take WiFi away from WebUI/AP.
         cleanlyStopWebUiForWiFiFeature();
-        if (WiFi.getMode() != WIFI_MODE_NULL) wifiDisconnect();
+        // Robust teardown: wifiDisconnect() alone skips a raw esp_wifi_init'd
+        // driver a prior tool left in mode-NULL; radioForceWifiDown() clears that
+        // too, so startBle() below never coexists with a live WiFi driver.
+        radioForceWifiDown();
         // BLE first: its controller wants one large contiguous DMA block
         // (~21 KiB measured). WiFi's static buffers fragment the DMA heap,
         // and BLE init after WiFi fails with almost nothing left (1.7 KiB
@@ -978,6 +981,28 @@ String DetectorEngine::statusJson() const {
     j += ",\"hunting\":";
     j += _huntActive ? "true" : "false";
     if (_huntActive) j += ",\"huntMac\":\"" + macString(_huntMac) + "\"";
+    // Structured radio verdict for the phone (detector tab + Signals tabs render
+    // this DERIVED state, never a cached selection): capacity vs actual, owner and
+    // the degraded reason. canRun is what the heap could support right now
+    // ("both" = coexistence fits, "one" = only a single radio fits, "neither");
+    // bleUp/wifiUp are what is actually live, read from controller/driver status.
+    bool bleUp = radioBleControllerUp();
+    bool wifiUp = radioWifiDriverUp();
+    const char *canRun = radioHasMemForCoexist()
+                             ? "both"
+                             : (radioLargestDmaBlock() >= RADIO_BLE_MIN_DMA_BLOCK ? "one" : "neither");
+    j += ",\"radio\":{\"bleUp\":";
+    j += bleUp ? "true" : "false";
+    j += ",\"wifiUp\":";
+    j += wifiUp ? "true" : "false";
+    j += ",\"canRun\":\"";
+    j += canRun;
+    j += "\",\"owner\":\"";
+    j += running() ? "detector" : "none";
+    j += "\",\"reason\":\"";
+    j += (running() && !(bleUp && wifiUp)) ? "degraded" : "ok";
+    j += "\",\"dmaLargest\":" + String((unsigned)radioLargestDmaBlock());
+    j += "}";
     j += "}";
     return j;
 }
