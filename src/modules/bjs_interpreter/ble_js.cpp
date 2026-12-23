@@ -1,5 +1,6 @@
 #if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER)
 #include "ble_js.h"
+#include "core/radio_mem.h"
 #include "modules/ble/ble_common.h"
 
 JSValue native_bleScan(JSContext *ctx, JSValue *this_val, int argc, JSValue *argv) {
@@ -12,6 +13,7 @@ JSValue native_bleScan(JSContext *ctx, JSValue *this_val, int argc, JSValue *arg
     if (timeout < 1) timeout = 1;
     if (timeout > 30) timeout = 30;
 
+    if (!radioHasMemForBle()) return JS_ThrowTypeError(ctx, "%s", radioBleLowMemMsg());
     BLEDevice::init("");
     NimBLEScan *pScan = BLEDevice::getScan();
     pScan->setActiveScan(true);
@@ -55,6 +57,7 @@ JSValue native_bleAdvertise(JSContext *ctx, JSValue *this_val, int argc, JSValue
         name = JS_ToCString(ctx, argv[0], &name_buf);
     }
 
+    if (!radioHasMemForBle()) return JS_ThrowTypeError(ctx, "%s", radioBleLowMemMsg());
     BLEDevice::init(name);
     NimBLEServer *pServer = BLEDevice::createServer();
     pServer->getAdvertising()->start();

@@ -18,6 +18,8 @@ public:
 private:
     void clientDisconnect(void);
     void redrawMainBorder(void);
+
+    bool ownsBle = false;
 };
 #endif
 #endif

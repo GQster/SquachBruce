@@ -226,6 +226,7 @@ static uint32_t sysCallback(cmd *c) {
         else if (a1 == "toggle" || a1 == "") want = !bleApiEnabled();
         else return fail("sys.bleapi", "sys bleapi on|off|toggle");
         if (want != bleApiEnabled()) enableBLEAPI();
+        if (want != bleApiEnabled()) return fail("sys.bleapi", radioBleLowMemMsg());
         return okCmd("sys.bleapi", ",\"bleApi\":" + String(bleApiEnabled() ? "true" : "false"));
 #endif
     }

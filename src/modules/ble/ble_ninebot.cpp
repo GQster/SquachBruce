@@ -9,6 +9,7 @@
 #if !defined(LITE_VERSION)
 #include "ble_ninebot.h"
 #include "core/mykeyboard.h"
+#include "core/radio_mem.h"
 #include "core/utils.h"
 #include <functional>
 #include <vector>
@@ -85,7 +86,11 @@ buildModelOptions(NimBLERemoteCharacteristic *pTXChar, std::vector<Option> &devi
 BLENinebot::BLENinebot() { setup(); }
 BLENinebot::~BLENinebot() {
     if (!scooterDisconnected) pClient->disconnect();
+    if (!pBLEScan) return; // setup() refused, nothing was started
     pBLEScan->clearResults();
+    pBLEScan = nullptr;
+    // Give the stack's memory back unless someone else (BLE API) had it up already.
+    if (ownsBle) NimBLEDevice::deinit(true);
 }
 
 void BLENinebot::clientDisconnect() {
@@ -99,6 +104,11 @@ void BLENinebot::setup() {
     tft.setTextSize(FP);
     tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
 
+    ownsBle = !radioBleControllerUp();
+    if (!radioHasMemForBle()) { // also takes WiFi down first
+        displayError(radioBleLowMemMsg(), true);
+        return;
+    }
     NimBLEDevice::init("");
     pBLEScan = NimBLEDevice::getScan();
     pBLEScan->setActiveScan(true);

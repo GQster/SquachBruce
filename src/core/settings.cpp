@@ -1,5 +1,6 @@
 #include "settings.h"
 #include "core/led_control.h"
+#include "core/radio_mem.h"
 #include "core/wifi/wifi_common.h"
 #include "current_year.h"
 #include "display.h"
@@ -1874,6 +1875,10 @@ void enableBLEAPI() {
     if (!ble_api_enabled) {
         // displayWarning("BLE API require huge amount of RAM.");
         // displayWarning("Some features may stop working.");
+        if (!radioHasMemForBle()) { // also takes WiFi down first
+            displayError(radioBleLowMemMsg());
+            return;
+        }
         Serial.println(ESP.getFreeHeap());
         bleApi.setup();
         Serial.println(ESP.getFreeHeap());
