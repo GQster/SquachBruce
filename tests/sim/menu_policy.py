@@ -29,8 +29,7 @@ ASSERT = {
     # WiFi (passive RX / info only)
     "Detector": ["DETECTOR"],
     "Sniffer": ["SNIFFER", "Sniff"],
-    # Graphics-only tool: [] means "non-blank capture is enough" (no title).
-    "Channel Analyzer": [],
+
     # Jam Detect is graphics-heavy: its text is drawn only on change and was
     # missing in one HW capture (1,560 draw ops, no text). Accept non-blank.
     "Jam Detect": [],
@@ -75,6 +74,11 @@ DENY = {
     "Wireguard": "JAM: config keyboard",
     "BLE Spam": "native TFT loop that transmits spam",
     "BLE Suite": "native TFT loop",
+    # Graphics-only and it never emits an entry fillScreen keyframe (1,235 draw
+    # ops captured, no keyframe) - the current harness model cannot confirm
+    # entry for it, so it is not walkable until the harness supports keyframe-
+    # less graphics tools.
+    "Channel Analyzer": "no entry keyframe (graphics-only)",
     "Wifite": "native TFT app; use the WiFite panel instead",
     "Scan networks": "native WiFite scan table",
     "Router table": "native WiFite table",
