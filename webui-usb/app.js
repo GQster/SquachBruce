@@ -200,9 +200,9 @@ const b64dec = s => new TextDecoder().decode(b64decodeBytes(s));
 // above stays terse. Keyed by menu label / panel label / tab name.
 const ABOUT = {
 "Detector": ["Passive WiFi + BLE scan for trackers and surveillance gear (Flock/ALPR, Axon, Meta glasses, AirTags, Tile/Samsung/Google tags, skimmers, drones) using SquachWatch signatures. Drones broadcasting Remote ID (ASTM F3411/OpenDroneID over BLE, WiFi beacon or WiFi NAN) are decoded: serial, position, altitude, speed, heading and operator position.",
-  ["Start scan on the Detector tab.", "Filter Med + High unless hunting something faint.", "Tap a row to Hunt it; walk and watch RSSI rise toward the device.", "Export history (JSON/CSV) or GPS-tag from the Detector tab."],
+  ["Start scan on the Detector tab.", "Filter Med + High unless hunting something faint.", "Tap a row to Hunt it; walk and watch RSSI rise toward the device.", "On a phone, tap \uD83C\uDF19 Hide screen to pocket it: the screen blacks out, scanning keeps running, and a long hold (~1.3s) anywhere unlocks back here.", "Export history (JSON/CSV) or GPS-tag from the Detector tab."],
   "Type = matched signature, Conf = match confidence, RSSI closer to 0 = stronger. HIGH rows are the ones to act on. DRONE rows with Remote ID show the drone serial, live position/altitude/speed/heading and the operator (or takeoff) position, with map links; updates arrive about once a second while it moves.",
-  "LOW matches use shared module-vendor address blocks and false-positive on ordinary dev boards. Passive only: it hears beacons, it cannot see silent devices. Remote ID is unauthenticated — a transmitter can claim any identity or position. 2.4 GHz only: 5 GHz Remote ID and BLE long-range coded PHY are not heard. Operator position may be the takeoff point, not the pilot, on broadcast modules."],
+  "LOW matches use shared module-vendor address blocks and false-positive on ordinary dev boards. Passive only: it hears beacons, it cannot see silent devices. Remote ID is unauthenticated — a transmitter can claim any identity or position. 2.4 GHz only: 5 GHz Remote ID and BLE long-range coded PHY are not heard. Operator position may be the takeoff point, not the pilot, on broadcast modules. Hide screen (pocket mode) is phone-only and keeps the page awake with a screen Wake Lock so reads don't gap; if the lock is denied it still blacks out. It cannot keep scanning once the phone truly sleeps or the browser closes — the web has no background USB; that would need a native app or an on-board session log."],
 "Sniffer": ["Counts WiFi frames in promiscuous mode: packets, beacons, EAPOL, handshakes, deauths.",
   ["WiFi → Sniffer.", "Watch counters; channel hops 1–13.", "Back to stop."],
   "Handshakes = distinct APs with a full EAPOL M1–M4 exchange seen. A deauth counter climbing fast means someone is deauthing nearby.",
@@ -508,8 +508,124 @@ async function releaseWakeLock() {
 }
 function refreshWakeLock(on) { if (on) acquireWakeLock(); else releaseWakeLock(); }
 if (document.addEventListener) document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && (device || serialPort)) acquireWakeLock();
+  if (!document.hidden && (device || serialPort || pocketOpen)) acquireWakeLock();
 });
+
+// ---- Pocket mode: mobile-only full-black "Hide screen" overlay ----------
+// Phone in a pocket: the screen wastes battery and accidental taps hit the
+// controls. "Hide screen" blacks the display (OLED ≈ zero draw) while the
+// detector keeps scanning underneath; a screen Wake Lock stops Android from
+// freezing the page. One long press (~1.3s) anywhere unlocks back to the exact
+// prior tab. A 2nd finger / palm, drift, or an early release never unlock.
+let pocketOpen = false;
+let pocketReturnTab = null;
+let pocketHintTimer = null;
+let pocketHoldMs = 1300;                 // hold time to unlock (overridable in tests)
+const POCKET_MOVE_TOL = 26;              // px of finger drift that cancels a press
+let pocketPressId = null, pocketHoldTimer = null, pocketPressStart = 0;
+let pocketPressX = 0, pocketPressY = 0, pocketRaf = 0;
+
+function pocketNow() {
+  return (typeof performance === "object" && performance && performance.now)
+    ? performance.now() : Date.now();
+}
+function isMobileDevice() {
+  const touch = ("ontouchstart" in window) || (navigator.maxTouchPoints || 0) > 0;
+  const small = (window.innerWidth || 0) <= 820 ||
+    (typeof window.matchMedia === "function" && window.matchMedia("(max-width: 820px)").matches);
+  const uaMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+  return (touch && small) || uaMobile;   // touch + small screen, and/or a mobile UA
+}
+function revealPocketButton() {
+  const b = $("hideScreenBtn");
+  if (b) b.hidden = !isMobileDevice();   // desktop never shows it
+}
+function updatePocketStatus() {
+  const s = $("pocketStatus");
+  if (!s) return;
+  const n = history.length;
+  s.textContent = (scanRunning ? "\u25CF " : "\u25CB ") + n + (n === 1 ? " hit" : " hits");
+}
+function setPocketRing(frac) {
+  const r = $("pocketRing");
+  if (!r) return;
+  if (frac <= 0) { r.style.background = "transparent"; return; }
+  r.style.background = "conic-gradient(#1f7a3d " + Math.min(360, frac * 360) + "deg, #10301d 0)";
+}
+function openPocket() {
+  if (pocketOpen) return;
+  pocketOpen = true;
+  pocketReturnTab = currentTab;
+  const ov = $("pocketOverlay");
+  if (ov) { ov.hidden = false; ov.className = (ov.className || "").replace(/\bdim\b/, "").trim(); }
+  if (document.body) document.body.style.overflow = "hidden";
+  acquireWakeLock();                     // keep the page alive so scanning doesn't gap
+  updatePocketStatus();
+  if (pocketHintTimer) clearTimeout(pocketHintTimer);
+  pocketHintTimer = setTimeout(() => {   // fade the hint, then pure black
+    const o = $("pocketOverlay");
+    if (o && pocketOpen) o.className = ((o.className || "") + " dim").trim();
+  }, 2000);
+}
+function closePocket() {
+  if (!pocketOpen) return;
+  pocketOpen = false;
+  cancelPocketPress();
+  if (pocketHintTimer) { clearTimeout(pocketHintTimer); pocketHintTimer = null; }
+  const ov = $("pocketOverlay");
+  if (ov) { ov.hidden = true; ov.className = (ov.className || "").replace(/\bdim\b/, "").trim(); }
+  if (document.body) document.body.style.overflow = "";
+  refreshWakeLock(!!(device || serialPort));   // drop the lock unless a board needs it
+  if (pocketReturnTab) { showTab(pocketReturnTab); pocketReturnTab = null; }  // exact prior tab
+}
+function pocketHoldTick() {
+  if (pocketPressId === null) return;
+  const frac = Math.min(1, (pocketNow() - pocketPressStart) / pocketHoldMs);
+  setPocketRing(frac);
+  if (frac < 1 && typeof requestAnimationFrame === "function")
+    pocketRaf = requestAnimationFrame(pocketHoldTick);
+}
+function pocketPressDown(id, x, y) {
+  if (!pocketOpen) return;
+  if (pocketPressId !== null) { cancelPocketPress(); return; }   // 2nd finger / palm: no unlock
+  pocketPressId = id;
+  pocketPressStart = pocketNow();
+  pocketPressX = x || 0; pocketPressY = y || 0;
+  if (pocketHoldTimer) clearTimeout(pocketHoldTimer);
+  pocketHoldTimer = setTimeout(() => { pocketHoldTimer = null; closePocket(); }, pocketHoldMs);
+  pocketHoldTick();
+}
+function pocketPressMove(id, x, y) {
+  if (pocketPressId === null || id !== pocketPressId) return;
+  if (Math.hypot((x || 0) - pocketPressX, (y || 0) - pocketPressY) > POCKET_MOVE_TOL)
+    cancelPocketPress();                 // drifted too far: cancel (treat as a swipe, not a hold)
+}
+function pocketPressUp(id) {
+  if (id !== pocketPressId) return;
+  cancelPocketPress();                   // released before the threshold: cancel
+}
+function cancelPocketPress() {
+  pocketPressId = null;
+  if (pocketHoldTimer) { clearTimeout(pocketHoldTimer); pocketHoldTimer = null; }
+  if (pocketRaf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(pocketRaf);
+  pocketRaf = 0;
+  setPocketRing(0);
+}
+revealPocketButton();
+if ($("hideScreenBtn")) $("hideScreenBtn").onclick = openPocket;
+if (typeof window !== "undefined" && window.addEventListener)
+  window.addEventListener("resize", revealPocketButton);
+(function wirePocketOverlay() {
+  const ov = $("pocketOverlay");
+  if (!ov || !ov.addEventListener) return;   // fake DOM (tests) drives the handlers directly
+  ov.addEventListener("pointerdown", e => pocketPressDown(e.pointerId, e.clientX, e.clientY));
+  ov.addEventListener("pointermove", e => pocketPressMove(e.pointerId, e.clientX, e.clientY));
+  ov.addEventListener("pointerup", e => pocketPressUp(e.pointerId));
+  ov.addEventListener("pointercancel", e => pocketPressUp(e.pointerId));
+  ov.addEventListener("contextmenu", e => e.preventDefault());
+  ov.addEventListener("dblclick", e => e.preventDefault());
+  ov.addEventListener("touchmove", e => e.preventDefault(), { passive: false });
+})();
 function updateScanUi() {
   const connected = connectedNow();
   const on = scanRunning && connected;
@@ -768,6 +884,7 @@ function render() {
     tr.onclick = () => { $("huntmac").value = d.mac; $("hunt").click(); };
     tb.appendChild(tr);
   }
+  if (pocketOpen) updatePocketStatus();   // keep the dim pocket-mode count live
 }
 function recordHistory(ev, d) {
   const rec = { ts: new Date().toISOString(), ev, mac: d.mac, type: d.type,

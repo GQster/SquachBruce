@@ -36,6 +36,9 @@ const HOOK = `
   get serialPort() { return serialPort; },
   get transportKind() { return transportKind; },
   transportCandidates, isAndroidPlatform,
+  openPocket, closePocket, isMobileDevice, revealPocketButton, updatePocketStatus,
+  pocketPressDown, pocketPressMove, pocketPressUp, cancelPocketPress,
+  get pocketOpen() { return pocketOpen; }, setPocketHoldMs: ms => { pocketHoldMs = ms; },
   get menuSnap() { return menuSnap; }, get fsCwd() { return fsCwd; } };`;
 
 class El {
@@ -204,7 +207,8 @@ const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImme
 
 function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = null, search = "",
                        port = new MockSerialPort(), serial = false,
-                       rejectSerialPicker = null, userAgent = "", transport = "auto" } = {}) {
+                       rejectSerialPicker = null, userAgent = "", transport = "auto",
+                       wakeLock = null } = {}) {
   const els = {};
   for (const m of html.matchAll(/<([a-z]+)([^>]*\bid="(\w+)"[^>]*)>/gi)) {
     const el = new El(m[1].toLowerCase(), m[3]);
@@ -237,6 +241,7 @@ function loadPage(t, { device = new MockDevice(), usb = true, rejectPicker = nul
   const pickerCalls = [];
   const serialPickerCalls = [];
   const navigator = { userAgent };
+  if (wakeLock) navigator.wakeLock = wakeLock;
   if (usb) navigator.usb = {
     requestDevice: async opts => {
       pickerCalls.push(opts);
@@ -2125,4 +2130,143 @@ test("crack quick check: malformed capture is rejected, not run", async t => {
   assert.equal(p.els.crackCheck.disabled, false);
   await p.els.crackCheck.click();
   assert.match(p.els.crackCheckResult.textContent, /Capture a handshake first/);
+});
+
+// ---------- Pocket mode (Hide screen): mobile-only black-out overlay ----------
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function makeWakeLock() {
+  const s = { requested: 0, released: 0, deny: false, releaseCb: null };
+  const sentinel = {
+    release() { s.released++; if (s.releaseCb) s.releaseCb(); return Promise.resolve(); },
+    addEventListener(type, cb) { if (type === "release") s.releaseCb = cb; },
+  };
+  s.wakeLock = { request() {
+    s.requested++;
+    return s.deny ? Promise.reject(new Error("denied")) : Promise.resolve(sentinel);
+  } };
+  return s;
+}
+
+test("pocket: Hide screen shows on a mobile UA, stays hidden on desktop", t => {
+  const m = loadPage(t, { userAgent: "Mozilla/5.0 (Linux; Android 14; OnePlus) Mobile" });
+  assert.equal(m.api.isMobileDevice(), true);
+  assert.equal(m.els.hideScreenBtn.hidden, false);
+  const d = loadPage(t, { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
+  assert.equal(d.api.isMobileDevice(), false);
+  assert.equal(d.els.hideScreenBtn.hidden, true);
+});
+
+test("pocket: open blacks out the screen; unlock restores the exact prior tab", t => {
+  const p = loadPage(t);
+  p.api.showTab("Signal");
+  assert.equal(p.api.currentTab, "Signal");
+  p.api.openPocket();
+  assert.equal(p.api.pocketOpen, true);
+  assert.equal(p.els.pocketOverlay.hidden, false);
+  assert.equal(p.document.body.style.overflow, "hidden");   // scroll locked
+  p.api.closePocket();
+  assert.equal(p.api.pocketOpen, false);
+  assert.equal(p.els.pocketOverlay.hidden, true);
+  assert.equal(p.api.currentTab, "Signal");                 // back where we were
+  assert.equal(p.document.body.style.overflow, "");
+});
+
+test("pocket: one long press past the threshold unlocks", async t => {
+  const p = loadPage(t);
+  p.api.setPocketHoldMs(20);
+  p.api.openPocket();
+  p.api.pocketPressDown(1, 10, 10);
+  await sleep(50);
+  assert.equal(p.api.pocketOpen, false);
+});
+
+test("pocket: a short tap does not unlock", async t => {
+  const p = loadPage(t);
+  p.api.setPocketHoldMs(60);
+  p.api.openPocket();
+  p.api.pocketPressDown(1, 10, 10);
+  p.api.pocketPressUp(1);
+  await sleep(90);
+  assert.equal(p.api.pocketOpen, true);
+  p.api.closePocket();
+});
+
+test("pocket: releasing before the threshold cancels the unlock", async t => {
+  const p = loadPage(t);
+  p.api.setPocketHoldMs(60);
+  p.api.openPocket();
+  p.api.pocketPressDown(1, 10, 10);
+  await sleep(25);
+  p.api.pocketPressUp(1);
+  await sleep(70);
+  assert.equal(p.api.pocketOpen, true);
+  p.api.closePocket();
+});
+
+test("pocket: a second finger / palm never unlocks", async t => {
+  const p = loadPage(t);
+  p.api.setPocketHoldMs(30);
+  p.api.openPocket();
+  p.api.pocketPressDown(1, 10, 10);
+  p.api.pocketPressDown(2, 80, 80);     // multi-touch: cancels the hold
+  await sleep(55);
+  assert.equal(p.api.pocketOpen, true);
+  p.api.closePocket();
+});
+
+test("pocket: drifting the finger past tolerance cancels the unlock", async t => {
+  const p = loadPage(t);
+  p.api.setPocketHoldMs(40);
+  p.api.openPocket();
+  p.api.pocketPressDown(1, 10, 10);
+  p.api.pocketPressMove(1, 220, 220);   // a swipe, not a stable hold
+  await sleep(65);
+  assert.equal(p.api.pocketOpen, true);
+  p.api.closePocket();
+});
+
+test("pocket: wake lock requested on hide, released on unlock", async t => {
+  const w = makeWakeLock();
+  const p = loadPage(t, { wakeLock: w.wakeLock });
+  p.api.openPocket();
+  await tick();
+  assert.equal(w.requested, 1);
+  p.api.closePocket();                  // no board connected → drop the lock
+  await tick();
+  assert.equal(w.released, 1);
+});
+
+test("pocket: wake-lock denial still blacks out the screen", async t => {
+  const w = makeWakeLock(); w.deny = true;
+  const p = loadPage(t, { wakeLock: w.wakeLock });
+  p.api.openPocket();
+  await tick();
+  assert.equal(w.requested, 1);
+  assert.equal(p.api.pocketOpen, true);
+  p.api.closePocket();
+});
+
+test("pocket: lock re-acquired on visibilitychange while still hidden", async t => {
+  const w = makeWakeLock();
+  const p = loadPage(t, { wakeLock: w.wakeLock });
+  p.api.openPocket();
+  await tick();
+  assert.equal(w.requested, 1);
+  if (w.releaseCb) w.releaseCb();       // OS dropped the lock while pocketed
+  p.fire("visibilitychange");
+  await tick();
+  assert.equal(w.requested, 2);
+  p.api.closePocket();
+});
+
+test("pocket: page keeps scanning while hidden, and a USB drop stays hidden", async t => {
+  const p = await connected(t);
+  p.api.openPocket();
+  await p.feed(det() + "\n");
+  assert.equal(p.api.detections.size, 1);   // detections still processed underneath
+  assert.equal(p.api.pocketOpen, true);
+  if (p.listeners.disconnect) p.listeners.disconnect({ device: p.device });
+  await tick();
+  assert.equal(p.api.pocketOpen, true);      // disconnect does not unlock
+  p.api.closePocket();
 });

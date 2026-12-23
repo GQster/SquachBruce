@@ -436,6 +436,11 @@ class TestScreenToolContract(unittest.TestCase):
         self.assertNotIn("No tool running", PAGE)
         self.assertIn('id="aboutBox"', PAGE)
         self.assertIn("updateScreenStream", PAGE)
+        # Pocket mode (Hide screen): mobile-only black-out overlay + unlock logic.
+        self.assertIn('id="hideScreenBtn"', PAGE)
+        self.assertIn('id="pocketOverlay"', PAGE)
+        for sym in ("openPocket", "closePocket", "isMobileDevice", "acquireWakeLock"):
+            self.assertIn(sym, PAGE, sym)
 
     def test_page_filters_main_menu_keeps_firmware_index(self):
         # "Main Menu"/"Back"/main-menu "Files" hidden display-only; the

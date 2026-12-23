@@ -289,6 +289,29 @@
     #huntbar { flex-basis:100%; order:5; }
     #huntval { order:6; }
   }
+
+  /* Pocket mode: mobile-only "Hide screen" + full-black unlock overlay.
+     OLED black ≈ zero display draw; the page keeps scanning underneath. */
+  #hideScreenBtn { margin-left:auto; }
+  #pocketOverlay {
+    position:fixed; inset:0; z-index:9999; background:#000;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    touch-action:none; overscroll-behavior:none; cursor:default;
+    -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent;
+  }
+  #pocketOverlay[hidden] { display:none; }
+  #pocketStatus {
+    position:fixed; left:0; right:0; top:calc(env(safe-area-inset-top, 0px) + 8px);
+    text-align:center; color:#123a22; font-size:12px; font-variant-numeric:tabular-nums;
+    letter-spacing:.3px;
+  }
+  #pocketRing {
+    width:72px; height:72px; border-radius:50%; margin-bottom:16px; background:transparent;
+    -webkit-mask:radial-gradient(circle, transparent 58%, #000 60%);
+            mask:radial-gradient(circle, transparent 58%, #000 60%);
+  }
+  #pocketHint { color:#1c4a2c; font-size:14px; letter-spacing:.4px; transition:opacity 1.1s ease; }
+  #pocketOverlay.dim #pocketHint { opacity:0; }
 </style>
 </head>
 <body>
@@ -339,6 +362,7 @@
         <option value="low">All (incl. low)</option>
       </select>
     </label>
+    <button id="hideScreenBtn" hidden data-tip="Pocket mode: black out the screen to save battery and block accidental taps while the detector keeps scanning. Hold anywhere ~1.3s to unlock.">🌙 Hide screen</button>
   </div>
   <div class="row" id="exportRow">
     <button id="exportJson" data-tip="Download this session's phone-side detection history as JSON (includes GPS fields if tagged).">⬇ Export JSON</button>
@@ -760,5 +784,10 @@
 <p class="status">SquachBruce — GQsWorks's fork of the Bruce firmware with the
 SquachWatch detector. Upstream: Bruce and SquachWatch (see docs/DETECTOR.md).</p>
 </main>
+<div id="pocketOverlay" hidden role="button" aria-label="Pocket mode — the detector is still scanning. Hold anywhere for about one and a half seconds to unlock." tabindex="-1">
+  <div id="pocketStatus" aria-hidden="true"></div>
+  <div id="pocketRing" aria-hidden="true"></div>
+  <div id="pocketHint">Hold to unlock</div>
+</div>
 </body>
 </html>
