@@ -2,6 +2,7 @@
 #include "core/mykeyboard.h"
 #include "core/radio_mem.h"
 #include "core/ram_profile.h"
+#include "core/settings.h"
 #include "core/utils.h"
 #include "core/wifi/wifi_common.h"
 #include "esp_mac.h"
@@ -42,7 +43,11 @@ void bleUseRandomScanAddress() {
         NimBLEDevice::setOwnAddr(scanOwnAddr);
 }
 
-void bleRestorePublicAddress() { NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_PUBLIC); }
+void bleRestorePublicAddress() {
+    // With BLE off NimBLE aborts here (its lock does not exist yet). stopBLEStack() runs
+    // before every WiFi start, so that crashed Start WiFi AP unless a BLE tool was open.
+    if (NimBLEDevice::isInitialized()) NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_PUBLIC);
+}
 
 bool bleNotifyRetry(NimBLECharacteristic *chr, const uint8_t *value, size_t length, uint8_t retries) {
     if (chr == nullptr) return false;
@@ -124,6 +129,9 @@ void stopBLEStack() {
         pBLEScan->clearResults();
         pBLEScan = nullptr;
     }
+#if !defined(LITE_VERSION)
+    bleApiForceOff(); // ends its services, then the stack
+#endif
 
     if (is_ble_inited) {
 #if !defined(LITE_VERSION)
@@ -136,6 +144,10 @@ void stopBLEStack() {
             BLEDevice::deinit();
         }
     }
+    // is_ble_inited only covers the tools in this file. BLE Keyboard, Presenter, Bad
+    // BLE and BLE Suite start NimBLE themselves; leaving that up let WiFi start next to
+    // it, which resets the board.
+    if (radioBleControllerUp()) NimBLEDevice::deinit(true);
 
     pServer = nullptr;
     pService = nullptr;

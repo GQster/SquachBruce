@@ -31,7 +31,11 @@ inline BaseType_t xTaskCreatePinnedToCoreWithCaps(TaskFunction_t, const char *, 
     return pdPASS;
 }
 
-inline void vTaskDelay(TickType_t) {}
+// Other tasks get to run while one waits; a test can put their work here.
+inline void (*g_onTaskDelay)() = nullptr;
+inline void vTaskDelay(TickType_t) {
+    if (g_onTaskDelay) g_onTaskDelay();
+}
 inline void vTaskDelete(TaskHandle_t) { g_taskDeleteCalls++; }
 inline void vTaskDeleteWithCaps(TaskHandle_t) { g_taskDeleteWithCapsCalls++; }
 inline void vTaskSuspend(TaskHandle_t) { g_taskSuspendCalls++; }

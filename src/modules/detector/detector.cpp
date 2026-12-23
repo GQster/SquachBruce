@@ -685,6 +685,19 @@ void expireStale() {
     for (auto &d : lost) fireEvent(DetectorEvent::LOST, d);
 }
 
+// Frees a task that has parked itself. One that is still busy is left alone: it may
+// hold the serial lock in a write that a slow phone blocks for seconds, and deleting it
+// then would keep the lock taken and the board mute. It parks as soon as it gets out.
+// False while it is still busy.
+bool reapTask() {
+    if (!detectorTask) return true;
+    if (!taskExited) return false;
+    if (detectorTaskPsram) vTaskDeleteWithCaps(detectorTask);
+    else vTaskDelete(detectorTask);
+    detectorTask = nullptr;
+    return true;
+}
+
 } // namespace
 
 void detectorTaskFn(void *) {
@@ -693,9 +706,9 @@ void detectorTaskFn(void *) {
     uint32_t lastHop = 0, lastExpire = 0, lastHuntEmit = 0;
     while (taskRun) {
         WifiObs o;
-        while (xQueueReceive(wifiQ, &o, 0) == pdTRUE) processWifiObs(o);
+        while (taskRun && xQueueReceive(wifiQ, &o, 0) == pdTRUE) processWifiObs(o);
         Detection d;
-        while (xQueueReceive(bleQ, &d, 0) == pdTRUE) upsert(d);
+        while (taskRun && xQueueReceive(bleQ, &d, 0) == pdTRUE) upsert(d);
 
         uint32_t now = millis();
         if (wifiUp && !radioSwapping && e._mode == DetectorMode::FULL_SCAN && now - lastHop >= DWELL_MS) {
@@ -741,6 +754,10 @@ bool DetectorEngine::start(DetectorMode mode, uint8_t fixedCh) {
     fixedChannel = fixedCh;
 
     if (!running()) {
+        if (!reapTask()) {
+            Serial.println("[detector] still stopping");
+            return false;
+        }
         if (!bringUpRadios()) {
             stop();
             return false;
@@ -838,15 +855,9 @@ void DetectorEngine::stop() {
     _mode = DetectorMode::STOPPED;
     _channel = 0;
     taskRun = false;
-    // Wait for the task to park itself (it must not free its own WithCaps
-    // stack), then delete it from this context with the matching API.
-    for (int i = 0; i < 50 && !taskExited; i++) vTaskDelay(pdMS_TO_TICKS(10));
-    if (detectorTask) {
-        if (!taskExited) Serial.println("[detector] task slow to exit; deleting anyway");
-        if (detectorTaskPsram) vTaskDeleteWithCaps(detectorTask);
-        else vTaskDelete(detectorTask);
-        detectorTask = nullptr;
-    }
+    // The task parks itself (it must not free its own WithCaps stack), then is deleted
+    // from this context with the matching API.
+    for (int i = 0; i < 500 && !reapTask(); i++) vTaskDelay(pdMS_TO_TICKS(10));
     // Full teardown, both stacks: while running the detector holds ~127 KiB
     // (WiFi + NimBLE host + controller DMA pools). Measured on ESP32-S3:
     // leaving the stacks "initialized" keeps that memory hostage and later

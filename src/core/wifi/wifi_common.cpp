@@ -3,6 +3,7 @@
 #include "core/mykeyboard.h"
 #include "core/powerSave.h"
 #include "core/radio_mem.h"
+#include "modules/wifi/crack_capture.h"
 #include "core/ram_profile.h"
 #include "core/settings.h"
 #include "core/utils.h"
@@ -96,6 +97,33 @@ bool _wifiConnect(const String &ssid, int encryption, int32_t channel, const uin
     return connected;
 }
 
+// BLE off before WiFi comes up. If it will not go off, refuse: starting WiFi next to a
+// live BLE controller resets the board.
+static bool takeBleDownForWifi(uint32_t settleMs) {
+    stopBLEStack();
+    vTaskDelay(settleMs / portTICK_PERIOD_MS);
+    if (!radioBleControllerUp()) return true;
+    displayError("Bluetooth stuck on: reboot to use WiFi", true);
+    return false;
+}
+
+bool wifiCleanSlate() {
+#if !defined(LITE_VERSION)
+    crackStop();
+#endif
+    // Detector, Signal and captures drive WiFi without Arduino knowing. A driver they
+    // left up would be started a second time, with different buffers. A real connection
+    // is kept: SSH, WireGuard and others run on it.
+    if (radioWifiDriverUp() && WiFi.getMode() == WIFI_MODE_NULL && !wifiConnected) {
+        radioForceWifiDown();
+        if (radioWifiDriverUp()) {
+            displayError("WiFi stuck on: reboot to use it", true);
+            return false;
+        }
+    }
+    return takeBleDownForWifi(100);
+}
+
 bool _connectToWifiNetwork(const String &ssid, const String &pwd, int32_t channel, const uint8_t *bssid) {
     // Regime A (menu WiFi entry): tear the BLE stack down before WiFi init - the
     // two coexisting at low contiguous DMA reset the chip.
@@ -103,8 +131,7 @@ bool _connectToWifiNetwork(const String &ssid, const String &pwd, int32_t channe
         displayWarning("Closing BLE to free memory for WiFi");
         vTaskDelay(700 / portTICK_PERIOD_MS);
     }
-    stopBLEStack();
-    vTaskDelay(300 / portTICK_PERIOD_MS);
+    if (!takeBleDownForWifi(300)) return false;
 
     RAM_LOG("wifi pre-mode"); // Wi-Fi is already up from the menu scan by this point
     drawMainBorderWithTitle("WiFi Connect");
@@ -177,8 +204,7 @@ bool wifiConnectMenu(wifi_mode_t mode) {
     // contiguous DMA BEFORE either mode is brought up. The AP path used to skip
     // the gate entirely, leaving the reverse (BLE-up -> WiFi-AP) coexistence
     // crash open; hoisting the check here covers both modes.
-    stopBLEStack();
-    vTaskDelay(100 / portTICK_PERIOD_MS);
+    if (!takeBleDownForWifi(100)) return false;
 
     // Check if WiFi is in transition
     if (wifiTransitioning) {
@@ -365,8 +391,7 @@ bool wifiConnecttoKnownNet(void) {
 
     // Regime A (menu WiFi entry): tear BLE down before WiFi init - the two
     // coexisting at low contiguous DMA reset the chip.
-    stopBLEStack();
-    vTaskDelay(100 / portTICK_PERIOD_MS);
+    if (!takeBleDownForWifi(100)) return false;
 
     // Check if WiFi is in transition
     if (wifiTransitioning) {

@@ -59,6 +59,12 @@ void wifiConnectTask(void *pvParameters);
  */
 void ensureWifiPlatform();
 
+/**
+ * @brief Frees the radio before a WiFi menu tool starts: ends a capture, BLE, and any
+ * WiFi driver left up without a connection. False (and says why) if BLE stays on.
+ */
+bool wifiCleanSlate();
+
 // private
 /**
  * @brief Connects to wifiNetwork

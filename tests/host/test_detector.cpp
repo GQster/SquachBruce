@@ -1779,6 +1779,10 @@ static void resetLifecycle() {
     detectorTaskPsram = false;
     taskRun = false;
     taskExited = false;
+    // Like the board: the detector task parks itself while stop() waits for it.
+    g_onTaskDelay = [] {
+        if (detectorTask && !taskRun && !taskExited) detectorTaskFn(nullptr);
+    };
 }
 
 static void testLifecycleStartStop() {
@@ -1897,6 +1901,31 @@ static void testLifecycleFailures() {
     CHECK_EQ(g_taskCreateCalls, 1); // internal-stack fallback tried
     CHECK_EQ(g_wifiDeinitCalls, 1);
     CHECK_EQ(g_bleDeinitCalls, 1);
+
+    SECTION("lifecycle: a task stuck in a serial write is never deleted, only once it parks");
+    resetEngine();
+    resetLifecycle();
+    CHECK(e.start());
+    g_onTaskDelay = nullptr; // the task gets nowhere
+    e.stop();
+    CHECK(!e.running());
+    CHECK_EQ(g_taskDeleteWithCapsCalls, 0);
+    CHECK(detectorTask != nullptr);
+    CHECK_EQ(g_wifiDeinitCalls, 1); // the radios still go down
+    CHECK_EQ(g_bleDeinitCalls, 1);
+    CHECK(!e.start()); // no second task next to it, and no radio left up
+    CHECK(!e.running());
+    CHECK_EQ(g_taskCreateWithCapsCalls, 1);
+    CHECK_EQ(g_wifiInitCalls, 1);
+    detectorTaskFn(nullptr); // it gets out of the write and parks
+    CHECK(e.start());
+    CHECK_EQ(g_taskDeleteWithCapsCalls, 1);
+    CHECK_EQ(g_taskCreateWithCapsCalls, 2);
+    CHECK(!taskExited);
+    taskRun = false;
+    detectorTaskFn(nullptr);
+    e.stop();
+    CHECK(detectorTask == nullptr);
 
     SECTION("lifecycle: no PSRAM uses the internal-stack task and plain delete");
     resetEngine();

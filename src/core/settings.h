@@ -126,6 +126,7 @@ void setMacAddressMenu();
 #if !defined(LITE_VERSION)
 void enableBLEAPI();
 bool bleApiEnabled();
+void bleApiForceOff();
 
 bool appStoreInstalled();
 

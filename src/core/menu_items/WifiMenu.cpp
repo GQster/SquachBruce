@@ -56,7 +56,7 @@ void WifiMenu::optionsMenu() {
         options = {
             {"Connect to Wifi", lambdaHelper(wifiConnectMenu, WIFI_STA)},
             {"Start WiFi AP", [=]() {
-                 wifiConnectMenu(WIFI_AP);
+                 if (!wifiConnectMenu(WIFI_AP)) return; // it said why
                  displayInfo("pwd: " + bruceConfig.wifiAp.pwd, true);
              }},
         };

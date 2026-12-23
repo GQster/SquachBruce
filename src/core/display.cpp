@@ -4,6 +4,7 @@
 #include "modules/detector/detector.h"
 #include "hal/power/gauge.h"
 #include "core/wifi/webInterface.h" // for server
+#include "core/wifi/wifi_common.h"
 #include "core/wifi/wg.h"           //for isConnectedWireguard to print wireguard lock
 #include "mykeyboard.h"
 #include "settings.h" //for timeStr
@@ -917,6 +918,7 @@ int loopOptions(
             // itself (or pure navigation) stops the detector first, so a
             // menu tool never fights it for WiFi/BLE. Explicit + visible
             // in sys.info / detector status.
+            bool ready = true;
             {
                 const String &lbl = options[chosen].label;
                 // Pure navigation (main-menu categories, submenus)
@@ -932,9 +934,12 @@ int loopOptions(
                 // Same arbitration for tool panels (exemptions for
                 // navigation and the armed sdr/evilportal path inside).
                 toolPanelOnMenuSelect(lbl);
+                if (menuType == MENU_TYPE_SUBMENU && subText && !strcmp(subText, "WiFi") &&
+                    lbl != "Detector" && !navigation)
+                    ready = wifiCleanSlate();
             }
             menuSnapshotSetRunning(options[chosen].label);
-            options[chosen].operation();
+            if (ready) options[chosen].operation();
             break;
         }
         // interpreter_start -> running the interpreter

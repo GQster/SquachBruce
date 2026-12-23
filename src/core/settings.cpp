@@ -1871,6 +1871,13 @@ static bool ble_api_enabled = false;
 
 bool bleApiEnabled() { return ble_api_enabled; }
 
+// Another tool needs the radio: end the API without the on-screen toggle message.
+void bleApiForceOff() {
+    if (!ble_api_enabled) return;
+    bleApi.end();
+    ble_api_enabled = false;
+}
+
 void enableBLEAPI() {
     if (!ble_api_enabled) {
         // displayWarning("BLE API require huge amount of RAM.");

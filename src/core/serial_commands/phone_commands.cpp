@@ -122,6 +122,24 @@ static void injectHome() {
 }
 
 // ---------------------------------------------------------------- sys
+// Why the board last restarted. From the phone a crash, a power dip and an unplugged
+// cable all look like "disconnected".
+static const char *resetReasonStr() {
+    switch (esp_reset_reason()) {
+        case ESP_RST_POWERON: return "power on";
+        case ESP_RST_EXT: return "reset button";
+        case ESP_RST_SW: return "software restart";
+        case ESP_RST_PANIC: return "crash";
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT: return "watchdog (hang)";
+        case ESP_RST_BROWNOUT: return "brownout (not enough power)";
+        case ESP_RST_DEEPSLEEP: return "deep sleep";
+        case ESP_RST_USB: return "usb reset";
+        default: return "unknown";
+    }
+}
+
 static String fsUsageJson(bool mounted, uint64_t total, uint64_t used) {
     return "{\"mounted\":" + String(mounted ? "true" : "false") +
            ",\"total\":" + String((unsigned long long)total) +
@@ -165,6 +183,7 @@ static bool sysInfo() {
     }
 #endif
     j += ",\"uptimeMs\":" + String((unsigned)millis());
+    j += ",\"resetReason\":" + jsonStr(resetReasonStr());
     j += ",\"battery\":" + String(batt < 0 ? "null" : String(batt));
     j += ",\"littlefs\":" + fsUsageJson(true, LittleFS.totalBytes(), LittleFS.usedBytes());
     j += ",\"sd\":" + fsUsageJson(sd, sd ? SD.totalBytes() : 0, sd ? SD.usedBytes() : 0);
