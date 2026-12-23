@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "FS.h"
+#include "core/radio_mem.h"
 #include "core/display.h"
 #include "core/mykeyboard.h"
 #include "core/sd_functions.h"
@@ -1465,11 +1466,18 @@ Exit:
     esp_wifi_set_promiscuous(false);
     esp_wifi_stop();
     esp_wifi_set_promiscuous_rx_cb(NULL);
-    // DO NOT call esp_wifi_deinit() here - let wifi_common.h handle it
     sniffer_wait_for_flush(1000);
     closeRawFile();
     closeDeauthFile();
-    wifiDisconnect();
+    // This tool starts the raw driver, which wifiDisconnect() alone cannot shut down. It used
+    // to stay up with ~50 KB, so BLE and the detector's second radio no longer fitted.
+    radioForceWifiDown();
+    // One small block per network heard, spread over the memory the next tool needs.
+    registeredBeacons.clear();
+    beaconSsidCache.clear();
+    beaconRawCache.clear();
+    beaconLastSeen.clear();
+    sniffer_reset_handshake_cache();
     vTaskDelay(1 / portTICK_RATE_MS);
 }
 
