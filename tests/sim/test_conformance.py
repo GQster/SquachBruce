@@ -276,6 +276,11 @@ class TestCommandSurface(unittest.TestCase):
         # signal panel ({ev:tool,tool:"signal"}): wifi/ble lists + scan flag
         # (mac/ssid/ch/rssi/name/age overlap other panels; listed here anyway).
         produced |= {"scanning", "wifi", "ble", "ch", "age"}
+        # wifite panel ({ev:tool,tool:"wifite"}): scan table + attack state
+        # (tool_stream.cpp toolEventJson Wifite branch; per-target mac/ssid/ch/
+        # rssi/wps/locked/cli/manuf/model are read off t.* not j.*).
+        produced |= {"mode", "busy", "stopping", "sel", "result", "error",
+                     "targets", "log"}
         # Phone API fields, extracted from the firmware sources.
         for src in (PHONE_CPP, CRACK_CPP, SNAP_CPP):
             produced |= set(json_keys_in_order(src))
@@ -441,6 +446,20 @@ class TestScreenToolContract(unittest.TestCase):
         self.assertIn('id="pocketOverlay"', PAGE)
         for sym in ("openPocket", "closePocket", "isMobileDevice", "acquireWakeLock"):
             self.assertIn(sym, PAGE, sym)
+
+    def test_wifite_dedicated_panel(self):
+        # WiFite is a dedicated JSON panel (scan table + attack actions), not a
+        # screen-scraped native menu: markup, renderer and engine wiring present.
+        self.assertIn('id="toolPanelWifite"', PAGE)
+        self.assertIn('id="wfRows"', PAGE)            # scan table body
+        for bid in ("wfRescan", "wfStop", "wfAuto", "wfPixie", "wfBrute", "wfPin"):
+            self.assertIn('id="%s"' % bid, PAGE, bid)
+        self.assertIn("renderWifite", PAGE)
+        self.assertIn("wifite: renderWifite", PAGE)   # in TOOL_RENDERERS
+        self.assertIn('"WiFite": "wifite"', PAGE)      # MENU_ENGINE_PANELS + MENU_TOOL_PANELS
+        # launched as an engine via `tool start`, driven by `tool set`.
+        for cmd in ("tool set rescan", "tool set attack pixie", "tool set select "):
+            self.assertIn(cmd, PAGE, cmd)
 
     def test_page_filters_main_menu_keeps_firmware_index(self):
         # "Main Menu"/"Back"/main-menu "Files" hidden display-only; the

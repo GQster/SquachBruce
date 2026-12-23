@@ -681,7 +681,8 @@ const CONNECTED_IDS = ["scanToggle","clear","filter","huntmac","hunt","huntoff",
   "powerSleep","powerDeepSleep","powerOff",
   "cfgTheme","cfgPri","cfgSec","cfgBg","wifiSsid","wifiPwd","wifiAdd",
   "apSsid","apPwd","apSave","webuiUser","webuiPwd","webuiSave","termInput","termSend",
-  "crackScan","crackStart","crackStop","crackDeauth","sigToggle","sigClear"];
+  "crackScan","crackStart","crackStop","crackDeauth","sigToggle","sigClear",
+  "wfRescan","wfStop","wfAuto","wfPixie","wfBrute","wfPin"];
 function setUi(connected) {
   for (const id of CONNECTED_IDS) $(id).disabled = !connected;
   for (const inp of document.querySelectorAll(".pinField, .menuToggle"))
@@ -1361,17 +1362,20 @@ const TOOLS = {
   sniffer:    { label: "Sniffer",          cat: "WiFi",      panel: "toolPanelSniffer" },
   evilportal: { label: "Evil Portal",      cat: "WiFi",      panel: "toolPanelEvilportal" },
   ble:        { label: "BLE Scan",         cat: "Bluetooth", panel: "toolPanelBle" },
+  wifite:     { label: "WiFite",           cat: "WiFi",      panel: "toolPanelWifite" },
 };
 // Menu labels that map onto a dedicated panel (auto-show on menu launch,
 // even before the first panel event arrives).
 const MENU_TOOL_PANELS = { "Sniffer": "sniffer", "Evil Portal": "evilportal",
-  "BLE Scan": "ble", "SDR Spectrum": "sdr", "Channel Analyzer": "channel" };
+  "BLE Scan": "ble", "SDR Spectrum": "sdr", "Channel Analyzer": "channel",
+  "WiFite": "wifite" };
 // P2 (RC-B): menu labels whose panel is a tool_stream ENGINE. The native menu
 // tool produces no panel data and `tool start` is refused while it runs, so the
 // page launches the engine with `tool start` INSTEAD of `menu select`. BLE Scan
 // (native scan -> tappable results menu) and SDR/Evil Portal (publish-hook
 // panels fed by their native tool) deliberately stay on menu-launch.
-const MENU_ENGINE_PANELS = { "Sniffer": "sniffer", "Channel Analyzer": "channel" };
+const MENU_ENGINE_PANELS = { "Sniffer": "sniffer", "Channel Analyzer": "channel",
+  "WiFite": "wifite" };
 // P5 (RC-JAM): tools that open a blocking on-screen keyboard/file prompt the
 // headless board cannot satisfy -- they wedge the menu until a reboot. Confirm
 // before launching so a tap can't silently brick the session.
@@ -1411,6 +1415,16 @@ function resetScreenToolUi() {
   renderScreenText();
 }
 $("toolStop").onclick = () => send("tool stop");
+// WiFite panel actions (tool set select|attack|pin|rescan|stop).
+$("wfRescan").onclick = () => send("tool set rescan");
+$("wfStop").onclick = () => send("tool set stop");
+$("wfAuto").onclick = () => send("tool set attack auto");
+$("wfPixie").onclick = () => send("tool set attack pixie");
+$("wfBrute").onclick = () => send("tool set attack bruteforce");
+$("wfPin").onclick = () => {
+  const pin = prompt("WPS PIN (8 digits):", "12345670");
+  if (pin && /^\d{8}$/.test(pin)) send("tool set pin " + pin);
+};
 $("sdrFreqDown").onclick = () => send("tool set freq_down 1");
 $("sdrFreqUp").onclick = () => send("tool set freq_up 1");
 
@@ -1730,8 +1744,64 @@ function renderBle(j) {
   }
   $("bleStatus").textContent = devices.length + " devices";
 }
+function renderWifite(j) {
+  const targets = Array.isArray(j.targets) ? j.targets : [];
+  const sel = typeof j.sel === "number" ? j.sel : -1;
+  const busy = !!j.busy;
+  const stopping = !!j.stopping;
+  const active = busy || stopping;   // a job is running or tearing down
+  $("wfStatus").textContent = stopping
+    ? "■ stopping…"
+    : busy ? "▶ " + (j.mode || "attack") + "…"
+    : j.scanning ? "Scanning for WPS networks…"
+    : targets.length
+      ? targets.length + " network" + (targets.length === 1 ? "" : "s") +
+        " — tap one, then pick an attack"
+      : "No WPS networks found yet. Tap Rescan.";
+  const errBox = $("wfError");
+  if (errBox) {
+    errBox.textContent = j.error || "";
+    errBox.style.display = j.error ? "" : "none";
+  }
+  const tb = $("wfRows");
+  tb.innerHTML = "";
+  if (!targets.length) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = '<td colspan="6" class="status">No networks yet.</td>';
+    tb.appendChild(tr);
+  }
+  targets.forEach((t, i) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = "<td></td><td></td><td></td><td></td><td></td><td></td>";
+    tr.children[0].textContent = t.ssid || "<hidden>";
+    tr.children[1].textContent = t.wps ? "YES" : "—";
+    tr.children[2].textContent = t.locked > 0 ? "LOCK" : t.locked === 0 ? "open" : "?";
+    tr.children[3].textContent = Number(t.cli) || 0;
+    tr.children[4].textContent = Number(t.ch) || 0;
+    tr.children[5].textContent = String(Number(t.rssi) || 0);
+    if (i === sel) tr.className = "sel";
+    // Select by BSSID (not row index): the list reorders during scan, so an
+    // index could retarget the attack to a different AP by the time it lands.
+    tr.onclick = () => { if (!active && t.mac) send("tool set select " + t.mac); };
+    tb.appendChild(tr);
+  });
+  const haveSel = sel >= 0 && sel < targets.length;
+  $("wfActions").style.display = haveSel ? "" : "none";
+  const canAttack = haveSel && !active && connectedNow();
+  for (const id of ["wfAuto", "wfPixie", "wfBrute", "wfPin"]) $(id).disabled = !canAttack;
+  $("wfStop").style.display = active ? "" : "none";
+  $("wfStop").disabled = !busy || !connectedNow();   // only an attack is cancelable
+  $("wfRescan").disabled = active || !connectedNow();
+  $("wfResult").textContent = j.result ? "Result: " + j.result : "";
+  const log = Array.isArray(j.log) ? j.log : [];
+  const box = $("wfLog");
+  const atBottom = box.scrollTop + (box.clientHeight || 0) >= (box.scrollHeight || 0) - 4;
+  box.textContent = log.join("\n");
+  if (atBottom) box.scrollTop = box.scrollHeight || 0;
+}
 const TOOL_RENDERERS = { sdr: renderSdr, channel: renderChannel,
-  sniffer: renderSniffer, evilportal: renderEvilportal, ble: renderBle };
+  sniffer: renderSniffer, evilportal: renderEvilportal, ble: renderBle,
+  wifite: renderWifite };
 function handleToolEvent(j) {
   if (j.tool === "signal") { handleSignalEvent(j); return; }  // standalone tab, not a category panel
   if (!TOOLS[j.tool]) return;
@@ -3617,6 +3687,23 @@ function demoToolData(name) {
       ({ name, mac, rssi: r + Math.round(4 * Math.sin(t / 3 + i * 2)) }));
     return { devices };
   }
+  if (name === "wifite") {
+    const wf = b.wf || { sel: -1, busy: false, mode: "scan", result: "", error: "", log: [] };
+    const base = [
+      ["1008 Tremont 4", "AA:BB:CC:00:11:01", 6, -52, true, 0, 2, "Netgear"],
+      ["verizon_home", "AA:BB:CC:00:11:02", 11, -67, true, 1, 0, "Verizon"],
+      ["xfinitywifi", "AA:BB:CC:00:11:03", 1, -74, false, -1, 5, "Comcast"],
+      ["<hidden>", "AA:BB:CC:00:11:04", 3, -83, true, 0, 0, ""],
+    ];
+    const n = wf.busy ? base.length : Math.min(base.length, 1 + Math.floor(t / 2));
+    const targets = base.slice(0, n).map(([ssid, mac, ch, rssi, wps, locked, cli, manuf], i) =>
+      ({ mac, ssid: ssid === "<hidden>" ? "" : ssid, ch,
+         rssi: rssi + Math.round(3 * Math.sin(t / 3 + i)), wps, locked, cli,
+         manuf: manuf || undefined }));
+    return { mode: wf.mode, scanning: !wf.busy && n < base.length, busy: wf.busy,
+      stopping: false, sel: wf.sel, result: wf.result, error: wf.error || "",
+      targets, log: wf.log.slice(-40) };
+  }
   if (name === "signal") {
     const wifi = [
       ["HomeWiFi", "AA:BB:CC:11:22:33", 6, -42], ["CoffeeShop", "DE:AD:BE:EF:00:01", 11, -61],
@@ -3712,6 +3799,7 @@ function demoStartTool(name) {
   b.tool = name; b.toolRunning = true; b.toolTick = 0;
   b.channelPeak = Array(11).fill(0);
   b.sniffer = { packets: 0, eapol: 0, handshakes: 0, deauth: 0, beacons: 0 };
+  b.wf = { sel: -1, busy: false, mode: "scan", result: "", error: "", log: [], attackTick: 0 };
   b.menuActive = false; b.menuRunning = TOOLS[name].label;
   demoEmitTool();
   demoMenuChanged();                 // also marks screen dirty + emits
@@ -4157,6 +4245,35 @@ function demoCommand(line) {
     }
     if (sub === "set") {
       const key = (t[2] || "").toLowerCase();
+      if (b.toolRunning && b.tool === "wifite") {
+        const wf = b.wf, arg = (t[3] || "");
+        if (key === "select") {
+          // accept a BSSID (preferred) or a bare index, like the firmware
+          if (/^[0-9A-Fa-f:]{17}$/.test(arg)) {
+            const idx = demoToolData("wifite").targets
+              .findIndex(x => x.mac.toUpperCase() === arg.toUpperCase());
+            wf.sel = idx; wf.error = idx < 0 ? "no such target" : "";
+          } else { wf.sel = parseInt(arg, 10); if (!(wf.sel >= 0)) wf.sel = -1; wf.error = ""; }
+        } else if (key === "attack") {
+          if (wf.sel < 0) { wf.error = "select a target first"; return err("tool.set", wf.error); }
+          wf.mode = arg || "auto"; wf.busy = true; wf.result = ""; wf.error = ""; wf.attackTick = 0;
+          wf.log.push("[" + wf.mode + "] queued");
+        } else if (key === "pin") {
+          if (wf.sel < 0) { wf.error = "select a target first"; return err("tool.set", wf.error); }
+          if (!/^\d{8}$/.test(arg)) return err("tool.set", "pin must be 8 digits");
+          wf.mode = "verifypin"; wf.busy = true; wf.result = ""; wf.error = ""; wf.attackTick = 0;
+          wf.log.push("verify PIN " + arg);
+        } else if (key === "rescan" || key === "scan") {
+          wf.busy = false; wf.mode = "scan"; wf.sel = -1; wf.result = ""; wf.error = ""; wf.log = []; b.toolTick = 0;
+        } else if (key === "stop" || key === "stop_attack") {
+          wf.busy = false; wf.mode = "idle"; wf.log.push("stopped");
+        } else if (key === "clear") {
+          wf.sel = -1; wf.result = ""; wf.error = ""; wf.log = [];
+        } else return err("tool.set", "wifite set select|attack|pin|rescan|stop|clear");
+        reply({ ok:true, cmd:"tool.set", tool:"wifite", running:true });
+        demoEmitTool();
+        return;
+      }
       const val = parseFloat(t[3] || "1");
       if (!b.toolRunning || b.tool !== "sdr" || !["freq_up","freq_down"].includes(key) ||
           !(val > 0))
@@ -4259,6 +4376,18 @@ function demoTick(ms) {
        if (b.toolTick % 3 === 0) c.eapol++;
        if (b.toolTick % 7 === 0) c.deauth++;
        c.handshakes = Math.floor(c.packets / 900);
+     }
+     if (b.tool === "wifite" && b.wf && b.wf.busy) {
+       const wf = b.wf;
+       wf.attackTick++;
+       if (wf.attackTick === 1) wf.log.push("[" + wf.mode + "] starting on target " + wf.sel);
+       else if (wf.attackTick === 2) wf.log.push("[" + wf.mode + "] WPS M1..M4 exchange");
+       else if (wf.attackTick === 3) wf.log.push("[" + wf.mode + "] deriving PIN");
+       else if (wf.attackTick >= 4) {
+         if (wf.mode === "bruteforce") { wf.result = ""; wf.log.push("no PIN recovered (demo)"); }
+         else { wf.result = "WPS PIN: 12345670"; wf.log.push("recovered: " + wf.result); }
+         wf.busy = false; wf.mode = "idle";
+       }
      }
      demoEmitTool();
      b.screenDirty = true;

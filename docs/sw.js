@@ -2,7 +2,7 @@
 // HTML is network-first so a new deploy is never masked by a stale
 // cached page; cache is only the offline fallback. Static assets are
 // cache-first. Old cache versions are deleted on activate.
-const CACHE = "bruce-detector-v33";
+const CACHE = "bruce-detector-v34";
 const PRECACHE = ["./", "./index.html", "./app.js", "./commands.html", "./flash.html", "./flash.js", "./esptool-js.bundle.js", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/icon-maskable-512.png", "./icons/apple-touch-icon.png", "./icons/favicon-32.png"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(PRECACHE)).then(() => self.skipWaiting()));

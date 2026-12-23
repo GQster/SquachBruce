@@ -225,6 +225,13 @@
   .checkrow { display:flex; gap:8px; flex-wrap:wrap; }
   .toolpanel { display:none; }
   .toolpanel .big { margin:2px 0 8px; }
+  .wflog { max-height:180px; overflow-y:auto; font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;
+    white-space:pre-wrap; word-break:break-word; color:#9fb0c0; background:#0b0f14;
+    border:1px solid #1e2a36; border-radius:8px; padding:6px 8px; }
+  #toolPanelWifite tbody tr { cursor:pointer; }
+  #toolPanelWifite tr.sel td { background:#123a22; }
+  .wferr { margin:4px 0; padding:6px 10px; border-radius:8px; color:#ffd7d7;
+    background:#3a1414; border:1px solid #6b2020; font-size:13px; }
   /* Native tool-screen text: crisp HTML lines parsed from the board's
      draw-call stream (no scaled canvas, no blur). */
   #navScreen { display:none; }
@@ -500,6 +507,35 @@
         <div class="big">BLE devices</div>
         <div id="bleList"></div>
         <div class="status" id="bleStatus"></div>
+      </div>
+
+      <div class="toolpanel" id="toolPanelWifite">
+        <div class="row">
+          <button id="wfRescan" disabled data-tip="Scan for WPS-capable WiFi networks (restarts the sweep).">↻ Rescan</button>
+          <button id="wfStop" disabled style="display:none" data-tip="Cancel the running WPS attack and return to the target list.">■ Stop attack</button>
+          <span class="status" id="wfStatus">Scanning for WPS networks…</span>
+        </div>
+        <div id="wfError" class="wferr" style="display:none" role="alert"></div>
+        <table>
+          <thead><tr>
+            <th data-tip="Network name (SSID). Tap a row to select it, then pick an attack below.">SSID</th>
+            <th data-tip="WPS advertised in the beacon (needed for Pixie / brute).">WPS</th>
+            <th data-tip="WPS PIN lock state: a locked AP rate-limits attacks. ? = not observed.">Lock</th>
+            <th data-tip="Associated clients observed.">Cli</th>
+            <th data-tip="WiFi channel.">Ch</th>
+            <th data-tip="Signal strength in dBm (closer to 0 = stronger).">dBm</th>
+          </tr></thead>
+          <tbody id="wfRows"><tr><td colspan="6" class="status">No networks yet.</td></tr></tbody>
+        </table>
+        <div class="row" id="wfActions" style="display:none">
+          <button id="wfAuto" disabled data-tip="Auto test: Pixie Dust, then a bounded PIN attempt on the selected network.">Auto test</button>
+          <button id="wfPixie" disabled data-tip="Pixie Dust offline WPS attack on the selected network (fast if vulnerable).">Pixie Dust</button>
+          <button id="wfBrute" disabled data-tip="Online WPS PIN brute force on the selected network (slow; a lock rate-limits it).">WPS brute</button>
+          <button id="wfPin" disabled data-tip="Test one specific 8-digit WPS PIN against the selected network.">Test PIN…</button>
+        </div>
+        <div class="status" id="wfResult"></div>
+        <div class="big">WiFite log</div>
+        <div id="wfLog" class="wflog"></div>
       </div>
 
       <div id="navScreen">

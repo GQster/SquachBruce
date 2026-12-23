@@ -23,13 +23,22 @@
 #include <nvs_flash.h>
 #include <string.h>
 
+// WiFite panel is a headless driver over the lib/BruceWifite backend, which only
+// builds for ESP32-S3 (non-LITE) -- same guard as modules/wifi/wifite.cpp.
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(LITE_VERSION)
+#include <bruce_wifite.h>
+#include <bruce_wifite_platform.h>
+#include <deque>
+#define TOOL_WIFITE 1
+#endif
+
 namespace {
 
 // Signal = a general RSSI monitor: scans ALL nearby WiFi APs + BLE devices at
 // once (not just detector signatures) and streams their signal strength, for
 // Faraday-cage testing, tracking, etc. BLE reuses the Ble engine's NimBLE
 // callback (panels are mutually exclusive, so the shared bleDevs never races).
-enum class Panel : uint8_t { None, Sdr, Channel, Sniffer, EvilPortal, Ble, Signal };
+enum class Panel : uint8_t { None, Sdr, Channel, Sniffer, EvilPortal, Ble, Signal, Wifite };
 
 SemaphoreHandle_t mx = nullptr;    // guards panel/feed/engine state below
 SemaphoreHandle_t opMx = nullptr;  // serializes start/stop/menu-select ops
@@ -158,6 +167,7 @@ const char *panelName(Panel p) {
         case Panel::EvilPortal: return "evilportal";
         case Panel::Ble: return "ble";
         case Panel::Signal: return "signal";
+        case Panel::Wifite: return "wifite";
         default: return "none";
     }
 }
@@ -175,6 +185,7 @@ bool runningLocked() {
         case Panel::Sniffer: return engineRun && engineTask != nullptr;
         case Panel::Ble: return engineRun;
         case Panel::Signal: return engineRun;
+        case Panel::Wifite: return engineRun;
         default: return false;
     }
 }
@@ -520,6 +531,191 @@ void signalWifiTaskFn(void *) {
 }
 #endif // !LITE_VERSION
 
+#ifdef TOOL_WIFITE
+// ---- WiFite panel: headless WPS auditing engine, streamed as JSON -----------
+// Drives the lib/BruceWifite backend (wifite_start/poll/cancel/finished/free)
+// from the engine task instead of the blocking TFT App in modules/wifi/wifite.cpp,
+// so the phone renders a real scan table + action buttons + log (no screen
+// scraping). The job lifecycle lives entirely on the engine task; toolPanelSet
+// (serial task) only posts a request.
+WifiteJob *wfJob = nullptr;        // owned by the engine task
+std::vector<WfTarget> wfTargets;   // scan results, upserted by BSSID
+std::deque<String> wfLog;          // recent log lines (ring)
+String wfResult;                   // last PIN/key result line (backend-prefixed)
+String wfError;                    // last error, surfaced prominently on the page
+uint8_t wfSelMac[6] = {0};         // selected target BSSID: identity survives reorder
+bool wfHasSel = false;             // a target is selected
+volatile bool wfScanning = false;  // a scan sweep is running
+volatile bool wfBusy = false;      // an attack job is running
+volatile bool wfStopping = false;  // cancel issued, awaiting finished() before free
+const char *wfModeName = "idle";   // current activity, for the page
+enum class WfReq : uint8_t { None, Rescan, Attack, Stop };
+WfReq wfReq = WfReq::None;         // pending request from toolPanelSet
+WifiteMode wfReqMode = WifiteAuto;
+char wfReqPin[9] = {0};
+
+const char *wfModeStr(WifiteMode m) {
+    return m == WifitePixie      ? "pixie"
+         : m == WifiteBruteforce ? "bruteforce"
+         : m == WifiteVerifyPin  ? "verifypin"
+         : m == WifitePixieFull  ? "pixiefull"
+         : m == WifiteScan       ? "scan"
+                                 : "auto";
+}
+bool wfParseMac(const String &s, uint8_t out[6]) {
+    if (s.length() != 17) return false;
+    auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (int i = 0; i < 6; i++) {
+        if (i && s[i * 3 - 1] != ':') return false;
+        int hi = hex(s[i * 3]), lo = hex(s[i * 3 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return true;
+}
+void wfPushLog(const char *text) {
+    if (!text || !text[0]) return;
+    wfLog.push_back(String(text));
+    while (wfLog.size() > 80) wfLog.pop_front();
+}
+void wfUpsertTarget(const WfTarget &t) {
+    // The same AP emits many events (RSSI/client changes + a final snapshot):
+    // upsert by BSSID so the list never grows a duplicate row.
+    for (auto &e : wfTargets)
+        if (memcmp(e.bssid, t.bssid, 6) == 0) { e = t; return; }
+    if (wfTargets.size() < WF_TARGET_MAX) wfTargets.push_back(t);
+}
+// Single-engine-task WPS driver. Strict job serialization (backend contract:
+// "cancel is nonblocking; free ONLY after finished"): a new job is NEVER started
+// while a previous one is tearing down -- the start is deferred until finished()
+// lands and the job is freed, so the platform lease is never double-acquired.
+void wifiteTaskFn(void *) {
+    bool wantStart = false;          // a scan/attack is queued, deferred until idle
+    WifiteMode startMode = WifiteScan;
+    char startPin[9] = {0};
+    WfTarget startTgt;
+    bool startHasTgt = false;
+    bool clearOnStart = false;       // rescan clears the table when the scan begins
+
+    while (engineRun) {
+        // 1) Drain the active job FULLY (the backend's final-snapshot loop blocks
+        //    its own task until events are consumed; a shallow drain stalls it).
+        if (wfJob) {
+            WifiteEvent ev;
+            for (int drained = 0; engineRun && drained < 64 && wifite_poll(wfJob, &ev); drained++) {
+                Lock lock;
+                if (ev.type == WifiteTarget) wfUpsertTarget(ev.target);
+                else if (ev.type == WifiteResult) { wfResult = ev.text; wfPushLog(ev.text); }
+                else wfPushLog(ev.text);
+            }
+            // 2) Finished -> free + clear flags (scanning flips off at finished(),
+            //    never on a page timer).
+            if (wifite_finished(wfJob)) {
+                wifite_free(wfJob);
+                wfJob = nullptr;
+                Lock lock;
+                const char *done = wfStopping ? "stopped" : (wfScanning ? "scan complete" : "attack done");
+                wfScanning = false;
+                wfBusy = false;
+                wfStopping = false;
+                wfModeName = "idle";
+                wfPushLog(done);
+            }
+        }
+
+        // 3) Pick up at most one pending request (non-blocking).
+        WfReq req;
+        WifiteMode mode;
+        char pin[9];
+        {
+            Lock lock;
+            req = wfReq;
+            mode = wfReqMode;
+            memcpy(pin, wfReqPin, sizeof(pin));
+            wfReq = WfReq::None;
+        }
+        if (req == WfReq::Stop) {
+            wantStart = false;                       // drop any deferred start
+            if (wfJob) {
+                wifite_cancel(wfJob);
+                Lock lock; wfStopping = true; wfModeName = "stopping";
+            } else {
+                Lock lock; wfScanning = false; wfBusy = false; wfModeName = "idle";
+            }
+        } else if (req == WfReq::Rescan) {
+            if (wfJob) { wifite_cancel(wfJob); Lock lock; wfStopping = true; wfModeName = "stopping"; }
+            wantStart = true; startMode = WifiteScan; startHasTgt = false;
+            startPin[0] = 0; clearOnStart = true;
+            Lock lock; wfError = "";
+        } else if (req == WfReq::Attack) {
+            // Resolve the selection by stored BSSID so a mid-scan reorder can never
+            // retarget the attack to a different AP.
+            WfTarget tgt;
+            bool have = false;
+            {
+                Lock lock;
+                if (wfHasSel)
+                    for (auto &e : wfTargets)
+                        if (memcmp(e.bssid, wfSelMac, 6) == 0) { tgt = e; have = true; break; }
+            }
+            if (!have) { Lock lock; wfError = "select a target first"; }
+            else {
+                if (wfJob) { wifite_cancel(wfJob); Lock lock; wfStopping = true; wfModeName = "stopping"; }
+                wantStart = true; startMode = mode; startTgt = tgt; startHasTgt = true;
+                memcpy(startPin, pin, sizeof(startPin)); clearOnStart = false;
+                Lock lock; wfError = "";
+            }
+        }
+
+        // 4) Start the deferred job only once the previous one is fully gone.
+        if (wantStart && !wfJob) {
+            wantStart = false;
+            WifiteJob *job = wifite_start(startMode, startHasTgt ? &startTgt : nullptr,
+                                          startPin[0] ? startPin : nullptr);
+            Lock lock;
+            wfJob = job;
+            if (startMode == WifiteScan) {
+                if (clearOnStart) { wfTargets.clear(); wfHasSel = false; }
+                wfResult = "";
+                if (job) { wfScanning = true; wfModeName = "scan"; }
+                else { wfScanning = false; wfModeName = "idle"; wfError = "scan start failed (wifi busy?)"; }
+            } else {
+                wfResult = "";
+                if (job) { wfBusy = true; wfModeName = wfModeStr(startMode); }
+                else { wfBusy = false; wfModeName = "idle";
+                       wfError = "attack rejected (bad channel/PIN or AP gone)"; }
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(40));
+    }
+
+    // Forced teardown (panel stop): cancel, then drain-and-wait (bounded) for the
+    // job to finish before freeing -- freeing an unfinished job no-ops and leaks
+    // the platform lease, so on a rare timeout we leak the struct rather than wedge
+    // the radio, and still restore the platform (the backend releases the lease in
+    // its own radio_close).
+    if (wfJob) {
+        wifite_cancel(wfJob);
+        for (int i = 0; i < 350 && !wifite_finished(wfJob); i++) {
+            WifiteEvent ev;
+            while (wifite_poll(wfJob, &ev)) { }   // discard, keep the job task moving
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        if (wifite_finished(wfJob)) wifite_free(wfJob);
+        wfJob = nullptr;
+    }
+    wf_platform_restore();
+    { Lock lock; wfScanning = false; wfBusy = false; wfStopping = false; wfModeName = "idle"; }
+    engineTask = nullptr;
+    vTaskDelete(nullptr);
+}
+#endif // TOOL_WIFITE
+
 bool startEngine(Panel p, String &err) {
     enginePanel = p;
     engineRun = true;
@@ -628,6 +824,39 @@ bool startEngine(Panel p, String &err) {
 #endif // !LITE_VERSION
         return true;
     }
+#ifdef TOOL_WIFITE
+    if (p == Panel::Wifite) {
+        {
+            Lock lock;
+            wfTargets.clear();
+            wfLog.clear();
+            wfResult = "";
+            wfError = "";
+            wfHasSel = false;
+            wfScanning = true;      // optimistic: first loop kicks off the scan
+            wfBusy = false;
+            wfStopping = false;
+            wfModeName = "scan";
+            wfReq = WfReq::Rescan;  // first loop kicks off the scan
+            memset(wfReqPin, 0, sizeof(wfReqPin));
+        }
+        if (!wf_platform_prepare()) {
+            engineRun = false;
+            enginePanel = Panel::None;
+            err = "wifi init failed (wifite)";
+            return false;
+        }
+        xTaskCreatePinnedToCore(wifiteTaskFn, "tool-wifite", 8192, nullptr, 1, &engineTask, 1);
+        if (!engineTask) {
+            wf_platform_restore();
+            engineRun = false;
+            enginePanel = Panel::None;
+            err = "engine task create failed";
+            return false;
+        }
+        return true;
+    }
+#endif
     engineRun = false;
     enginePanel = Panel::None;
     err = "not a direct engine panel";
@@ -638,7 +867,10 @@ void stopEngine() {
     if (enginePanel == Panel::None) return;
     Panel p = enginePanel;
     engineRun = false;
-    for (int i = 0; i < 100 && engineTask; i++) vTaskDelay(pdMS_TO_TICKS(10));
+    // Wifite's forced teardown cancels + drains up to ~3.5 s before it frees; wait
+    // past that so the task is truly gone before a later startEngine can run.
+    int maxWait = (p == Panel::Wifite) ? 500 : 100;
+    for (int i = 0; i < maxWait && engineTask; i++) vTaskDelay(pdMS_TO_TICKS(10));
     if (p == Panel::Channel || p == Panel::Sniffer) stopWifiPromiscuous();
     if (p == Panel::Ble) {
         if (NimBLEScan *scan = NimBLEDevice::getScan()) scan->stop();
@@ -651,6 +883,22 @@ void stopEngine() {
         sigScanning = false;
         { Lock lock; sigPins.clear(); }
     }
+#ifdef TOOL_WIFITE
+    if (p == Panel::Wifite) {
+        // The engine task cancels+frees the job and calls wf_platform_restore()
+        // on exit (engineRun=false, already waited for above); drop page state.
+        Lock lock;
+        wfTargets.clear();
+        wfLog.clear();
+        wfResult = "";
+        wfError = "";
+        wfHasSel = false;
+        wfScanning = false;
+        wfBusy = false;
+        wfStopping = false;
+        wfModeName = "idle";
+    }
+#endif
     enginePanel = Panel::None;
 }
 
@@ -876,6 +1124,66 @@ String toolEventJson() {
         }
         j += "]";
     }
+#ifdef TOOL_WIFITE
+    else if (p == Panel::Wifite) {
+        std::vector<WfTarget> tgts;
+        std::vector<String> logs;
+        String result, error;
+        const char *modeName;
+        int sel = -1;
+        bool scanning, busy, stopping;
+        {
+            Lock lock;
+            tgts = wfTargets;
+            for (auto &l : wfLog) logs.push_back(l);
+            result = wfResult;
+            error = wfError;
+            scanning = wfScanning;
+            busy = wfBusy;
+            stopping = wfStopping;
+            modeName = wfModeName;
+            // Derive the selected index from the stored BSSID so it tracks the
+            // row through reorders (append/upsert during scan).
+            if (wfHasSel)
+                for (size_t i = 0; i < tgts.size(); i++)
+                    if (memcmp(tgts[i].bssid, wfSelMac, 6) == 0) { sel = (int)i; break; }
+        }
+        j += ",\"mode\":" + jsonStr(modeName);
+        j += ",\"scanning\":" + String(scanning ? "true" : "false");
+        j += ",\"busy\":" + String(busy ? "true" : "false");
+        j += ",\"stopping\":" + String(stopping ? "true" : "false");
+        j += ",\"sel\":" + String(sel);
+        j += ",\"result\":" + jsonStr(result);
+        j += ",\"error\":" + jsonStr(error);
+        j += ",\"targets\":[";
+        for (size_t i = 0; i < tgts.size(); i++) {
+            if (i) j += ",";
+            const WfTarget &t = tgts[i];
+            char mac[18];
+            snprintf(
+                mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X", t.bssid[0], t.bssid[1], t.bssid[2],
+                t.bssid[3], t.bssid[4], t.bssid[5]
+            );
+            j += "{\"mac\":" + jsonStr(mac);
+            j += ",\"ssid\":" + jsonStr(t.ssid[0] ? String(t.ssid) : String("<hidden>"));
+            j += ",\"ch\":" + String((int)t.channel);
+            j += ",\"rssi\":" + String((int)t.rssi);
+            j += ",\"wps\":" + String(t.wps ? "true" : "false");
+            j += ",\"locked\":" + String((int)t.locked);
+            j += ",\"cli\":" + String((unsigned)t.clients);
+            if (t.manufacturer[0]) j += ",\"manuf\":" + jsonStr(t.manufacturer);
+            if (t.model[0]) j += ",\"model\":" + jsonStr(t.model);
+            j += "}";
+        }
+        j += "]";
+        j += ",\"log\":[";
+        for (size_t i = 0; i < logs.size(); i++) {
+            if (i) j += ",";
+            j += jsonStr(logs[i]);
+        }
+        j += "]";
+    }
+#endif
     return j + "}";
 }
 
@@ -996,8 +1304,11 @@ bool toolPanelStart(const String &nameIn, String &err, String &hint, bool &runni
     else if (name == "evilportal") want = Panel::EvilPortal;
     else if (name == "ble") want = Panel::Ble;
     else if (name == "signal") want = Panel::Signal;
+#ifdef TOOL_WIFITE
+    else if (name == "wifite") want = Panel::Wifite;
+#endif
     else {
-        err = "tool start sdr|channel|sniffer|evilportal|ble|signal";
+        err = "tool start sdr|channel|sniffer|evilportal|ble|signal|wifite";
         return false;
     }
     err = "";
@@ -1016,7 +1327,7 @@ bool toolPanelStart(const String &nameIn, String &err, String &hint, bool &runni
         }
     }
     bool direct = want == Panel::Channel || want == Panel::Sniffer || want == Panel::Ble ||
-                  want == Panel::Signal;
+                  want == Panel::Signal || want == Panel::Wifite;
     if (direct) {
         MenuSnapshot snap = menuSnapshotGet();
         if (!snap.active && snap.runningLabel.length() && snap.runningLabel != "Detector") {
@@ -1138,6 +1449,86 @@ bool toolPanelSet(const String &keyIn, const String &valueIn, String &err) {
             }
             err = "signal set clear|pins <csv>";
             return false;
+#ifdef TOOL_WIFITE
+        case Panel::Wifite: {
+            if (key == "select") {
+                // Select by BSSID (preferred: survives mid-scan reorder) or by
+                // index (mapped to its BSSID at this instant).
+                Lock lock;
+                uint8_t mac[6];
+                if (wfParseMac(value, mac)) {
+                    for (auto &e : wfTargets)
+                        if (memcmp(e.bssid, mac, 6) == 0) {
+                            memcpy(wfSelMac, mac, 6);
+                            wfHasSel = true;
+                            return true;
+                        }
+                    err = "no such target";
+                    return false;
+                }
+                int idx;
+                if (parseIntStrict(value, 0, WF_TARGET_MAX - 1, idx) && idx < (int)wfTargets.size()) {
+                    memcpy(wfSelMac, wfTargets[idx].bssid, 6);
+                    wfHasSel = true;
+                    return true;
+                }
+                err = "select <mac|index>";
+                return false;
+            }
+            if (key == "attack") {
+                WifiteMode m;
+                if (value == "auto") m = WifiteAuto;
+                else if (value == "pixie") m = WifitePixie;
+                else if (value == "pixiefull") m = WifitePixieFull;
+                else if (value == "bruteforce") m = WifiteBruteforce;
+                else if (value == "verifypin") m = WifiteVerifyPin;
+                else { err = "attack auto|pixie|pixiefull|bruteforce|verifypin"; return false; }
+                Lock lock;
+                if (!wfHasSel) { err = "select a target first"; return false; }
+                wfReqMode = m;
+                if (m != WifiteVerifyPin) memset(wfReqPin, 0, sizeof(wfReqPin));
+                wfReq = WfReq::Attack;
+                return true;
+            }
+            if (key == "pin") {
+                if (value.length() != 8) { err = "pin must be 8 digits"; return false; }
+                for (size_t i = 0; i < 8; i++)
+                    if (value[i] < '0' || value[i] > '9') { err = "pin must be 8 digits"; return false; }
+                Lock lock;
+                if (!wfHasSel) { err = "select a target first"; return false; }
+                strncpy(wfReqPin, value.c_str(), 8);
+                wfReqPin[8] = 0;
+                wfReqMode = WifiteVerifyPin;
+                wfReq = WfReq::Attack;
+                return true;
+            }
+            if (key == "rescan" || key == "scan") {
+                Lock lock;
+                wfReq = WfReq::Rescan;
+                return true;
+            }
+            if (key == "stop" || key == "stop_attack") {
+                Lock lock;
+                wfReq = WfReq::Stop;
+                return true;
+            }
+            if (key == "clear") {
+                Lock lock;
+                wfTargets.clear();
+                wfLog.clear();
+                wfResult = "";
+                wfError = "";
+                wfHasSel = false;
+                return true;
+            }
+            err = "wifite set select <mac>|attack <mode>|pin <d>|rescan|stop|clear";
+            return false;
+        }
+#else
+        case Panel::Wifite:
+            err = "wifite unavailable on this build";
+            return false;
+#endif
     }
     err = "unknown key";
     return false;

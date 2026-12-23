@@ -35,7 +35,8 @@ const HOOK = `
   get epOut() { return epOut; }, get demoBoard() { return demoBoard; },
   get serialPort() { return serialPort; },
   get transportKind() { return transportKind; },
-  transportCandidates, isAndroidPlatform,
+  transportCandidates, isAndroidPlatform, launchMenuItem,
+  get MENU_ENGINE_PANELS() { return MENU_ENGINE_PANELS; },
   openPocket, closePocket, isMobileDevice, revealPocketButton, updatePocketStatus,
   pocketPressDown, pocketPressMove, pocketPressUp, cancelPocketPress,
   get pocketOpen() { return pocketOpen; }, setPocketHoldMs: ms => { pocketHoldMs = ms; },
@@ -2269,4 +2270,113 @@ test("pocket: page keeps scanning while hidden, and a USB drop stays hidden", as
   await tick();
   assert.equal(p.api.pocketOpen, true);      // disconnect does not unlock
   p.api.closePocket();
+});
+
+// ---------- WiFite: dedicated JSON panel (scan table + actions + log) ----------
+const wfEvent = (over = {}) => JSON.stringify({
+  ev: "tool", tool: "wifite", running: true, mode: "scan", scanning: false, busy: false,
+  stopping: false, sel: -1, result: "", error: "", log: ["scan complete"],
+  targets: [
+    { mac: "AA:BB:CC:00:11:01", ssid: "HomeWPS", ch: 6, rssi: -52, wps: true, locked: 0, cli: 2 },
+    { mac: "AA:BB:CC:00:11:02", ssid: "", ch: 11, rssi: -70, wps: false, locked: -1, cli: 0 },
+  ],
+  ...over });
+
+test("wifite: tool event renders the scan table + status", async t => {
+  const p = await connected(t);
+  p.api.handleLine(wfEvent());
+  assert.equal(p.api.toolState.tool, "wifite");
+  assert.equal(p.els.wfRows.children.length, 2);
+  assert.match(p.els.wfRows.children[0].textContent, /HomeWPS/);
+  assert.match(p.els.wfRows.children[1].textContent, /<hidden>/);   // empty ssid shown as hidden
+  assert.match(p.els.wfStatus.textContent, /2 networks/);
+  assert.match(p.els.wfLog.textContent, /scan complete/);
+});
+
+test("wifite: tapping a row selects by BSSID (not index, survives reorder)", async t => {
+  const p = await connected(t);
+  p.api.handleLine(wfEvent());
+  p.device.sent.length = 0;
+  p.els.wfRows.children[0].click();
+  assert.ok(p.device.sentText().includes("tool set select AA:BB:CC:00:11:01\n"),
+    p.device.sentText().join(","));
+});
+
+test("wifite: selecting a target reveals attack buttons that send the attack", async t => {
+  const p = await connected(t);
+  p.api.handleLine(wfEvent({ sel: 0 }));
+  assert.equal(p.els.wfActions.style.display, "");
+  assert.equal(p.els.wfAuto.disabled, false);
+  assert.match(p.els.wfRows.children[0].className, /sel/);          // selected row highlighted
+  p.device.sent.length = 0;
+  p.els.wfPixie.click();
+  assert.ok(p.device.sentText().includes("tool set attack pixie\n"), p.device.sentText().join(","));
+});
+
+test("wifite: busy shows Stop + mode; idle hides Stop and shows the result", async t => {
+  const p = await connected(t);
+  p.api.handleLine(wfEvent({ sel: 0, busy: true, mode: "pixie" }));
+  assert.equal(p.els.wfStop.style.display, "");
+  assert.match(p.els.wfStatus.textContent, /pixie/);
+  assert.equal(p.els.wfAuto.disabled, true);                        // no attacks while busy
+  p.api.handleLine(wfEvent({ sel: 0, busy: false, result: "WPS PIN 12345670" }));
+  assert.equal(p.els.wfStop.style.display, "none");
+  assert.match(p.els.wfResult.textContent, /12345670/);
+});
+
+test("wifite: scanning -> finished transition flips the status line", async t => {
+  const p = await connected(t);
+  p.api.handleLine(wfEvent({ scanning: true, targets: [] }));
+  assert.match(p.els.wfStatus.textContent, /scanning/i);
+  p.api.handleLine(wfEvent({ scanning: false }));          // sweep done, targets present
+  assert.doesNotMatch(p.els.wfStatus.textContent, /scanning/i);
+  assert.match(p.els.wfStatus.textContent, /network/i);
+});
+
+test("wifite: an error field renders a prominent banner and clears when empty", async t => {
+  const p = await connected(t);
+  p.api.handleLine(wfEvent({ error: "attack rejected (bad channel/PIN or AP gone)" }));
+  assert.equal(p.els.wfError.style.display, "");
+  assert.match(p.els.wfError.textContent, /rejected/);
+  p.api.handleLine(wfEvent({ error: "" }));
+  assert.equal(p.els.wfError.style.display, "none");
+});
+
+test("wifite: stopping state disables actions + rescan and shows stopping…", async t => {
+  const p = await connected(t);
+  p.api.handleLine(wfEvent({ sel: 0, stopping: true, busy: false }));
+  assert.match(p.els.wfStatus.textContent, /stopping/i);
+  assert.equal(p.els.wfRescan.disabled, true);      // no new scan mid-teardown
+  assert.equal(p.els.wfAuto.disabled, true);        // no attack mid-teardown
+  assert.equal(p.els.wfStop.disabled, true);        // nothing to cancel while stopping
+  assert.equal(p.els.wfStop.style.display, "");      // Stop stays visible during teardown
+});
+
+test("wifite: Rescan button sends tool set rescan", async t => {
+  const p = await connected(t);
+  p.api.handleLine(wfEvent());
+  p.device.sent.length = 0;
+  p.els.wfRescan.click();
+  assert.ok(p.device.sentText().includes("tool set rescan\n"));
+});
+
+test("wifite: the WiFi menu label launches the engine (tool start wifite)", async t => {
+  const p = await connected(t);
+  assert.equal(p.api.MENU_ENGINE_PANELS["WiFite"], "wifite");
+  p.device.sent.length = 0;
+  p.api.launchMenuItem("WiFite", 5, 1);
+  assert.ok(p.device.sentText().includes("tool start wifite\n"), p.device.sentText().join(","));
+});
+
+test("wifite demo: start populates targets and an attack yields a result", async t => {
+  const p = loadPage(t);
+  p.api.startDemo();
+  await p.api.send("tool start wifite"); await tick();
+  p.api.demoTick(4000); await tick();                               // targets appear over ticks
+  assert.equal(p.api.toolState.tool, "wifite");
+  assert.ok(p.els.wfRows.children.length >= 1, "demo targets populate");
+  await p.api.send("tool set select 0"); await tick();
+  await p.api.send("tool set attack pixie"); await tick();
+  p.api.demoTick(2000); await tick();                               // attack runs to completion
+  assert.match(p.els.wfResult.textContent, /PIN/);
 });
