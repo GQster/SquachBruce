@@ -2352,6 +2352,17 @@ test("wifite: stopping state disables actions + rescan and shows stopping…", a
   assert.equal(p.els.wfStop.style.display, "");      // Stop stays visible during teardown
 });
 
+test("wifite: Stop is available during a scan and cancels it", async t => {
+  const p = await connected(t);
+  p.api.handleLine(wfEvent({ scanning: true }));
+  assert.equal(p.els.wfStop.style.display, "");       // Stop shown during scan
+  assert.equal(p.els.wfStop.disabled, false);
+  assert.match(p.els.wfStop.textContent, /scan/i);    // labelled "Stop scan"
+  p.device.sent.length = 0;
+  p.els.wfStop.click();
+  assert.ok(p.device.sentText().includes("tool set stop\n"), p.device.sentText().join(","));
+});
+
 test("wifite: Rescan button sends tool set rescan", async t => {
   const p = await connected(t);
   p.api.handleLine(wfEvent());

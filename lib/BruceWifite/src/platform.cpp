@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "bruce_wifite_platform.h"
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include "../../HAL/SD.h"
 #include <atomic>
 #include <cstring>
 namespace {
 std::atomic<bool> leased{false};
-bool prepared=false,wasConnected=false,autoReconnect=false,haveConfig=false;
+bool prepared=false,wasConnected=false,autoReconnect=false,haveConfig=false,rawOwned=false;
 wifi_mode_t previousMode=WIFI_MODE_NULL;
 wifi_config_t previousConfig{};
 wifi_ps_type_t previousPs=WIFI_PS_NONE;
@@ -18,6 +19,42 @@ extern "C" bool wf_platform_prepare() {
     autoReconnect=WiFi.getAutoReconnect();
     haveConfig=(previousMode & WIFI_MODE_STA) && esp_wifi_get_config(WIFI_IF_STA,&previousConfig)==ESP_OK;
     esp_wifi_get_ps(&previousPs);
+    // Pre-owner guard + ownership-clean raw path. Take over the radio's full raw
+    // lifecycle (so restore can esp_wifi_deinit() and return the whole DMA pool to
+    // baseline -- Arduino's WiFi.mode(WIFI_OFF) only stops, never deinits, holding
+    // ~28 KB of DMA and starving the next BLE/WiFi tool's contiguous-DMA gate) ONLY
+    // when WiFi was off AND our esp_wifi_init() is the call that brings it up.
+    //   - ESP_OK  -> we own it; restore deinits (detector.cpp startWifi model).
+    //   - INIT_STATE (already initialized but reporting NULL mode) -> we do NOT own
+    //     it; raw-deiniting would desync Arduino's lowLevelInitDone and brick the
+    //     next WiFi.mode() user (e.g. Evil Portal) -- fall back to the gentle path.
+    rawOwned = false;
+    if(previousMode == WIFI_MODE_NULL) {
+        wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+        cfg.dynamic_rx_buf_num=6; cfg.static_tx_buf_num=2; cfg.mgmt_sbuf_num=6;
+        esp_err_t e=esp_wifi_init(&cfg);
+        if(e==ESP_OK) {
+            rawOwned=true;
+        } else if(e==ESP_ERR_WIFI_INIT_STATE) {
+            log_w("[wifite] wifi already initialized at prepare; gentle path, not owning deinit");
+        } else {
+            return false;                 // real init failure: board left as found (uninit)
+        }
+        if(rawOwned) {
+            esp_wifi_set_storage(WIFI_STORAGE_RAM);
+            esp_err_t me=esp_wifi_set_mode(WIFI_MODE_STA);
+            esp_err_t se=(me==ESP_OK)?esp_wifi_start():me;
+            if(me!=ESP_OK || se!=ESP_OK) {
+                esp_wifi_deinit();        // roll our init back; leave board uninit (as found)
+                rawOwned=false;
+                return false;
+            }
+            esp_wifi_set_ps(WIFI_PS_NONE);
+            prepared=true;
+            return true;
+        }
+        // INIT_STATE leftover: fall through to the gentle Arduino path.
+    }
     WiFi.setAutoReconnect(false);
     if(!WiFi.mode(WIFI_STA)) { WiFi.setAutoReconnect(autoReconnect); return false; }
     WiFi.disconnect(false,false);
@@ -28,7 +65,15 @@ extern "C" bool wf_platform_prepare() {
 extern "C" void wf_platform_restore() {
     if(!prepared || leased) return;
     esp_wifi_set_promiscuous(false); esp_wifi_set_promiscuous_rx_cb(nullptr);
-    esp_wifi_scan_stop(); esp_wifi_disconnect();
+    esp_wifi_scan_stop();
+    if(rawOwned) {
+        // Full raw release: stop + deinit frees the DMA pool (detector model).
+        esp_wifi_stop();
+        esp_wifi_deinit();
+        rawOwned=false; prepared=false;
+        return;
+    }
+    esp_wifi_disconnect();
     if(haveConfig) esp_wifi_set_config(WIFI_IF_STA,&previousConfig);
     WiFi.mode(previousMode);
     if(previousMode!=WIFI_MODE_NULL) esp_wifi_set_ps(previousPs);

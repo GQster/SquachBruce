@@ -539,6 +539,7 @@ void signalWifiTaskFn(void *) {
 // scraping). The job lifecycle lives entirely on the engine task; toolPanelSet
 // (serial task) only posts a request.
 WifiteJob *wfJob = nullptr;        // owned by the engine task
+WifiteJob *wfZombie = nullptr;     // a job that outlived forced teardown; reaped lazily
 std::vector<WfTarget> wfTargets;   // scan results, upserted by BSSID
 std::deque<String> wfLog;          // recent log lines (ring)
 String wfResult;                   // last PIN/key result line (backend-prefixed)
@@ -589,6 +590,21 @@ void wfUpsertTarget(const WfTarget &t) {
     for (auto &e : wfTargets)
         if (memcmp(e.bssid, t.bssid, 6) == 0) { e = t; return; }
     if (wfTargets.size() < WF_TARGET_MAX) wfTargets.push_back(t);
+}
+// Reap a job parked by a timed-out forced teardown -- without cross-task force-free.
+// Drain its queue first (a producer blocked on the 24-deep queue never sets
+// finished() until someone drains it -- the likely late-finish mechanism), then
+// free + restore the platform once finished(). Returns true when no zombie remains
+// (safe to start a new engine); false means it is still winding down, try again.
+bool wfReapZombie() {
+    if (!wfZombie) return true;
+    WifiteEvent ev;
+    while (wifite_poll(wfZombie, &ev)) { }   // unblock a queue-full producer
+    if (!wifite_finished(wfZombie)) return false;
+    wifite_free(wfZombie);
+    wfZombie = nullptr;
+    wf_platform_restore();                    // lease released at finish; frees the DMA
+    return true;
 }
 // Single-engine-task WPS driver. Strict job serialization (backend contract:
 // "cancel is nonblocking; free ONLY after finished"): a new job is NEVER started
@@ -663,7 +679,13 @@ void wifiteTaskFn(void *) {
                     for (auto &e : wfTargets)
                         if (memcmp(e.bssid, wfSelMac, 6) == 0) { tgt = e; have = true; break; }
             }
-            if (!have) { Lock lock; wfError = "select a target first"; }
+            if (!have) {
+                // wfHasSel but not found = the chosen BSSID vanished (e.g. a
+                // rescan dropped it); say so rather than "select a target first".
+                Lock lock;
+                wfError = wfHasSel ? "selected network gone - pick another"
+                                   : "select a target first";
+            }
             else {
                 if (wfJob) { wifite_cancel(wfJob); Lock lock; wfStopping = true; wfModeName = "stopping"; }
                 wantStart = true; startMode = mode; startTgt = tgt; startHasTgt = true;
@@ -672,8 +694,9 @@ void wifiteTaskFn(void *) {
             }
         }
 
-        // 4) Start the deferred job only once the previous one is fully gone.
-        if (wantStart && !wfJob) {
+        // 4) Start the deferred job only once the previous one is fully gone, and
+        // never as the panel is exiting (engineRun just cleared = ghost start).
+        if (wantStart && !wfJob && engineRun) {
             wantStart = false;
             WifiteJob *job = wifite_start(startMode, startHasTgt ? &startTgt : nullptr,
                                           startPin[0] ? startPin : nullptr);
@@ -694,22 +717,31 @@ void wifiteTaskFn(void *) {
         vTaskDelay(pdMS_TO_TICKS(40));
     }
 
-    // Forced teardown (panel stop): cancel, then drain-and-wait (bounded) for the
-    // job to finish before freeing -- freeing an unfinished job no-ops and leaks
-    // the platform lease, so on a rare timeout we leak the struct rather than wedge
-    // the radio, and still restore the platform (the backend releases the lease in
-    // its own radio_close).
+    // Forced teardown (panel stop): cancel, then drain-and-wait (bounded ~6 s) for
+    // the job to finish before freeing. The backend releases the platform lease in
+    // its own radio_close as it finishes, so a FINISHED job frees + restores here.
+    // If it times out (only plausible for an attack with long cancel latency; scans
+    // cancel per-dwell in <1 s), park it as a zombie instead of force-freeing it
+    // cross-task: wfReapZombie() (next tool start) drains + frees + restores once
+    // finished() lands. Never free/restore while the lease is still held.
     if (wfJob) {
         wifite_cancel(wfJob);
-        for (int i = 0; i < 350 && !wifite_finished(wfJob); i++) {
+        for (int i = 0; i < 600 && !wifite_finished(wfJob); i++) {
             WifiteEvent ev;
             while (wifite_poll(wfJob, &ev)) { }   // discard, keep the job task moving
             vTaskDelay(pdMS_TO_TICKS(10));
         }
-        if (wifite_finished(wfJob)) wifite_free(wfJob);
-        wfJob = nullptr;
+        if (wifite_finished(wfJob)) {
+            wifite_free(wfJob);
+            wfJob = nullptr;
+            wf_platform_restore();
+        } else {
+            wfZombie = wfJob;   // still winding down; reaped later, platform left to the reaper
+            wfJob = nullptr;
+        }
+    } else {
+        wf_platform_restore();
     }
-    wf_platform_restore();
     { Lock lock; wfScanning = false; wfBusy = false; wfStopping = false; wfModeName = "idle"; }
     engineTask = nullptr;
     vTaskDelete(nullptr);
@@ -826,6 +858,15 @@ bool startEngine(Panel p, String &err) {
     }
 #ifdef TOOL_WIFITE
     if (p == Panel::Wifite) {
+        // Reap any job a previous teardown had to park before re-prepping the radio:
+        // it frees + restores once finished. If it's still winding down, refuse
+        // cleanly rather than collide with its still-held platform lease.
+        if (!wfReapZombie()) {
+            engineRun = false;
+            enginePanel = Panel::None;
+            err = "previous WiFite session still stopping, retry";
+            return false;
+        }
         {
             Lock lock;
             wfTargets.clear();
@@ -867,9 +908,9 @@ void stopEngine() {
     if (enginePanel == Panel::None) return;
     Panel p = enginePanel;
     engineRun = false;
-    // Wifite's forced teardown cancels + drains up to ~3.5 s before it frees; wait
-    // past that so the task is truly gone before a later startEngine can run.
-    int maxWait = (p == Panel::Wifite) ? 500 : 100;
+    // Wifite's forced teardown cancels + drains up to ~6 s before it frees (or parks
+    // a zombie); wait past that so the task is truly gone before a later startEngine.
+    int maxWait = (p == Panel::Wifite) ? 700 : 100;
     for (int i = 0; i < maxWait && engineTask; i++) vTaskDelay(pdMS_TO_TICKS(10));
     if (p == Panel::Channel || p == Panel::Sniffer) stopWifiPromiscuous();
     if (p == Panel::Ble) {
@@ -1148,6 +1189,10 @@ String toolEventJson() {
                 for (size_t i = 0; i < tgts.size(); i++)
                     if (memcmp(tgts[i].bssid, wfSelMac, 6) == 0) { sel = (int)i; break; }
         }
+        // Pre-size once: a full 64-target table is ~8 KB. Reserving up front keeps
+        // the per-emit String from reallocating row-by-row during a scan (RC-MEM:
+        // less heap churn/fragmentation on the busiest path).
+        j.reserve(j.length() + 256 + (unsigned)tgts.size() * 112);
         j += ",\"mode\":" + jsonStr(modeName);
         j += ",\"scanning\":" + String(scanning ? "true" : "false");
         j += ",\"busy\":" + String(busy ? "true" : "false");
@@ -1466,8 +1511,8 @@ bool toolPanelSet(const String &keyIn, const String &valueIn, String &err) {
                     err = "no such target";
                     return false;
                 }
-                int idx;
-                if (parseIntStrict(value, 0, WF_TARGET_MAX - 1, idx) && idx < (int)wfTargets.size()) {
+                long idx;
+                if (parseIntStrict(value, 0, WF_TARGET_MAX - 1, idx) && idx < (long)wfTargets.size()) {
                     memcpy(wfSelMac, wfTargets[idx].bssid, 6);
                     wfHasSel = true;
                     return true;

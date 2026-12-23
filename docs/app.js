@@ -1789,8 +1789,11 @@ function renderWifite(j) {
   $("wfActions").style.display = haveSel ? "" : "none";
   const canAttack = haveSel && !active && connectedNow();
   for (const id of ["wfAuto", "wfPixie", "wfBrute", "wfPin"]) $(id).disabled = !canAttack;
-  $("wfStop").style.display = active ? "" : "none";
-  $("wfStop").disabled = !busy || !connectedNow();   // only an attack is cancelable
+  // Stop cancels whichever job is live -- a scan OR an attack (firmware `tool set
+  // stop` cancels either); disabled only while a teardown is already in flight.
+  $("wfStop").style.display = (busy || stopping || j.scanning) ? "" : "none";
+  $("wfStop").disabled = !((busy || j.scanning) && !stopping && connectedNow());
+  $("wfStop").textContent = j.scanning && !busy ? "■ Stop scan" : "■ Stop attack";
   $("wfRescan").disabled = active || !connectedNow();
   $("wfResult").textContent = j.result ? "Result: " + j.result : "";
   const log = Array.isArray(j.log) ? j.log : [];
