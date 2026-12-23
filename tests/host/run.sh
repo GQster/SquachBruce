@@ -31,6 +31,14 @@ echo "== radio memory gates =="
     test_radio_mem.cpp -o "$TMP/test_radio_mem"
 "$TMP/test_radio_mem"
 
+echo "== menu titles =="
+# shellcheck disable=SC2086
+"$CXX" -std=c++17 -g -O1 -Wall -Wextra $SANITIZE \
+    -I stubs -I "$ROOT/src/core" \
+    test_menu_snapshot.cpp "$ROOT/src/core/menu_snapshot.cpp" "$ROOT/src/core/serial_json.cpp" \
+    -o "$TMP/test_menu_snapshot"
+"$TMP/test_menu_snapshot"
+
 echo "== serial JSON helpers =="
 # shellcheck disable=SC2086
 "$CXX" -std=c++17 -g -O1 -Wall -Wextra $SANITIZE \

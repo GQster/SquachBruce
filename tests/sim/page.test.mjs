@@ -24,7 +24,7 @@ const scriptSrc = readFileSync(path.join(here, "../../webui-usb/app.js"), "utf8"
 const HOOK = `
 ;globalThis.__test = { handleLine, connect, send, render, detections, history,
   huntPoints, showTab, fsList, request, b64enc, b64dec,
-  catShown, get alertRules() { return alertRules; }, matchesAlertRules, typeToCat, sigHistory,
+  menuWatchdog, categoryOfTitle, catShown, get alertRules() { return alertRules; }, matchesAlertRules, typeToCat, sigHistory,
   startDemo, stopDemo, demoTick, parseBinlog, screenState, toolState,
   goCategory, updateAbout, b64encodeBytes, COMMAND_REFERENCE, renderCmdRef,
   get aboutLabel() { return aboutLabel; },
@@ -1541,7 +1541,7 @@ test("menu: Main Menu/Back/Files/Config/Detector(WiFi) filtered, firmware index 
   await p.els.menuList.children[0].click(); await tick();   // Jam Detect, n=2 (Detector n=0 hidden)
   assert.deepEqual(p.device.sentText(), ["menu select 2 7\n"]);
   // "Detector" outside the WiFi menu is not hidden.
-  const other = { seq: 10, type: 1, title: "Bluetooth", index: 0, active: true, running: "",
+  const other = { seq: 8, type: 1, title: "Bluetooth", index: 0, active: true, running: "",
     options: [{ n: 0, label: "Detector", enabled: true, selected: false }] };
   await p.feed(JSON.stringify(other) + "\n");
   assert.equal(p.els.menuList.children.length, 1);
@@ -1638,6 +1638,73 @@ test("menu: native screen tool exposes Up/Down/Select keys that drive the tool",
 
 // P3 (RC-C): a select rejected for a stale seq is retried once, by label, on the
 // next fresh snapshot (at the label's new index -- indices shift on reshape).
+const menuLine = (seq, title, labels, over = {}) => JSON.stringify({ ev: "menu", seq, type: 1,
+  title, index: 0, active: true, running: "",
+  options: labels.map((label, n) => ({ n, label, enabled: true, selected: false })), ...over });
+
+test("menu: an older reply never replaces a newer menu; a restarted board is accepted", async t => {
+  const p = await connected(t);
+  p.api.showTab("WiFi");
+  await p.feed(menuLine(40, "WiFi", ["Wifi Atks"]) + "\n");
+  await p.feed(menuLine(42, "Wifi Atks", ["Target Atks"], { type: 2 }) + "\n");
+  await p.feed(menuLine(41, "", [], { active: false, running: "Wifi Atks" }) + "\n");
+  assert.equal(p.els.menuTitle.textContent, "Wifi Atks");
+  assert.equal(p.els.menuState.textContent, "", "not stuck on waiting");
+  await p.feed(menuLine(3, "WiFi", ["Wifi Atks"]) + "\n");
+  assert.equal(p.els.menuTitle.textContent, "WiFi", "seq starts over after a restart");
+});
+
+test("menu: a lost update recovers by itself instead of staying on waiting", async t => {
+  const p = await connected(t);
+  p.api.showTab("WiFi");
+  await p.feed(menuLine(40, "WiFi", ["Wifi Atks"]) + "\n");
+  await p.feed(menuLine(41, "WiFi", [], { active: false }) + "\n");
+  assert.equal(p.els.menuState.textContent, "waiting…");
+  p.device.sent.length = 0;
+  p.api.menuWatchdog(); await tick();
+  assert.deepEqual(p.device.sentText(), [], "a normal menu change is not disturbed");
+  p.api.menuWatchdog(); await tick();
+  assert.deepEqual(p.device.sentText(), ["menu get\n"]);
+  await p.feed(menuLine(42, "WiFi", ["Wifi Atks"]) + "\n");
+  p.device.sent.length = 0;
+  p.api.menuWatchdog(); p.api.menuWatchdog(); await tick();
+  assert.deepEqual(p.device.sentText(), [], "quiet again once a menu is shown");
+});
+
+test("menu: a board that stops answering says so, and recovers when it answers", async t => {
+  const p = await connected(t);
+  p.api.showTab("WiFi");
+  await p.feed(menuLine(41, "WiFi", [], { active: false }) + "\n");
+  for (let i = 0; i < 8; i++) p.api.menuWatchdog();
+  assert.equal(p.els.menuState.textContent, "waiting…");
+  for (let i = 0; i < 2; i++) p.api.menuWatchdog();
+  assert.match(p.els.menuState.textContent, /isn't answering/);
+  await p.feed(menuLine(42, "WiFi", ["Wifi Atks"]) + "\n");
+  assert.equal(p.els.menuState.textContent, "");
+});
+
+test("menu: a tool that refuses to start shows the board's reason", async t => {
+  const p = await connected(t);
+  p.api.showTab("WiFi");
+  await p.feed(menuLine(40, "WiFi", ["Wifi Atks"]) + "\n" +
+    "ERR: Bluetooth stuck on: reboot to use WiFi\r\n" + menuLine(41, "WiFi", ["Wifi Atks"]) + "\n");
+  assert.equal(p.els.menuState.textContent, "⚠ Bluetooth stuck on: reboot to use WiFi");
+  await p.els.menuList.children[0].click(); await tick();
+  await p.feed(menuLine(42, "Wifi Atks", ["Target Atks"], { type: 2 }) + "\n");
+  assert.equal(p.els.menuState.textContent, "", "cleared by the next launch");
+});
+
+test("menu: header and breadcrumb name a submenu; a WiFi-named submenu is not the root", async t => {
+  const p = await connected(t);
+  p.api.showTab("WiFi");
+  await p.feed(menuLine(40, "Main Menu", ["WiFi"], { type: 0 }) + "\n" +
+    menuLine(41, "WiFi", ["Wifi Atks"]) + "\n" + menuLine(42, "Wifi Atks", ["Target Atks"], { type: 2 }) + "\n");
+  assert.equal(p.els.menuTitle.textContent, "Wifi Atks");
+  assert.equal(p.els.navCrumb.textContent, "Main Menu › WiFi › Wifi Atks");
+  assert.equal(p.api.categoryOfTitle("WiFi Pass Recovery"), "");
+  assert.equal(p.api.categoryOfTitle("Radio Frequency (CC1101)"), "RF");
+});
+
 test("menu: stale-seq select is retried once by label on the fresh snapshot", async t => {
   const p = await connected(t);
   await p.els.tabWiFi.click(); await tick();

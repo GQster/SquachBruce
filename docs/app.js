@@ -366,7 +366,7 @@ const CATEGORIES = ["WiFi", "Bluetooth", "RF"];
 // "Radio Frequency ...").
 const CAT_MENU = { WiFi: { label: "WiFi", title: "WiFi" },
   Bluetooth: { label: "BLE", title: "Bluetooth" },
-  RF: { label: "RF", title: "Radio Frequency" } };
+  RF: { label: "RF", title: "Radio Frequency", suffix: true } };  // " (CC1101)" etc.
 // Category entry labels ("WiFi"/"BLE"/"RF"). The board reports the
 // just-selected submenu as `running` for one transient frame; such a value
 // is navigation, not a running tool (RC-A), so it must not flip the page
@@ -375,9 +375,12 @@ const CATEGORY_MENU_LABELS = new Set(Object.values(CAT_MENU).map(c => c.label));
 let currentTab = "Detector";
 let flashInited = false;    // flash.js initialised lazily on first Flash-tab open
 let pendingCategory = "";   // category root we are navigating the board to
+let menuUnanswered = 0;     // `menu get` sent while waiting, with no menu back
 function categoryOfTitle(title) {
   for (const c of CATEGORIES)
-    if (title === CAT_MENU[c].title || String(title || "").startsWith(CAT_MENU[c].title + " "))
+    // Only RF's root carries a suffix. "WiFi Pass Recovery" is a submenu, not the root.
+    if (title === CAT_MENU[c].title ||
+        (CAT_MENU[c].suffix && String(title || "").startsWith(CAT_MENU[c].title + " ")))
       return c;
   return "";
 }
@@ -756,6 +759,7 @@ function setUi(connected) {
   setPressed($("connect"), connected && !demoBoard);
   setPressed($("demo"), !!demoBoard);
   if (!connected) { scanRunning = false; huntMacActive = null; crackRunning = false; sigRunning = false;
+    menuSeq = 0; menuUnanswered = 0;
     detRadio.reset(); sigRadio.reset(); resetScreenToolUi(); }
   updateScanUi(); updateSelectUi(); updateToggleUi(); updateNavUi(); updateCrackUi(); updateSignalUi();
   refreshWakeLock(!!(device || serialPort)); // keep the phone awake on a real board
@@ -1111,7 +1115,8 @@ function updateNavUi() {
   $("menuState").textContent = !connectedNow() ? "not connected"
     : mode === "tool" || mode === "native"
       ? "▶ running" + (toolState.hint ? " · " + toolState.hint : "")
-    : mode === "waiting" ? "waiting…"
+    : mode === "waiting" ? (menuUnanswered >= 5
+      ? "⚠ the board isn't answering: unplug it, plug it back in, then Connect" : "waiting…")
     : toolStartErr ? "⚠ " + toolStartErr
     : scanRunning ? "▶ detector scanning" : "";
   $("menuList").style.display = mode === "menu" || mode === "waiting" || mode === "off" ? "block" : "none";
@@ -1133,7 +1138,33 @@ function updateNavUi() {
       (mode === "tool" || mode === "native"))
     updateAbout(runningLabel);
 }
+// The board streams menu changes from one task and answers `menu get` from another,
+// so an older reply can land after a newer event. Taking it would leave the page on a
+// menu the board has already left. A big step back means the board restarted.
+let menuSeq = 0;
+function staleMenu(j) {
+  if (typeof j.seq !== "number") return false;
+  if (j.seq < menuSeq && menuSeq - j.seq <= 20) return true;
+  menuSeq = j.seq;
+  return false;
+}
+// "waiting…" is normal for a moment while the board changes menus. If it lasts, the
+// update was lost: ask again, which is all the Refresh button does.
+let waitingTicks = 0;
+function menuWatchdog() {
+  if (!connectedNow() || !CATEGORIES.includes(currentTab) || navMode() !== "waiting") {
+    waitingTicks = 0;
+    return;
+  }
+  if (++waitingTicks % 2) return;
+  menuUnanswered++;
+  send("menu get");
+  updateNavUi();
+}
+setInterval(menuWatchdog, 1000);
 function renderMenu(j) {
+  menuUnanswered = 0;
+  if (staleMenu(j)) return;
   menuSnap = j;
   // RC-A: treat `running` as a real native tool only when there is no active
   // menu and it is not a category entry label (a transient dispatch frame).
@@ -2444,6 +2475,7 @@ function renderSys(j) {
     ["Largest DMA block", fmtBytes(j.dmaLargest) +
       (j.dmaLargest < 50176 ? "  ⚠ low — BLE tools may fail; reboot to restore" : "")],
     ["Uptime", Math.floor(j.uptimeMs / 1000) + " s"],
+    ["Last restart", j.resetReason || "—"],
     ["Battery", j.battery === null ? "no gauge on this board" : j.battery + "%"],
     ["LittleFS", fmtBytes(j.littlefs.used) + " / " + fmtBytes(j.littlefs.total)],
     ["SD", j.sd.mounted ? fmtBytes(j.sd.used) + " / " + fmtBytes(j.sd.total) : "not mounted"],
@@ -3488,7 +3520,14 @@ $("cmdSearch").oninput = () => renderCmdRef($("cmdSearch").value);
 // ---- incoming line routing ----
 function handleLine(line) {
   let j;
-  try { j = JSON.parse(line); } catch { log(line); return; }
+  try { j = JSON.parse(line); } catch {
+    log(line);
+    // Menu tools say why they refused only on their own screen, which this board does
+    // not have. Without this a refusal looks like a tap that did nothing.
+    const err = /^ERR: (.+)/.exec(line);
+    if (err) { toolStartErr = err[1].trim(); updateNavUi(); }
+    return;
+  }
   // Screen frames / panel events are big; log a summary, not the payload.
   if (j.ev === "screen" || j.cmd === "screen.get")
     log("[screen seq=" + j.seq + " " + j.w + "x" + j.h + " b64 " +
@@ -4036,7 +4075,7 @@ function demoCommand(line) {
     reply({ ok:true, cmd:"sys.info", version:"dev", commit:"Homebrew",
       device:"ESP32-S3 DevkitC (demo)", chip:"ESP32-S3", chipRev:2, cores:2, cpuMHz:240,
       flash:16777216, heapTotal:327680, heapFree:180000, psramTotal:8388608, psramFree:7000000,
-      dmaLargest:90000, uptimeMs:b.elapsed - b.bootMs + 5000, battery:null,
+      dmaLargest:90000, uptimeMs:b.elapsed - b.bootMs + 5000, resetReason:"power on", battery:null,
       littlefs:{ mounted:true, total:10485760, used:used + 200000 },
       sd:{ mounted:false, total:0, used:0 },
       wifi:{ mode:b.running ? "off" : "off", ssid:"", ip:"", rssi:0, mac:"AA:BB:CC:DD:EE:FF" },
