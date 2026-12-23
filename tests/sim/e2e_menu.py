@@ -550,8 +550,10 @@ def summarize(report, out_path, **meta):
     for e in report:
         mark = {True: "PASS", False: "FAIL", None: "skip"}[e.get("pass")]
         extra = "" if e.get("pass") else "  <- %s" % (e.get("detail") or e.get("reason") or "")
-        if not e.get("pass") and e.get("select") is not None:
-            # select reply + seq source make a capped/no-title failure interpretable.
+        if e.get("select") is not None:
+            # select reply + seq source on EVERY entered tool (pass and fail), so the
+            # passing control (Ninebot/Sniffer) carries its tag too - otherwise
+            # Ninebot-passes-while-BLE-caps stays timing-luck-vs-BLE-specific (Muse 02:54).
             extra += "  [select=%s seq=%s]" % (e.get("select"), e.get("seq_src"))
         print("  [%s] %-28s %s%s" % (mark, e["path"], e.get("timeout_class") or e.get("action") or "", extra))
     if anomalies:
