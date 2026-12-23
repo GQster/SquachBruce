@@ -714,12 +714,11 @@
   <div class="card">
     <h3>Before you start</h3>
     <ol>
-      <li><b>PC Chrome/Edge (recommended):</b> reliable Web Serial flashing.</li>
-      <li><b>Android Chrome (experimental):</b> hold <b>BOOT</b> while plugging the board into the phone, then flash and pick the board. If it fails, use a PC.</li>
-      <li>Use a data USB cable and the board's <b>native USB</b> port.</li>
-      <li>The chip is checked first — only ESP32-S3 is flashed. Wait for "Done".</li>
+      <li>Use a data USB cable and the board's <b>native USB</b> port. PC Chrome/Edge (Web Serial) is most reliable; Android Chrome works over WebUSB too (experimental).</li>
+      <li><b>Tap <span class="muted">⟳ Boot mode</span> first.</b> It reboots a running board into USB download mode for you (1200-baud touch) — no need to hold the BOOT/RESET buttons. Pick the board in the browser prompt when it asks.</li>
+      <li><b>Then tap <span class="muted">Connect &amp; flash</span></b> and pick the board's port. The chip is checked first — only ESP32-S3 is flashed. Wait for "Done".</li>
     </ol>
-    <p class="warn">No port listed, or connect fails? Hold <b>BOOT</b>, tap <b>RESET</b> (or replug while holding BOOT), release BOOT, retry. Close anything else using the port.</p>
+    <p class="warn">⟳ Boot mode did nothing, no port listed, or connect fails? Put the board in download mode by hand: hold <b>BOOT</b>, tap <b>RESET</b> (or replug while holding BOOT), release BOOT, then try again. Close anything else using the port (serial monitors, PlatformIO).</p>
   </div>
   <div class="card">
     <h3>Firmware</h3>
@@ -742,8 +741,8 @@
     <label><input type="checkbox" id="fl_showAll" data-tip="Drop the Espressif-VID filter in the port picker and show every serial port — use if the board isn't listed."> Show all serial ports (if the board isn't listed)</label>
 
     <p>
+      <button id="fl_bootBtn" data-tip="Do this first: reboot the running board into USB boot mode (1200-baud touch) so you don't need the BOOT/RESET buttons. Then tap Connect & flash and pick the ESP32 port.">⟳ Boot mode</button>
       <button id="fl_flashBtn" class="primary" disabled data-tip="Download + verify the firmware, pick the board's port, check the chip is ESP32-S3, then flash and verify.">Connect &amp; flash</button>
-      <button id="fl_bootBtn" data-tip="Reboot the running board into USB boot mode (1200-baud touch) so you don't need the BOOT/RESET buttons. Then tap Connect & flash and pick the ESP32 port.">⟳ Boot mode</button>
       <span id="fl_status" class="status"></span>
     </p>
     <progress id="fl_bar" value="0" max="100" hidden></progress>
