@@ -111,10 +111,10 @@ void ble_info(const String &name, const String &address, const String &signal) {
 
     delay(300);
     while (!check(SelPress)) {
-        while (!check(SelPress)) { yield(); }
-        returnToMenu = true;
-        break;
+        if (check(EscPress) || returnToMenu) return; // Back, or Home on the phone page
+        delay(10);
     }
+    returnToMenu = true;
 }
 
 class AdvertisedDeviceCallbacks : public NimBLEScanCallbacks {};

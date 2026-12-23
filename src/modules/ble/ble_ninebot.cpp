@@ -131,11 +131,13 @@ void BLENinebot::redrawMainBorder() {
 void BLENinebot::loop() {
     std::vector<Option> deviceSelection;
 
-    while (!check(EscPress)) {
+    // returnToMenu is how Home on the phone page asks a tool to leave. An Esc press sent
+    // during the scan is long gone by the time the scan returns, the flag is not.
+    while (!check(EscPress) && !returnToMenu) {
         redrawMainBorder();
         displayTextLine("Scanning...");
         NimBLEScanResults results = pBLEScan->getResults(SCAN_TIME * 1000, false);
-        if (check(EscPress)) return;
+        if (check(EscPress) || returnToMenu) return;
 
         if (results.getCount() == 0) {
             displayTextLine("No Scooter found. Retry...");
@@ -197,9 +199,8 @@ void BLENinebot::loop() {
             );
         }
 
-        bool returnToMenu = false;
-        deviceSelection.push_back({"Scan again", [&]() { returnToMenu = false; }});
-        deviceSelection.push_back({"Main Menu", [&]() { returnToMenu = true; }});
+        deviceSelection.push_back({"Scan again", []() {}});
+        deviceSelection.push_back({"Main Menu", []() { returnToMenu = true; }});
         loopOptions(deviceSelection);
 
         if (returnToMenu) return;
