@@ -2,6 +2,7 @@
 #include "tool_stream.h"
 
 #include "core/menu_snapshot.h"
+#include "core/radio_mem.h"
 #include "core/serial_json.h"
 #include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h"
@@ -107,23 +108,43 @@ struct HsTrack {
 HsTrack hsTrack[32];
 portMUX_TYPE hsMux = portMUX_INITIALIZER_UNLOCKED;
 
+// Scan results live in PSRAM when the board has it. malloc() serves anything under
+// 4 KiB from internal RAM, so a few hundred small nodes and Strings would come out
+// of the same pool the two radios run on, which has only ~30 KiB left to give.
+template <class T> struct PsramAlloc {
+    using value_type = T;
+    PsramAlloc() = default;
+    template <class U> PsramAlloc(const PsramAlloc<U> &) {}
+    T *allocate(size_t n) {
+        void *p = heap_caps_malloc_prefer(n * sizeof(T), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_8BIT);
+        if (!p) abort(); // same outcome as a failed operator new in this build
+        return static_cast<T *>(p);
+    }
+    void deallocate(T *p, size_t) { heap_caps_free(p); }
+    template <class U> bool operator==(const PsramAlloc<U> &) const { return true; }
+    template <class U> bool operator!=(const PsramAlloc<U> &) const { return false; }
+};
+template <class V>
+using ScanMap = std::map<uint64_t, V, std::less<uint64_t>, PsramAlloc<std::pair<const uint64_t, V>>>;
+template <class R> using RowVec = std::vector<R, PsramAlloc<R>>;
+
 // ble scan results, keyed by MAC packed big-endian
 struct BleDev {
-    String name;
+    char name[33] = {0};
     int rssi = -127;
     uint32_t lastMs = 0;
 };
-std::map<uint64_t, BleDev> bleDevs;
+ScanMap<BleDev> bleDevs;
 
 // signal monitor (Panel::Signal): every nearby WiFi AP by BSSID (big-endian),
 // refreshed by a scan task; the BLE side reuses bleDevs via the NimBLE callback.
 struct SigAp {
-    String ssid;
+    char ssid[33] = {0};
     int rssi = -127;
     uint8_t ch = 0;
     uint32_t lastMs = 0;
 };
-std::map<uint64_t, SigAp> sigAps;
+ScanMap<SigAp> sigAps;
 volatile bool sigScanning = false;
 // MACs the client locked: always streamed even below the top-20 cap so their RSSI
 // chart never gaps (keyed like sigAps/bleDevs: first printed octet in bits 40..47).
@@ -341,7 +362,7 @@ void IRAM_ATTR snifferRxCb(void *buf, wifi_promiscuous_pkt_type_t type) {
 // analyzer: the panel owns the radio, so WebUI/AP come down first.
 bool startWifiPromiscuous(wifi_promiscuous_cb_t cb) {
     cleanlyStopWebUiForWiFiFeature();
-    if (WiFi.getMode() != WIFI_MODE_NULL) wifiDisconnect();
+    radioForceWifiDown();
     ensureWifiPlatform();
     nvs_flash_init();
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -368,8 +389,9 @@ bool startWifiPromiscuous(wifi_promiscuous_cb_t cb) {
 void stopWifiPromiscuous() {
     esp_wifi_set_promiscuous(false);
     esp_wifi_set_promiscuous_rx_cb(nullptr);
-    esp_wifi_stop();
-    wifiDisconnect();
+    // Raw esp_wifi_init() above: Arduino reports mode NULL for it, so
+    // wifiDisconnect() alone is a no-op and leaves the driver's buffers held.
+    radioForceWifiDown();
 }
 
 void channelTaskFn(void *) {
@@ -464,7 +486,7 @@ class ToolBleCallbacks : public NimBLEScanCallbacks {
         }
         Lock lock;
         BleDev &d = bleDevs[key];
-        if (name[0]) d.name = name;
+        if (name[0]) memcpy(d.name, name, sizeof(d.name));
         d.rssi = adv->getRSSI();
         d.lastMs = millis();
         if (bleDevs.size() > 256) { // bound memory in dense RF environments
@@ -478,54 +500,110 @@ class ToolBleCallbacks : public NimBLEScanCallbacks {
 };
 ToolBleCallbacks bleCallbacks;
 
-// Signal-monitor WiFi side: async full scans on a loop, so the task notices
-// engineRun=false within ~50 ms (a sync scan blocks 2-4 s). Results merge into
-// sigAps keyed by BSSID and age out. BLE runs concurrently via the NimBLE
-// callback; WiFi scan with the BLE controller up is the memory-tight RC-MEM
-// case, so we cap the emitted lists and tolerate WIFI_SCAN_FAILED.
-// (WiFi bring-up comes from crack_capture, which is non-LITE only, so the whole
-// WiFi side of the signal panel compiles out of LITE builds — BLE still runs.)
-#if !defined(LITE_VERSION)
-void signalWifiTaskFn(void *) {
-    WiFi.scanNetworks(true, true); // async, include hidden
-    sigScanning = true;
-    while (engineRun) {
-        int n = WiFi.scanComplete();
-        if (n == WIFI_SCAN_FAILED) {
-            WiFi.scanDelete();
-            if (engineRun) WiFi.scanNetworks(true, true);
-        } else if (n >= 0) {
-            uint32_t now = millis();
-            {
-                Lock lock;
-                for (int i = 0; i < n; i++) {
-                    uint8_t *b = WiFi.BSSID(i);
-                    uint64_t key = 0;
-                    if (b)
-                        for (int k = 0; k < 6; k++) key = (key << 8) | b[k];
-                    SigAp &a = sigAps[key];
-                    a.ssid = WiFi.SSID(i);
-                    a.rssi = WiFi.RSSI(i);
-                    a.ch = WiFi.channel(i);
-                    a.lastMs = now;
-                }
-                for (auto it = sigAps.begin(); it != sigAps.end();) {
-                    if (now - it->second.lastMs > 20000) it = sigAps.erase(it);
-                    else ++it;
-                }
-            }
-            WiFi.scanDelete();
-            sigScanning = false;
-            for (int w = 0; w < 50 && engineRun; w++) vTaskDelay(pdMS_TO_TICKS(20)); // ~1 s gap
-            if (engineRun) {
-                sigScanning = true;
-                WiFi.scanNetworks(true, true);
-            }
-        }
-        vTaskDelay(pdMS_TO_TICKS(50));
+// BLE scan for the Ble and Signal panels. The panel only shuts the stack down on
+// stop if it was the one to bring it up (BLE API may already own it).
+bool panelOwnsBle = false;
+
+void stopPanelBle() {
+    if (NimBLEScan *scan = NimBLEDevice::getScan()) scan->stop();
+    // Full teardown, like the detector: an initialized stack keeps ~60 KiB of
+    // internal RAM that the next panel needs.
+    if (panelOwnsBle) NimBLEDevice::deinit(true);
+    panelOwnsBle = false;
+}
+
+bool startPanelBle(String &err) {
+    const bool wasUp = radioBleControllerUp();
+    if (NimBLEDevice::getAdvertising() && NimBLEDevice::getAdvertising()->isAdvertising())
+        NimBLEDevice::getAdvertising()->stop();
+    if (!NimBLEDevice::init("")) {
+        NimBLEDevice::deinit(true); // a half-started controller wedges later BLE use
+        err = "ble init failed (memory)";
+        return false;
     }
-    WiFi.scanDelete();
-    sigScanning = false;
+    panelOwnsBle = !wasUp;
+    NimBLEScan *scan = NimBLEDevice::getScan();
+    if (!scan) {
+        stopPanelBle();
+        err = "ble scan unavailable";
+        return false;
+    }
+    scan->setScanCallbacks(&bleCallbacks);
+    scan->setActiveScan(true);
+    scan->setInterval(100);
+    scan->setWindow(99);
+    scan->setDuplicateFilter(false);
+    scan->setMaxResults(0);
+    scan->start(0, false, false); // scan forever
+    return true;
+}
+
+// Signal-monitor WiFi side, sharing the board with a live BLE scan. Both the
+// bring-up and the scan stay on the raw driver: default WiFi buffers plus
+// Arduino's WiFi layer ran the heap down to ~100 bytes and reset the board within
+// 15 s (HW-measured from a fresh boot). Same lean buffer counts as the detector.
+#if !defined(LITE_VERSION)
+bool startSignalWifi(String &err) {
+    if (!radioHasMemForWifi()) {
+        err = "not enough memory for WiFi next to BLE";
+        return false;
+    }
+    ensureWifiPlatform();
+    nvs_flash_init();
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    cfg.dynamic_rx_buf_num = 6; // >= rx_ba_win
+    cfg.static_tx_buf_num = 2;
+    cfg.mgmt_sbuf_num = 6; // driver minimum
+    esp_err_t e = esp_wifi_init(&cfg);
+    if (e == ESP_OK) {
+        esp_wifi_set_storage(WIFI_STORAGE_RAM);
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        e = esp_wifi_start();
+    }
+    if (e != ESP_OK) {
+        err = String("wifi bring-up failed: ") + esp_err_to_name(e);
+        radioForceWifiDown();
+        return false;
+    }
+    return true;
+}
+
+// Blocking scans on a loop; stopEngine() calls esp_wifi_scan_stop() to cut one
+// short. Results merge into sigAps keyed by BSSID and age out.
+void signalWifiTaskFn(void *) {
+    constexpr uint16_t MAX_RECS = 64;
+    auto *recs = (wifi_ap_record_t *)heap_caps_malloc_prefer(
+        MAX_RECS * sizeof(wifi_ap_record_t), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_8BIT
+    );
+    while (engineRun && recs) {
+        wifi_scan_config_t sc = {};
+        sc.show_hidden = true;
+        sigScanning = true;
+        esp_err_t e = esp_wifi_scan_start(&sc, true);
+        sigScanning = false;
+        uint16_t n = MAX_RECS;
+        if (e == ESP_OK && engineRun && esp_wifi_scan_get_ap_records(&n, recs) == ESP_OK) {
+            uint32_t now = millis();
+            Lock lock;
+            for (int i = 0; i < n; i++) {
+                uint64_t key = 0;
+                for (int k = 0; k < 6; k++) key = (key << 8) | recs[i].bssid[k];
+                SigAp &a = sigAps[key];
+                strlcpy(a.ssid, (const char *)recs[i].ssid, sizeof(a.ssid));
+                a.rssi = recs[i].rssi;
+                a.ch = recs[i].primary;
+                a.lastMs = now;
+            }
+            for (auto it = sigAps.begin(); it != sigAps.end();) {
+                if (now - it->second.lastMs > 20000) it = sigAps.erase(it);
+                else ++it;
+            }
+        } else {
+            esp_wifi_clear_ap_list();
+        }
+        for (int w = 0; w < 50 && engineRun; w++) vTaskDelay(pdMS_TO_TICKS(20)); // ~1 s gap
+    }
+    free(recs);
     engineTask = nullptr;
     vTaskDelete(nullptr);
 }
@@ -787,27 +865,15 @@ bool startEngine(Panel p, String &err) {
             Lock lock;
             bleDevs.clear();
         }
-        // Same NimBLE bring-up as the detector (which tool start has
-        // already stopped): init is idempotent, scan callbacks are
-        // replaced, stack is left initialized on stop.
-        if (NimBLEDevice::getAdvertising() && NimBLEDevice::getAdvertising()->isAdvertising())
-            NimBLEDevice::getAdvertising()->stop();
-        NimBLEDevice::init("");
-        NimBLEScan *scan = NimBLEDevice::getScan();
-        if (!scan) {
+        // Single radio: the gate takes WiFi down first, then checks memory.
+        bool ok = radioHasMemForBle();
+        if (!ok) err = radioBleLowMemMsg();
+        else ok = startPanelBle(err);
+        if (!ok) {
             engineRun = false;
             enginePanel = Panel::None;
-            err = "ble scan unavailable";
-            return false;
         }
-        scan->setScanCallbacks(&bleCallbacks);
-        scan->setActiveScan(true);
-        scan->setInterval(100);
-        scan->setWindow(99);
-        scan->setDuplicateFilter(false);
-        scan->setMaxResults(0);
-        scan->start(0, false, false); // scan forever
-        return true;
+        return ok;
     }
     if (p == Panel::Signal) {
         {
@@ -817,44 +883,28 @@ bool startEngine(Panel p, String &err) {
             sigPins.clear();   // fresh panel: client re-sends locks on first stream tick
         }
         sigScanning = false;
-        // BLE side: same NimBLE bring-up as Panel::Ble.
-        if (NimBLEDevice::getAdvertising() && NimBLEDevice::getAdvertising()->isAdvertising())
-            NimBLEDevice::getAdvertising()->stop();
-        NimBLEDevice::init("");
-        NimBLEScan *scan = NimBLEDevice::getScan();
-        if (!scan) {
+        cleanlyStopWebUiForWiFiFeature();
+        radioForceWifiDown();
+        // BLE first, WiFi second: BLE needs the large contiguous block (see detector).
+        if (!startPanelBle(err)) {
             engineRun = false;
             enginePanel = Panel::None;
-            err = "ble scan unavailable";
             return false;
         }
-        scan->setScanCallbacks(&bleCallbacks);
-        scan->setActiveScan(true);
-        scan->setInterval(100);
-        scan->setWindow(99);
-        scan->setDuplicateFilter(false);
-        scan->setMaxResults(0);
-        scan->start(0, false, false);
 #if !defined(LITE_VERSION)
-        // WiFi side: bring up STA (via crack_capture, non-LITE), then scan on a task.
-        String werr;
-        if (!wifiStaBringUp(werr)) {
-            scan->stop();
-            engineRun = false;
-            enginePanel = Panel::None;
-            err = "wifi bring-up failed: " + werr;
-            return false;
-        }
-        xTaskCreatePinnedToCore(signalWifiTaskFn, "tool-signal", 4096, nullptr, 1, &engineTask, 1);
-        if (!engineTask) {
-            scan->stop();
-            engineRun = false;
-            enginePanel = Panel::None;
+        if (startSignalWifi(err)) {
+            xTaskCreatePinnedToCore(signalWifiTaskFn, "tool-signal", 4096, nullptr, 1, &engineTask, 1);
+            if (engineTask) return true;
             err = "engine task create failed";
-            return false;
         }
-#endif // !LITE_VERSION
+        engineRun = false;
+        stopPanelBle();
+        radioForceWifiDown();
+        enginePanel = Panel::None;
+        return false;
+#else
         return true;
+#endif // !LITE_VERSION
     }
 #ifdef TOOL_WIFITE
     if (p == Panel::Wifite) {
@@ -910,19 +960,25 @@ void stopEngine() {
     engineRun = false;
     // Wifite's forced teardown cancels + drains up to ~6 s before it frees (or parks
     // a zombie); wait past that so the task is truly gone before a later startEngine.
-    int maxWait = (p == Panel::Wifite) ? 700 : 100;
+    // Signal may be inside a blocking scan: cut it short and wait it out, because the
+    // driver is torn down below.
+    int maxWait = (p == Panel::Wifite) ? 700 : (p == Panel::Signal) ? 500 : 100;
+    if (p == Panel::Signal && radioWifiDriverUp()) esp_wifi_scan_stop();
     for (int i = 0; i < maxWait && engineTask; i++) vTaskDelay(pdMS_TO_TICKS(10));
     if (p == Panel::Channel || p == Panel::Sniffer) stopWifiPromiscuous();
     if (p == Panel::Ble) {
-        if (NimBLEScan *scan = NimBLEDevice::getScan()) scan->stop();
+        stopPanelBle();
+        Lock lock;
+        bleDevs.clear();
     }
     if (p == Panel::Signal) {
-        // engineRun=false (above) lets signalWifiTaskFn exit; stop BLE + drop any
-        // pending scan results.
-        if (NimBLEScan *scan = NimBLEDevice::getScan()) scan->stop();
-        WiFi.scanDelete();
+        stopPanelBle();
+        radioForceWifiDown();
         sigScanning = false;
-        { Lock lock; sigPins.clear(); }
+        Lock lock;
+        bleDevs.clear();
+        sigAps.clear();
+        sigPins.clear();
     }
 #ifdef TOOL_WIFITE
     if (p == Panel::Wifite) {
@@ -1061,20 +1117,20 @@ String toolEventJson() {
     } else if (p == Panel::Ble) {
         struct Row {
             uint64_t mac;
-            String name;
-            int rssi;
+            BleDev dev;
         };
-        std::vector<Row> rows;
+        RowVec<Row> rows;
+        j.reserve(8192); // over 4 KiB goes to PSRAM
         {
             Lock lock;
             uint32_t now = millis();
             for (auto &kv : bleDevs) {
                 if (now - kv.second.lastMs > 15000) continue; // stale
-                rows.push_back({kv.first, kv.second.name, kv.second.rssi});
+                rows.push_back({kv.first, kv.second});
             }
         }
         std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
-            return a.rssi > b.rssi;
+            return a.dev.rssi > b.dev.rssi;
         });
         if (rows.size() > 40) rows.resize(40);
         j += ",\"devices\":[";
@@ -1087,15 +1143,16 @@ String toolEventJson() {
                 (unsigned)(m >> 32) & 0xFF, (unsigned)(m >> 24) & 0xFF, (unsigned)(m >> 16) & 0xFF,
                 (unsigned)(m >> 8) & 0xFF, (unsigned)m & 0xFF
             );
-            j += "{\"name\":" + jsonStr(rows[i].name) + ",\"mac\":" + jsonStr(mac) +
-                 ",\"rssi\":" + String(rows[i].rssi) + "}";
+            j += "{\"name\":" + jsonStr(rows[i].dev.name) + ",\"mac\":" + jsonStr(mac) +
+                 ",\"rssi\":" + String(rows[i].dev.rssi) + "}";
         }
         j += "]";
     } else if (p == Panel::Signal) {
-        struct WRow { uint64_t mac; String ssid; int rssi; uint8_t ch; uint32_t age; };
-        struct BRow { uint64_t mac; String name; int rssi; uint32_t age; };
-        std::vector<WRow> wrows;
-        std::vector<BRow> brows;
+        struct WRow { uint64_t mac; SigAp ap; uint32_t age; };
+        struct BRow { uint64_t mac; BleDev dev; uint32_t age; };
+        RowVec<WRow> wrows;
+        RowVec<BRow> brows;
+        j.reserve(8192); // over 4 KiB goes to PSRAM
         std::set<uint64_t> pins;
         bool scanning;
         {
@@ -1105,31 +1162,29 @@ String toolEventJson() {
             pins = sigPins;
             for (auto &kv : sigAps) {
                 if (now - kv.second.lastMs > 20000) continue;
-                wrows.push_back(
-                    {kv.first, kv.second.ssid, kv.second.rssi, kv.second.ch, now - kv.second.lastMs}
-                );
+                wrows.push_back({kv.first, kv.second, now - kv.second.lastMs});
             }
             for (auto &kv : bleDevs) {
                 if (now - kv.second.lastMs > 15000) continue;
-                brows.push_back({kv.first, kv.second.name, kv.second.rssi, now - kv.second.lastMs});
+                brows.push_back({kv.first, kv.second, now - kv.second.lastMs});
             }
         }
         std::sort(wrows.begin(), wrows.end(), [](const WRow &a, const WRow &b) {
-            return a.rssi > b.rssi;
+            return a.ap.rssi > b.ap.rssi;
         });
         std::sort(brows.begin(), brows.end(), [](const BRow &a, const BRow &b) {
-            return a.rssi > b.rssi;
+            return a.dev.rssi > b.dev.rssi;
         });
         // Keep the strongest 20, but always keep locked (pinned) signals too, so a
         // weak locked signal still streams and its chart line never gaps.
         if (wrows.size() > 20) {
-            std::vector<WRow> kept(wrows.begin(), wrows.begin() + 20);
+            RowVec<WRow> kept(wrows.begin(), wrows.begin() + 20);
             for (size_t i = 20; i < wrows.size(); i++)
                 if (pins.count(wrows[i].mac)) kept.push_back(wrows[i]);
             wrows.swap(kept);
         }
         if (brows.size() > 20) {
-            std::vector<BRow> kept(brows.begin(), brows.begin() + 20);
+            RowVec<BRow> kept(brows.begin(), brows.begin() + 20);
             for (size_t i = 20; i < brows.size(); i++)
                 if (pins.count(brows[i].mac)) kept.push_back(brows[i]);
             brows.swap(kept);
@@ -1145,8 +1200,8 @@ String toolEventJson() {
                 (unsigned)(m >> 32) & 0xFF, (unsigned)(m >> 24) & 0xFF, (unsigned)(m >> 16) & 0xFF,
                 (unsigned)(m >> 8) & 0xFF, (unsigned)m & 0xFF
             );
-            j += "{\"mac\":" + jsonStr(mac) + ",\"ssid\":" + jsonStr(wrows[i].ssid) +
-                 ",\"ch\":" + String(wrows[i].ch) + ",\"rssi\":" + String(wrows[i].rssi) +
+            j += "{\"mac\":" + jsonStr(mac) + ",\"ssid\":" + jsonStr(wrows[i].ap.ssid) +
+                 ",\"ch\":" + String(wrows[i].ap.ch) + ",\"rssi\":" + String(wrows[i].ap.rssi) +
                  ",\"age\":" + String((unsigned)wrows[i].age) + "}";
         }
         j += "],\"ble\":[";
@@ -1159,8 +1214,8 @@ String toolEventJson() {
                 (unsigned)(m >> 32) & 0xFF, (unsigned)(m >> 24) & 0xFF, (unsigned)(m >> 16) & 0xFF,
                 (unsigned)(m >> 8) & 0xFF, (unsigned)m & 0xFF
             );
-            j += "{\"mac\":" + jsonStr(mac) + ",\"name\":" + jsonStr(brows[i].name) +
-                 ",\"rssi\":" + String(brows[i].rssi) + ",\"age\":" + String((unsigned)brows[i].age) +
+            j += "{\"mac\":" + jsonStr(mac) + ",\"name\":" + jsonStr(brows[i].dev.name) +
+                 ",\"rssi\":" + String(brows[i].dev.rssi) + ",\"age\":" + String((unsigned)brows[i].age) +
                  "}";
         }
         j += "]";

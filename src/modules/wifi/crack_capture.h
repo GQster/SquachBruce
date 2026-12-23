@@ -6,7 +6,6 @@
 // export. Serial dispatch lives in phone_commands.cpp; protocol docs in
 // docs/DETECTOR.md.
 String crackScanJson();
-bool wifiStaBringUp(String &err);
 bool crackStart(
     const String &bssid, const String &ssid, int channel, bool deauth, String &err
 );
