@@ -290,9 +290,8 @@
     #huntval { order:6; }
   }
 
-  /* Pocket mode: mobile-only "Hide screen" + full-black unlock overlay.
+  /* Pocket mode: mobile-only moon button (next to ?) + full-black overlay.
      OLED black ≈ zero display draw; the page keeps scanning underneath. */
-  #hideScreenBtn { margin-left:auto; }
   #pocketOverlay {
     position:fixed; inset:0; z-index:9999; background:#000;
     display:flex; flex-direction:column; align-items:center; justify-content:center;
@@ -318,6 +317,7 @@
 <header>
   <div class="titlebar">
     <h1><img class="logo" src="icons/icon-192.png" alt="">SquachBruce</h1>
+    <button id="hideScreenBtn" class="iconbtn" hidden aria-label="Hide screen — pocket mode" data-tip="Pocket mode: black out the screen to save battery and block accidental taps while the detector keeps scanning. Hold anywhere ~1.3s to unlock.">🌙</button>
     <button id="tips" class="iconbtn" aria-pressed="false" data-tip="Tips mode: tap any control to see what it does without activating it. On touch, you can also long-press any control for its tooltip.">?</button>
   </div>
   <span class="status" id="conn">not connected</span>
@@ -362,7 +362,6 @@
         <option value="low">All (incl. low)</option>
       </select>
     </label>
-    <button id="hideScreenBtn" hidden data-tip="Pocket mode: black out the screen to save battery and block accidental taps while the detector keeps scanning. Hold anywhere ~1.3s to unlock.">🌙 Hide screen</button>
   </div>
   <div class="row" id="exportRow">
     <button id="exportJson" data-tip="Download this session's phone-side detection history as JSON (includes GPS fields if tagged).">⬇ Export JSON</button>
