@@ -155,16 +155,8 @@ void stopBLEStack() {
 }
 
 bool ble_scan_setup() {
-    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
-        if (WiFi.getMode() != WIFI_MODE_NULL || wifiConnected) {
-            wifiDisconnect();
-            delay(200);
-        }
-
-        stopBLEStack();
-        delay(100);
-    }
-
+    // WiFi teardown before BLE now lives inside radioHasMemForBle()
+    // (radioForceWifiDown), the single teardown mechanism - no call-site guard.
     RAM_LOG("ble-scan pre-init");
 
     // FIX: Always try to init - if already init'd, it's a no-op

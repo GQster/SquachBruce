@@ -97,14 +97,14 @@ bool _wifiConnect(const String &ssid, int encryption, int32_t channel, const uin
 }
 
 bool _connectToWifiNetwork(const String &ssid, const String &pwd, int32_t channel, const uint8_t *bssid) {
-    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
-        if (BLEConnected) {
-            displayWarning("Board with no PSRAM, closing BLE Stack");
-            vTaskDelay(700 / portTICK_PERIOD_MS);
-        }
-        stopBLEStack();
-        vTaskDelay(300 / portTICK_PERIOD_MS);
+    // Regime A (menu WiFi entry): tear the BLE stack down before WiFi init - the
+    // two coexisting at low contiguous DMA reset the chip.
+    if (BLEConnected) {
+        displayWarning("Closing BLE to free memory for WiFi");
+        vTaskDelay(700 / portTICK_PERIOD_MS);
     }
+    stopBLEStack();
+    vTaskDelay(300 / portTICK_PERIOD_MS);
 
     RAM_LOG("wifi pre-mode"); // Wi-Fi is already up from the menu scan by this point
     drawMainBorderWithTitle("WiFi Connect");
@@ -173,15 +173,22 @@ void wifiDisconnect() {
 bool wifiConnectMenu(wifi_mode_t mode) {
     if (WiFi.isConnected()) return false; // safeguard
 
-    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
-        stopBLEStack();
-        vTaskDelay(100 / portTICK_PERIOD_MS);
-    }
+    // Regime A (menu WiFi entry, AP or STA): tear BLE down first, then gate on
+    // contiguous DMA BEFORE either mode is brought up. The AP path used to skip
+    // the gate entirely, leaving the reverse (BLE-up -> WiFi-AP) coexistence
+    // crash open; hoisting the check here covers both modes.
+    stopBLEStack();
+    vTaskDelay(100 / portTICK_PERIOD_MS);
 
     // Check if WiFi is in transition
     if (wifiTransitioning) {
         displayTextLine("WiFi busy, please wait...");
         vTaskDelay(500 / portTICK_PERIOD_MS);
+        return false;
+    }
+
+    if (!radioHasMemForWifi()) {
+        displayError("Low RAM: reboot to free memory", true);
         return false;
     }
 
@@ -193,10 +200,6 @@ bool wifiConnectMenu(wifi_mode_t mode) {
 
         case WIFI_STA: { // station mode
             int nets;
-            if (!radioHasMemForWifi()) {
-                displayError("Low RAM: free BLE/SD first", true);
-                return false;
-            }
             WiFi.mode(WIFI_MODE_STA);
 
             // wifiMACMenu();
@@ -296,9 +299,12 @@ bool wifiConnectMenu(wifi_mode_t mode) {
 void wifiConnectTask(void *pvParameters) {
     if (WiFi.isConnected()) return;
 
-    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
-        stopBLEStack();
-        vTaskDelay(100 / portTICK_PERIOD_MS);
+    // Background auto-connect: NEVER silently tear a user's BLE down. If the BLE
+    // controller is up (the detector or a BLE tool is running), bail - a
+    // background task must not bring WiFi up to coexist with it.
+    if (radioBleControllerUp()) {
+        vTaskDelete(NULL);
+        return;
     }
 
     // Check if WiFi is in transition
@@ -357,10 +363,10 @@ String checkMAC() { return String(WiFi.macAddress()); }
 bool wifiConnecttoKnownNet(void) {
     if (WiFi.isConnected()) return true; // safeguard
 
-    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
-        stopBLEStack();
-        vTaskDelay(100 / portTICK_PERIOD_MS);
-    }
+    // Regime A (menu WiFi entry): tear BLE down before WiFi init - the two
+    // coexisting at low contiguous DMA reset the chip.
+    stopBLEStack();
+    vTaskDelay(100 / portTICK_PERIOD_MS);
 
     // Check if WiFi is in transition
     if (wifiTransitioning) {

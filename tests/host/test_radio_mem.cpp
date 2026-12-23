@@ -47,6 +47,29 @@ int main() {
     CHECK(radioHasMemForWifi());
     CHECK(radioHasMemForBle());
 
+    // Regime-A coexistence fix: a menu BLE entry with the WiFi driver still up
+    // must tear WiFi fully down BEFORE the memory gate, even at the mid DMA block
+    // (~31,732 bytes) where WiFi-up + BLE-init resets real hardware. Guards that
+    // the early DMA return can no longer skip the teardown.
+    g_largestDmaBlock = 31732;
+    g_wifiGetModeResult = 0; // WiFi driver up
+    g_wifiMode = WIFI_MODE_STA;
+    g_btStatus = ESP_BT_CONTROLLER_STATUS_IDLE;
+    int stopsBefore = g_wifiStopCalls, deinitsBefore = g_wifiDeinitCalls;
+    (void)radioHasMemForBle();
+    CHECK(g_wifiStopCalls > stopsBefore && g_wifiDeinitCalls > deinitsBefore);
+
+    // Detector (regime B) coexistence preflight is check-only: no WiFi teardown,
+    // refuses below the coexistence block and passes at the fresh-boot level.
+    g_wifiGetModeResult = -1;
+    g_wifiMode = WIFI_MODE_NULL;
+    int stops2 = g_wifiStopCalls;
+    g_largestDmaBlock = 31732;
+    CHECK(!radioHasMemForCoexist());
+    g_largestDmaBlock = 64 * 1024;
+    CHECK(radioHasMemForCoexist());
+    CHECK(g_wifiStopCalls == stops2); // check-only: never tore WiFi down
+
     std::printf("%d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

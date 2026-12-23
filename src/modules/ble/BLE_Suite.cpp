@@ -289,17 +289,8 @@ const FastPairModelInfo fastpair_models[] = {
 //=============================================================================
 
 bool BLEStateManager::initBLE(const String &name, int powerLevel) {
-    if (FORCE_RADIO_TEARDOWN_ON_SWITCH) {
-        if (WiFi.getMode() != WIFI_MODE_NULL || wifiConnected) {
-            if (wifiConnected) {
-                displayWarning("Board with no PSRAM, closing WiFi Stack");
-                vTaskDelay(700 / portTICK_PERIOD_MS);
-            }
-            wifiDisconnect();
-            vTaskDelay(300 / portTICK_PERIOD_MS);
-        }
-    }
-
+    // WiFi teardown before BLE now lives inside radioHasMemForBle()
+    // (radioForceWifiDown), the single teardown mechanism - no call-site guard.
     if (!radioHasMemForBle()) {
         displayError(radioBleLowMemMsg(), true);
         return false;

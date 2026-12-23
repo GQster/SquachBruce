@@ -76,44 +76,74 @@ static inline bool radioHasMemForWifi() {
     return radioLargestDmaBlock() >= RADIO_WIFI_MIN_DMA_BLOCK;
 }
 
+// --- Radio ownership / teardown helpers (two-regime coexistence gate) ---
+
+// WiFi driver initialized? True even when the Arduino mode is NULL but the raw
+// driver is up (e.g. the detector's esp_wifi_init path), so this - not the mode
+// value - is the coexistence predicate.
+static inline bool radioWifiDriverUp() {
+    wifi_mode_t m;
+    return esp_wifi_get_mode(&m) == ESP_OK;
+}
+
+// BLE controller enabled?
+static inline bool radioBleControllerUp() {
+    return esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED;
+}
+
+// Fully tear WiFi down, whoever owns it. Arduino layer first (clears WiFiClass
+// connected/event/config state), then a raw deinit if the driver is still up -
+// which covers the detector's raw esp_wifi_init and the inited-but-mode-NULL
+// corner that wifiDisconnect() alone would skip. esp_wifi_stop() may return
+// ESP_ERR_WIFI_NOT_STARTED in that corner; that is not a failure, so the
+// esp_wifi_get_mode() recheck is the sole verdict. Menu BLE tools call this
+// before init so the two stacks never coexist at low contiguous DMA.
+static inline void radioForceWifiDown() {
+    if (!radioWifiDriverUp()) return;
+    if (WiFi.getMode() != WIFI_MODE_NULL || wifiConnected) {
+        wifiDisconnect(); // disconnect + WiFi.mode(OFF) => esp_wifi_stop + deinit
+        delay(200);
+    }
+    if (radioWifiDriverUp()) { // raw/detector-owned or mode-NULL: still initialized
+        esp_wifi_stop();       // ESP_ERR_WIFI_NOT_STARTED here is fine - ignore
+        esp_wifi_deinit();
+        delay(100);
+    }
+}
+
 static inline bool radioHasMemForBle() {
-    // return true; // uncomment to disable it
-    // Controller already enabled: the host bring-up is a no-op and needs no
-    // new DMA. Without this, a BLE tool that leaves the stack up (the engine
-    // panels do) makes every following BLE tool fail with "Low RAM".
-    if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED) return true;
+    // Controller already enabled: host bring-up is a no-op, needs no new DMA.
+    // (A BLE tool that leaves the stack up must not make the next one refuse.)
+    if (radioBleControllerUp()) return true;
+
+    // Regime A (menu BLE tool): never init BLE while the WiFi driver is live - at
+    // a mid contiguous-DMA level (e.g. 31,732 bytes with WiFi up) the two stacks
+    // coexisting reset the chip. Tear WiFi fully down FIRST, BEFORE the memory
+    // gate, so that block can no longer slip past into a crash. Every caller here
+    // is a menu BLE tool; the detector runs both radios on purpose and uses
+    // radioHasMemForCoexist() instead, never reaching this function.
+    radioForceWifiDown();
     if (radioLargestDmaBlock() >= RADIO_BLE_MIN_DMA_BLOCK) return true;
 
-    // Not enough DMA memory - first hand the SDR bank back to the heap
+    // Tight heap: hand the SDR bank back to the heap and retry.
     sdrBankHeapInit();
     sdrBankReleaseForRadio();
-    if (radioLargestDmaBlock() >= RADIO_BLE_MIN_DMA_BLOCK) {
-        return true;
-    }
+    return radioLargestDmaBlock() >= RADIO_BLE_MIN_DMA_BLOCK;
+}
 
-    // Still not enough - try to free WiFi
-    Serial.println("[RAM] Low contiguous DMA memory for BLE, attempting to free WiFi...");
-
-    // Disconnect WiFi if active
-    if (WiFi.getMode() != WIFI_MODE_NULL || wifiConnected) {
-        wifiDisconnect();
-        delay(200);
-        #ifdef WIFI_DEINIT_ON_DISCONNECT
-        WiFi.mode(WIFI_OFF);
-        #endif
-        delay(300);
-    }
-
-    // Recheck after freeing WiFi
-    if (radioLargestDmaBlock() >= RADIO_BLE_MIN_DMA_BLOCK) {
-        Serial.printf("[RAM] WiFi freed, DMA block: %d bytes\n", radioLargestDmaBlock());
-        return true;
-    }
-
-    // Still not enough - return false, caller shows error
-    Serial.printf("[RAM] Still only %d bytes DMA block, minimum %d needed\n",
-                  radioLargestDmaBlock(), RADIO_BLE_MIN_DMA_BLOCK);
-    return false;
+// Detector (regime B) runs WiFi+BLE concurrently by design; it cannot deinit
+// either, so its entry preflight needs enough contiguous DMA to bring BOTH stacks
+// up in sequence. PLACEHOLDER - UNVALIDATED until opencode's HW dmaLargest numbers
+// land; sized at the pre-fragmentation fresh-boot level where the detector is
+// known to run both today (the WiFi-first-then-BLE crash sits at ~31,732 bytes).
+// Check-only - no teardown; a false is the degraded / pick-swap path, never a
+// crash.
+constexpr size_t RADIO_COEXIST_MIN_DMA_BLOCK = 48 * 1024; // TODO(HW): validate on BOARD A/B
+static inline bool radioHasMemForCoexist() {
+    if (radioLargestDmaBlock() >= RADIO_COEXIST_MIN_DMA_BLOCK) return true;
+    sdrBankHeapInit();
+    sdrBankReleaseForRadio();
+    return radioLargestDmaBlock() >= RADIO_COEXIST_MIN_DMA_BLOCK;
 }
 
 // Human-facing reason the BLE gate refused, tuned to the cause. After radio
