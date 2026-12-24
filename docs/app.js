@@ -484,7 +484,7 @@ function updateAbout(label) {
 }
 
 // ---- tabs ----
-const TABS = ["Detector", "WiFi", "Bluetooth", "RF", "Signal", "Crack", "System", "Terminal", "Flash"];
+const TABS = ["Detector", "Map", "WiFi", "Bluetooth", "RF", "Signal", "Crack", "System", "Terminal", "Flash"];
 const CATEGORIES = ["WiFi", "Bluetooth", "RF"];
 // Main-menu label / submenu title per category tab (firmware: BleMenu
 // is "BLE" in the main menu, "Bluetooth" as a title; RF title is
@@ -594,6 +594,7 @@ function showTab(name) {
         if (s) { s.textContent = "Flasher failed to load: " + e.message; s.className = "bad"; } });
   }
   if (name === "Signal") { updateSignalUi(); renderSignal(); updateSigGraph(); }
+  if (name === "Map") renderMap();
   if (!CATEGORIES.includes(name)) updateAbout(name);
   else if (!menuRunning && !effectiveTool()) updateAbout(name);
   updateNavUi();
@@ -1165,15 +1166,202 @@ function download(name, text, type) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
+const CSV_COLS = ["ts","ev","mac","type","conf","rssi","peak","ch","ble","name","vendor","seen","lat","lon","acc","ridId","ridSource","ridLat","ridLon","ridAltM","ridSpeedMs","ridHeadingDeg","ridOpLat","ridOpLon","ridOperatorId"];
 $("exportJson").onclick = () => download("bruce-history.json", JSON.stringify(history, null, 2), "application/json");
 $("exportCsv").onclick = () => {
-  const cols = ["ts","ev","mac","type","conf","rssi","peak","ch","ble","name","vendor","seen","lat","lon","acc","ridId","ridSource","ridLat","ridLon","ridAltM","ridSpeedMs","ridHeadingDeg","ridOpLat","ridOpLon","ridOperatorId"];
   const esc = v => '"' + String(v === undefined ? "" : v).replace(/"/g, '""') + '"';
   download("bruce-history.csv",
-    cols.join(",") + "\n" + history.map(r => cols.map(c => esc(r[c])).join(",")).join("\n"),
+    CSV_COLS.join(",") + "\n" + history.map(r => CSV_COLS.map(c => esc(r[c])).join(",")).join("\n"),
     "text/csv");
 };
 $("clearHistory").onclick = () => { history.length = 0; statsReset(); renderStats(); };
+
+// ---- Map viewer: one point per MAC, plotted by GPS tag. Tileless (no network,
+// no location leak); data is the live history or a locally-parsed JSON/CSV export. ----
+const MAP_NUM = new Set(["rssi","peak","ch","seen","lat","lon","acc","ridLat","ridLon",
+  "ridAltM","ridSpeedMs","ridHeadingDeg","ridOpLat","ridOpLon"]);
+function parseHistoryJSON(text) {
+  const data = JSON.parse(text);
+  if (!Array.isArray(data)) throw new Error("not a history array");
+  return data;
+}
+function parseCsvLine(line) {              // RFC4180-ish: quoted fields, "" escapes a quote
+  const out = []; let cur = "", q = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (q) {
+      if (c === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; }
+      else cur += c;
+    } else if (c === '"') q = true;
+    else if (c === ",") { out.push(cur); cur = ""; }
+    else cur += c;
+  }
+  out.push(cur);
+  return out;
+}
+function parseHistoryCSV(text) {
+  const lines = text.split(/\r?\n/).filter(l => l.length);
+  if (!lines.length) return [];
+  const header = parseCsvLine(lines[0]);
+  const recs = [];
+  for (let i = 1; i < lines.length; i++) {
+    const f = parseCsvLine(lines[i]); const r = {};
+    header.forEach((h, j) => {
+      const v = f[j] === undefined ? "" : f[j];
+      if (v === "") r[h] = undefined;
+      else if (MAP_NUM.has(h)) { const n = Number(v); r[h] = Number.isNaN(n) ? v : n; }
+      else if (h === "ble") r[h] = v === "true" || v === "1";
+      else r[h] = v;
+    });
+    recs.push(r);
+  }
+  return recs;
+}
+// Collapse detect records to one aggregate per MAC. Position = the GPS fix of the
+// strongest-RSSI tagged detection; MACs never GPS-tagged are counted, not placed.
+function aggregateByMac(records) {
+  const byMac = new Map();
+  for (const r of records || []) {
+    if (r.ev !== "detect" || !r.mac) continue;
+    let a = byMac.get(r.mac);
+    if (!a) { a = { mac: r.mac, types: new Set(), count: 0, name: "", vendor: "",
+      peak: -999, first: r.ts, last: r.ts, lat: undefined, lon: undefined, _posRssi: -Infinity };
+      byMac.set(r.mac, a); }
+    a.count++;
+    if (r.type) a.types.add(r.type);
+    if (r.name && !a.name) a.name = r.name;
+    if (r.vendor && !a.vendor) a.vendor = r.vendor;
+    const rssi = typeof r.rssi === "number" ? r.rssi : -999;
+    const pk = typeof r.peak === "number" ? r.peak : rssi;
+    if (pk > a.peak) a.peak = pk;
+    if (r.ts && r.ts < a.first) a.first = r.ts;
+    if (r.ts && r.ts > a.last) a.last = r.ts;
+    if (typeof r.lat === "number" && typeof r.lon === "number" && rssi > a._posRssi) {
+      a._posRssi = rssi; a.lat = r.lat; a.lon = r.lon;
+    }
+  }
+  const mapped = [], unmapped = [];
+  for (const a of byMac.values()) {
+    a.type = [...a.types].join(",") || "?";
+    (a.lat !== undefined ? mapped : unmapped).push(a);
+  }
+  return { mapped, unmapped, total: byMac.size, noGpsCount: unmapped.length };
+}
+// A projector that fits all points (+ optional extra, e.g. my location) into the
+// canvas with equal x/y scale (geographic aspect preserved via cos(lat)).
+function mapProjection(mapped, w, h, pad = 26, extra = []) {
+  const pts = mapped.concat(extra).filter(p => typeof p.lat === "number");
+  if (!pts.length) return null;
+  let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+  for (const p of pts) { minLat = Math.min(minLat, p.lat); maxLat = Math.max(maxLat, p.lat);
+    minLon = Math.min(minLon, p.lon); maxLon = Math.max(maxLon, p.lon); }
+  const midLat = (minLat + maxLat) / 2;
+  const cos = Math.max(Math.cos(midLat * Math.PI / 180), 1e-6);
+  const geoW = Math.max((maxLon - minLon) * cos, 1e-9), geoH = Math.max(maxLat - minLat, 1e-9);
+  const availW = w - 2 * pad, availH = h - 2 * pad;
+  const scale = Math.min(availW / geoW, availH / geoH);
+  const ox = pad + (availW - geoW * scale) / 2, oy = pad + (availH - geoH * scale) / 2;
+  return (lat, lon) => ({ x: ox + (lon - minLon) * cos * scale, y: oy + (maxLat - lat) * scale });
+}
+let mapRecords = null;      // null = use the live history
+let mapMode = "dots";       // dots | count | heat
+let mapPlaced = [];         // last projected points, for tap hit-testing
+function mapSource() { return mapRecords || history; }
+function confColor(a) {
+  const p = a.peak;
+  return p >= -55 ? "#ff5a3c" : p >= -70 ? "#f6c945" : "#4ade80";  // near / mid / far
+}
+function renderMap() {
+  const cv = $("mapCanvas"); if (!cv || !cv.getContext) return;
+  const ctx = cv.getContext("2d"); const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H); ctx.fillStyle = "#070b10"; ctx.fillRect(0, 0, W, H);
+  const agg = aggregateByMac(mapSource());
+  $("mapSummary").textContent = agg.mapped.length + " device" + (agg.mapped.length === 1 ? "" : "s") +
+    " mapped · " + agg.noGpsCount + " no GPS · " + agg.total + " unique MACs" +
+    (mapRecords ? " (loaded file)" : " (live session)");
+  mapPlaced = [];
+  const proj = mapProjection(agg.mapped, W, H, 26, gpsPos ? [gpsPos] : []);
+  if (!proj) {
+    ctx.fillStyle = "#8b98a5"; ctx.font = "14px sans-serif"; ctx.textAlign = "center";
+    ctx.fillText("No GPS-tagged devices to map.", W / 2, H / 2 - 8);
+    ctx.fillText("Enable GPS on the Detector tab while scanning, or load an export with GPS.", W / 2, H / 2 + 14);
+    return;
+  }
+  mapPlaced = agg.mapped.map(a => { const q = proj(a.lat, a.lon); return { ...a, x: q.x, y: q.y }; });
+  const maxCount = Math.max(1, ...mapPlaced.map(p => p.count));
+  if (mapMode === "heat") {
+    for (const p of mapPlaced) {
+      const t = p.count / maxCount;
+      ctx.globalAlpha = 0.10 + 0.25 * t; ctx.fillStyle = "#ff5a3c";
+      ctx.beginPath(); ctx.arc(p.x, p.y, 16 + 26 * t, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  } else {
+    for (const p of mapPlaced) {
+      const r = 5 + 6 * (p.count / maxCount);
+      ctx.fillStyle = confColor(p);
+      ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#0b0f14"; ctx.lineWidth = 1; ctx.stroke();
+      p._r = r;
+      if (mapMode === "count") {
+        ctx.fillStyle = "#e7edf3"; ctx.font = "11px sans-serif"; ctx.textAlign = "center";
+        ctx.textBaseline = "middle"; ctx.fillText(String(p.count), p.x, p.y - r - 7);
+      }
+    }
+  }
+  if (gpsPos) {                                   // my location: a cyan ring + crosshair
+    const q = proj(gpsPos.lat, gpsPos.lon);
+    ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(q.x - 11, q.y); ctx.lineTo(q.x + 11, q.y);
+    ctx.moveTo(q.x, q.y - 11); ctx.lineTo(q.x, q.y + 11); ctx.stroke();
+  }
+}
+function mapCardFor(p) {
+  $("mapCard").textContent = p.type + " · " + (p.name || p.vendor || p.mac) +
+    " · " + p.count + " ping" + (p.count === 1 ? "" : "s") + " · peak " + p.peak + " dBm" +
+    " · " + p.mac + " · " + p.first + " → " + p.last;
+}
+function mapHandleTap(cx, cy) {                    // nearest dot within a small radius
+  let best = null, bestD = 20 * 20;
+  for (const p of mapPlaced) {
+    const d = (p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy);
+    if (d < bestD) { bestD = d; best = p; }
+  }
+  if (best) mapCardFor(best);
+}
+if ($("mapCanvas")) $("mapCanvas").onclick = e => {
+  const cv = $("mapCanvas"), rect = cv.getBoundingClientRect();
+  mapHandleTap((e.clientX - rect.left) * cv.width / rect.width,
+               (e.clientY - rect.top) * cv.height / rect.height);
+};
+function setMapMode(m) {
+  mapMode = m;
+  setPressed($("mapModeDots"), m === "dots");
+  setPressed($("mapModeCount"), m === "count");
+  setPressed($("mapModeHeat"), m === "heat");
+  renderMap();
+}
+function setMapSource(records, live) {
+  mapRecords = records; setPressed($("mapUseLive"), live); $("mapCard").textContent = "";
+  renderMap();
+}
+function loadMapFile(file, parse) {
+  if (!file) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    try { setMapSource(parse(String(rd.result)), false); }
+    catch (err) { $("mapSummary").textContent = "Couldn't read that file: " + err.message; }
+  };
+  rd.readAsText(file);
+}
+$("mapUseLive").onclick = () => setMapSource(null, true);
+$("mapModeDots").onclick = () => setMapMode("dots");
+$("mapModeCount").onclick = () => setMapMode("count");
+$("mapModeHeat").onclick = () => setMapMode("heat");
+$("mapLoadJson").onchange = e => loadMapFile(e.target.files && e.target.files[0], parseHistoryJSON);
+$("mapLoadCsv").onchange = e => loadMapFile(e.target.files && e.target.files[0], parseHistoryCSV);
+setMapMode("dots"); setPressed($("mapUseLive"), true);
 $("gpsToggle").onchange = e => { updateToggleUi();
   if (e.target.checked) {
     if (!navigator.geolocation) { $("gpsStatus").textContent = "geolocation unavailable"; e.target.checked = false; return; }

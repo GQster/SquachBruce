@@ -40,7 +40,9 @@ const HOOK = `
   openPocket, closePocket, isMobileDevice, revealPocketButton, updatePocketStatus,
   pocketPressDown, pocketPressMove, pocketPressUp, cancelPocketPress,
   get pocketOpen() { return pocketOpen; }, setPocketHoldMs: ms => { pocketHoldMs = ms; },
-  get menuSnap() { return menuSnap; }, get fsCwd() { return fsCwd; }, HISTORY_CAP };`;
+  get menuSnap() { return menuSnap; }, get fsCwd() { return fsCwd; }, HISTORY_CAP,
+  parseHistoryJSON, parseHistoryCSV, aggregateByMac, renderMap, setMapMode, setMapSource,
+  mapHandleTap, get mapMode() { return mapMode; }, get mapPlaced() { return mapPlaced; } };`;
 
 class El {
   constructor(tag, id = "") {
@@ -1442,6 +1444,79 @@ test("offload stats: unique devices vs events labelled separately; cap is 50000"
   // clear resets the incremental aggregates too
   await p.els.clearHistory.click();
   assert.match(p.els.stats.textContent, /No history yet/);
+});
+
+test("map viewer: parse JSON/CSV + aggregate one point per MAC at strongest-RSSI GPS fix", async t => {
+  const p = loadPage(t);
+  const recs = [
+    { ev:"detect", mac:"AA:00", type:"FLOCK", rssi:-70, peak:-65, ts:"T1", lat:42.000, lon:-71.000, name:"F1", vendor:"Flock" },
+    { ev:"detect", mac:"AA:00", type:"FLOCK", rssi:-50, peak:-48, ts:"T2", lat:42.010, lon:-71.010 },
+    { ev:"detect", mac:"BB:11", type:"TILE",  rssi:-80, peak:-78, ts:"T1", lat:42.020, lon:-71.005 },
+    { ev:"detect", mac:"CC:22", type:"SDR",   rssi:-60, peak:-55, ts:"T1" },
+    { ev:"lost",   mac:"AA:00", type:"FLOCK", rssi:-40, peak:-40, ts:"T3", lat:42.0, lon:-71.0 },
+  ];
+  // (compare by JSON string: vm-realm objects have a different prototype than deepEqual expects)
+  assert.equal(JSON.stringify(p.api.parseHistoryJSON(JSON.stringify(recs))), JSON.stringify(recs), "JSON round-trips");
+  assert.throws(() => p.api.parseHistoryJSON('{"not":"an array"}'), "non-array rejected");
+  const agg = p.api.aggregateByMac(recs);
+  assert.equal(agg.total, 3, "3 unique MACs");
+  assert.equal(agg.mapped.length, 2, "AA:00 + BB:11 have GPS");
+  assert.equal(agg.noGpsCount, 1, "CC:22 never GPS-tagged -> counted, not mapped");
+  const aa = agg.mapped.find(a => a.mac === "AA:00");
+  assert.equal(aa.count, 2, "two detects (the lost event is ignored)");
+  assert.equal(aa.lat, 42.010, "position taken from the strongest-RSSI detection");
+  assert.equal(aa.lon, -71.010);
+  assert.equal(aa.peak, -48, "peak = strongest peak across detects");
+  assert.equal(aa.type, "FLOCK");
+  assert.equal(aa.name, "F1");
+  // CSV parse: quoted fields, numeric coercion, ble bool, empty -> undefined, embedded comma
+  const csv = 'ts,ev,mac,type,conf,rssi,peak,ble,name,lat,lon\n' +
+    '"T1","detect","AA:00","FLOCK","high","-70","-65","false","a,b","42","-71"\n' +
+    '"T2","detect","DD:33","SDR","","-60","","true","","",""';
+  const precs = p.api.parseHistoryCSV(csv);
+  assert.equal(precs.length, 2);
+  assert.equal(precs[0].rssi, -70); assert.equal(typeof precs[0].rssi, "number");
+  assert.equal(precs[0].ble, false);
+  assert.equal(precs[0].name, "a,b", "comma inside quotes preserved");
+  assert.equal(precs[0].lat, 42);
+  assert.equal(precs[1].ble, true);
+  assert.equal(precs[1].peak, undefined, "empty field -> undefined");
+  assert.equal(precs[1].conf, undefined);
+});
+
+test("map viewer: renders dots/count/heat, summary counts, tap shows a card", async t => {
+  const p = loadPage(t);
+  const recs = [
+    { ev:"detect", mac:"AA:00", type:"FLOCK", rssi:-50, peak:-48, ts:"T1", lat:42.00, lon:-71.00 },
+    { ev:"detect", mac:"AA:00", type:"FLOCK", rssi:-55, peak:-52, ts:"T2", lat:42.00, lon:-71.00 },
+    { ev:"detect", mac:"BB:11", type:"TILE",  rssi:-80, peak:-78, ts:"T1", lat:42.02, lon:-71.03 },
+    { ev:"detect", mac:"CC:22", type:"SDR",   rssi:-60, peak:-55, ts:"T1" },
+  ];
+  const calls = p.els.mapCanvas.getContext().calls;
+  p.api.showTab("Map");
+  calls.length = 0;
+  p.api.setMapSource(recs, false);                 // renders, current mode = dots
+  assert.match(p.els.mapSummary.textContent, /2 devices mapped/);
+  assert.match(p.els.mapSummary.textContent, /1 no GPS/);
+  assert.match(p.els.mapSummary.textContent, /3 unique MACs/);
+  assert.match(p.els.mapSummary.textContent, /loaded file/);
+  assert.equal(p.api.mapPlaced.length, 2);
+  assert.ok(calls.some(c => c[0] === "arc"), "dots draw arcs");
+  assert.ok(!calls.some(c => c[0] === "fillText"), "dots mode has no count labels");
+  calls.length = 0; p.api.setMapMode("count");
+  assert.equal(p.api.mapMode, "count");
+  assert.ok(calls.some(c => c[0] === "fillText" && String(c[1]) === "2"), "AA:00 labelled with 2 pings");
+  calls.length = 0; p.api.setMapMode("heat");
+  assert.ok(calls.some(c => c[0] === "arc"), "heat draws blobs");
+  assert.ok(!calls.some(c => c[0] === "fillText"), "heat has no count labels");
+  p.api.setMapMode("dots");
+  const pt = p.api.mapPlaced.find(q => q.mac === "AA:00");
+  p.api.mapHandleTap(pt.x, pt.y);
+  assert.match(p.els.mapCard.textContent, /AA:00/);
+  assert.match(p.els.mapCard.textContent, /2 pings/);
+  p.api.setMapSource([], false);                   // empty -> friendly empty state
+  assert.equal(p.api.mapPlaced.length, 0);
+  assert.match(p.els.mapSummary.textContent, /0 devices mapped/);
 });
 
 test("b64 helpers round-trip unicode and binary", async t => {
