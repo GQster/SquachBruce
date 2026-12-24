@@ -108,7 +108,7 @@ class El {
       beginPath: rec("beginPath"), closePath: rec("closePath"),
       moveTo: rec("moveTo"), lineTo: rec("lineTo"), arc: rec("arc"),
       arcTo: rec("arcTo"), ellipse: rec("ellipse"), stroke: rec("stroke"),
-      fill: rec("fill"), fillText: rec("fillText"), drawImage: rec("drawImage"),
+      fill: rec("fill"), fillText: rec("fillText"), strokeText: rec("strokeText"), drawImage: rec("drawImage"),
       save: rec("save"), restore: rec("restore"), clearRect: rec("clearRect") };
     return this._ctx;
   }
@@ -1518,9 +1518,8 @@ test("map viewer: renders dots/count/heat, summary counts, tap shows a card", as
   p.api.openMap();
   calls.length = 0;
   p.api.setMapSource(recs, false);                 // renders, current mode = dots
-  assert.match(p.els.mapSummary.textContent, /2 devices mapped/);
-  assert.match(p.els.mapSummary.textContent, /1 no GPS/);
-  assert.match(p.els.mapSummary.textContent, /3 unique MACs/);
+  assert.match(p.els.mapSummary.textContent, /2 mapped/);
+  assert.match(p.els.mapSummary.textContent, /1 without GPS/);
   assert.match(p.els.mapSummary.textContent, /loaded file/);
   assert.equal(p.api.mapPlaced.length, 2);
   assert.ok(calls.some(c => c[0] === "arc"), "dots draw arcs");
@@ -1528,6 +1527,7 @@ test("map viewer: renders dots/count/heat, summary counts, tap shows a card", as
   calls.length = 0; p.api.setMapMode("count");
   assert.equal(p.api.mapMode, "count");
   assert.ok(calls.some(c => c[0] === "fillText" && String(c[1]) === "2"), "AA:00 labelled with 2 pings");
+  assert.ok(calls.some(c => c[0] === "strokeText" && String(c[1]) === "2"), "count label has a dark halo (visible over tiles)");
   calls.length = 0; p.api.setMapMode("heat");
   assert.ok(calls.some(c => c[0] === "arc"), "heat draws blobs");
   assert.ok(!calls.some(c => c[0] === "fillText"), "heat has no count labels");
@@ -1538,7 +1538,7 @@ test("map viewer: renders dots/count/heat, summary counts, tap shows a card", as
   assert.match(p.els.mapCard.textContent, /2 pings/);
   p.api.setMapSource([], false);                   // empty -> friendly empty state
   assert.equal(p.api.mapPlaced.length, 0);
-  assert.match(p.els.mapSummary.textContent, /0 devices mapped/);
+  assert.match(p.els.mapSummary.textContent, /0 mapped/);
 });
 
 test("map viewer: one upload sniffs JSON vs CSV; dots coloured by type; open/close; street toggle; pan/zoom", async t => {
@@ -1546,6 +1546,9 @@ test("map viewer: one upload sniffs JSON vs CSV; dots coloured by type; open/clo
   // one upload button -> content sniff
   const jsonText = JSON.stringify([{ ev:"detect", mac:"AA:00", type:"FLOCK", rssi:-50, lat:42, lon:-71, ts:"T1" }]);
   const csvText = "ts,ev,mac,type,rssi,lat,lon\n\"T1\",\"detect\",\"BB:11\",\"TILE\",\"-60\",\"42.1\",\"-71.1\"";
+  // layout: a single Load button replaced the split JSON/CSV file inputs; compact header
+  assert.ok(p.els.mapLoadBtn, "single Load button present");
+  assert.ok(!p.els.mapLoadJson && !p.els.mapLoadCsv, "old split JSON/CSV buttons removed");
   assert.equal(p.api.parseHistoryAuto(jsonText).length, 1, "sniffs JSON");
   assert.equal(p.api.parseHistoryAuto("\uFEFF" + jsonText).length, 1, "sniffs JSON past BOM");
   const fromCsv = p.api.parseHistoryAuto(csvText);

@@ -192,10 +192,12 @@
   canvas#huntgraph { width:100%; max-width:100%; height:90px; background:#070b10; border:1px solid #1a2431; border-radius:8px; }
   #mapOverlay { position:fixed; inset:0; z-index:9000; background:#0b0f14; display:flex; flex-direction:column; gap:8px; padding:8px; padding-top:calc(env(safe-area-inset-top,0px) + 8px); overflow:hidden; }
   #mapOverlay[hidden] { display:none; }
-  #mapBar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
-  #mapBar #mapSummary { flex:1 1 140px; min-width:0; }
-  #mapBar #mapClose { margin-left:auto; }
-  #mapCtrls { margin:0; }
+  #mapBar { display:flex; align-items:center; gap:8px; }
+  #mapBar strong { white-space:nowrap; font-size:15px; }
+  #mapBar #mapSummary { flex:1 1 auto; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #mapBar #mapClose { flex:0 0 auto; min-height:38px; padding:7px 13px; }
+  #mapCtrls { margin:0; gap:6px; }
+  #mapCtrls button { min-height:38px; padding:7px 10px; flex:0 1 auto; font-size:14px; }
   #mapOverlay .seg button.state-on { background:var(--green-bright); border-color:#4ade80; color:var(--green-ink); }
   canvas#mapCanvas { flex:1 1 auto; width:100%; min-height:0; background:#070b10; border:1px solid #1a2431; border-radius:8px; touch-action:none; }
   #mapLegend { display:flex; flex-wrap:wrap; gap:4px 12px; }
@@ -443,20 +445,21 @@
 
 <div id="mapOverlay" hidden>
   <div id="mapBar">
-    <strong>🗺 Device map</strong>
+    <strong>🗺 Map</strong>
     <span class="status" id="mapSummary">No data mapped yet.</span>
-    <button id="mapClose" class="iconbtn" data-tip="Close the map and return to the Detector tab.">✕ Close</button>
+    <button id="mapClose" data-tip="Close the map and return to the Detector tab.">✕</button>
   </div>
   <div class="row seg" id="mapCtrls">
-    <button id="mapUseLive" data-tip="Map this session's live detection history.">Live data</button>
-    <label class="field" style="flex-flow:row;align-items:center;gap:6px;min-width:0" data-tip="Load a saved history export (JSON or CSV) and map it — the type is detected automatically. Parsed in this browser; nothing is uploaded.">⬆ Load file<input type="file" id="mapLoadFile" accept=".json,.csv,application/json,text/csv" data-tip="Load a saved history export (JSON or CSV); type auto-detected. Parsed in this browser; nothing is uploaded."></label>
+    <button id="mapUseLive" data-tip="Map this session's live detection history.">Live</button>
+    <button id="mapLoadBtn" data-tip="Load a saved history export (JSON or CSV) and map it — the type is detected automatically. Parsed in this browser; nothing is uploaded.">⬆ Load</button>
+    <input type="file" id="mapLoadFile" accept=".json,.csv,application/json,text/csv" hidden data-tip="Load a saved history export (JSON or CSV); type auto-detected. Parsed in this browser; nothing is uploaded.">
     <button id="mapModeDots" data-tip="One dot per device (MAC), coloured by device type.">Dots</button>
-    <button id="mapModeCount" data-tip="One dot per device, labelled with how many times it pinged.">Dots + count</button>
-    <button id="mapModeHeat" data-tip="Density heatmap — more devices nearby = hotter.">Heatmap</button>
-    <button id="mapStreetToggle" data-tip="Opt-in street-map background from OpenStreetMap. OFF by default: turning it on fetches map tiles over the network, which reveals the area you're viewing to the tile server. Dots and your data never leave this browser.">🗺 Street map: off</button>
+    <button id="mapModeCount" data-tip="One dot per device, labelled with how many times it pinged.">Count</button>
+    <button id="mapModeHeat" data-tip="Density heatmap — more devices nearby = hotter.">Heat</button>
+    <button id="mapStreetToggle" data-tip="Opt-in street-map background from OpenStreetMap. OFF by default: turning it on fetches map tiles over the network, which reveals the area you're viewing to the tile server. Your detection data never leaves this browser.">Street: off</button>
     <button id="mapZoomOut" data-tip="Zoom out.">－</button>
     <button id="mapZoomIn" data-tip="Zoom in.">＋</button>
-    <button id="mapReset" data-tip="Reset the view to fit all mapped devices.">Reset view</button>
+    <button id="mapReset" data-tip="Reset the view to fit all mapped devices.">Reset</button>
   </div>
   <canvas id="mapCanvas" width="800" height="460" data-tip="One point per unique device (MAC), placed at the GPS fix of its strongest detection, coloured by type. Drag to pan, wheel/pinch or ＋/－ to zoom, tap a dot for details."></canvas>
   <div class="status" id="mapLegend"></div>

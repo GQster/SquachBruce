@@ -1348,14 +1348,15 @@ function drawMapTiles(ctx, W, H) {   // only when the user opts into the street 
 }
 function renderMap() {
   const cv = $("mapCanvas"); if (!cv || !cv.getContext) return;
+  resizeMapCanvas();                               // keep the backing store == display size (crisp zoom)
   const ctx = cv.getContext("2d"); const [W, H] = mapCanvasSize();
   const agg = aggregateByMac(mapSource());
   if (!mapView) mapFit(agg.mapped.concat(gpsPos ? [gpsPos] : []));
   ctx.clearRect(0, 0, W, H); ctx.fillStyle = "#070b10"; ctx.fillRect(0, 0, W, H);
   if ($("mapSummary")) $("mapSummary").textContent =
-    agg.mapped.length + " device" + (agg.mapped.length === 1 ? "" : "s") +
-    " mapped · " + agg.noGpsCount + " no GPS · " + agg.total + " unique MACs" +
-    (mapRecords ? " (loaded file)" : " (live session)");
+    agg.mapped.length + " mapped" +
+    (agg.noGpsCount ? " · " + agg.noGpsCount + " without GPS" : "") +
+    (mapRecords ? " · loaded file" : " · live");
   if (mapStreet) drawMapTiles(ctx, W, H);
   mapPlaced = agg.mapped.map(a => { const q = mapProject(a.lat, a.lon); return { ...a, x: q.x, y: q.y }; });
   if (!agg.mapped.length) {
@@ -1379,8 +1380,10 @@ function renderMap() {
       ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
       ctx.strokeStyle = "#0b0f14"; ctx.lineWidth = 1; ctx.stroke();
       if (mapMode === "count") {
-        ctx.fillStyle = "#e7edf3"; ctx.font = "11px sans-serif"; ctx.textAlign = "center";
-        ctx.textBaseline = "middle"; ctx.fillText(String(p.count), p.x, p.y - r - 7);
+        ctx.font = "11px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.lineWidth = 3; ctx.strokeStyle = "#0b0f14";   // dark halo so it reads over street tiles
+        ctx.strokeText(String(p.count), p.x, p.y - r - 7);
+        ctx.fillStyle = "#e7edf3"; ctx.fillText(String(p.count), p.x, p.y - r - 7);
       }
     }
   }
@@ -1432,7 +1435,7 @@ function setMapSource(records, live) {
 function setMapStreet(on) {
   mapStreet = on;
   const b = $("mapStreetToggle");
-  if (b) { b.textContent = "🗺 Street map: " + (on ? "on" : "off"); setPressed(b, on); }
+  if (b) { b.textContent = "Street: " + (on ? "on" : "off"); setPressed(b, on); }
   renderMap();
 }
 // One upload button: sniff JSON (starts with [ or {) vs CSV. All parsed in-browser.
@@ -1471,6 +1474,7 @@ $("mapStreetToggle").onclick = () => setMapStreet(!mapStreet);
 $("mapZoomIn").onclick = () => mapZoomAt(1);
 $("mapZoomOut").onclick = () => mapZoomAt(-1);
 $("mapReset").onclick = () => { mapView = null; renderMap(); };
+if ($("mapLoadBtn")) $("mapLoadBtn").onclick = () => $("mapLoadFile").click();
 $("mapLoadFile").onchange = e => loadMapFile(e.target.files && e.target.files[0]);
 // Pointer: drag to pan, two-finger pinch to zoom, a tap (little movement) hit-tests.
 (function mapPointerSetup() {
