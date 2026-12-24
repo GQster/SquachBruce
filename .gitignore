@@ -26,3 +26,14 @@ lib/mquickjs_headers/mqjs_stdlib_generator.exe
 .ai
 __pycache__/
 *.pyc
+
+# Untracked local HW/page probe + diagnostic scripts (kept for testing, never committed).
+# Targeted to probe naming so the committed tests/sim/ suite stays tracked.
+tests/sim/probe_*.py
+tests/sim/claude_cells*.py
+tests/sim/wifite_*.py
+tests/sim/validate_*.py
+tests/sim/blemem.py
+tests/sim/capture_screen.py
+tests/sim/domtext.py
+tests/sim/*.ps1
