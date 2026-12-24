@@ -527,6 +527,7 @@ function inCategory(cat) {
 // is stopped first. Already inside the category: leave it alone.
 function goCategory(cat, forceRoot) {
   if (!connectedNow()) return;
+  replayTarget = null;   // a tab switch / Home supersedes any in-flight Back-landing replay
   if (!forceRoot && inCategory(cat) && !pendingCategory) {
     send("menu get"); send("tool status"); return;
   }
@@ -559,6 +560,47 @@ function advanceCategoryNav(j) {
   const item = (j.options || []).find(o => o.label === CAT_MENU[cat].label);
   if (item) send("menu select " + item.n + " " + j.seq);
   else pendingCategory = "";
+}
+// Does a live menu title correspond to a recorded path step? (category-aware: RF's
+// root title carries a suffix, so compare by category there, exact title otherwise.)
+function titleIsPathStep(target, title) {
+  if (isMainMenuLabel(target)) return isMainMenuLabel(title);
+  const tc = categoryOfTitle(target);
+  if (tc) return categoryOfTitle(title) === tc;
+  return String(title || "").trim() === String(target || "").trim();
+}
+// Arm a Back-landing replay. The real firmware's loopOptions pops ALL the way to the
+// Main Menu when a tool exits (HW-confirmed), so to land Back on the submenu a tool was
+// launched from (e.g. WiFi > Wifi Atks > Karma), we must walk the board back down that
+// recorded chain. Only arm when the chain starts at the real Main Menu and is deeper
+// than a category root -- the plain category re-entry (advanceCategoryNav) already covers
+// the shallow case, and the demo board never emits a "Main Menu" title, so its tests are
+// untouched.
+function armReplay() {
+  pendingCategory = "";
+  replayTarget = (CATEGORIES.includes(currentTab) && launchNavPath.length >= 3 &&
+    isMainMenuLabel(launchNavPath[0])) ? [...launchNavPath] : null;
+}
+// Drive one step of the replay against a fresh active snapshot: find how deep we are on
+// the target chain and `menu select` the item that opens the next step. Returns true
+// while the replay owns this snapshot (so the plain category re-entry stands down).
+// Guards: arrived -> done; fell off the recorded path, or the next item is gone after a
+// reshape -> give up and leave the board on the valid menu it's on (never a dead/tool
+// state, never the raw Main Menu once category re-entry takes over).
+function advanceReplay(j) {
+  if (!replayTarget) return false;
+  if (!j || !j.active) return true;   // own transient dispatch frames (shown as "waiting")
+  let depth = -1;
+  for (let i = 0; i < replayTarget.length; i++)
+    if (titleIsPathStep(replayTarget[i], j.title)) depth = i;
+  if (depth === replayTarget.length - 1) { replayTarget = null; return true; }  // arrived
+  if (depth < 0) { replayTarget = null; return false; }  // off the path -> category re-entry copes
+  const nextTitle = replayTarget[depth + 1];
+  const cat = categoryOfTitle(nextTitle);
+  const wantLabel = cat ? CAT_MENU[cat].label : nextTitle;
+  const item = (j.options || []).find(o => o.label === wantLabel && o.enabled);
+  if (item) { send("menu select " + item.n + " " + j.seq); return true; }
+  replayTarget = null; return false;   // item gone (reshape): stop on this valid menu
 }
 function showTab(name) {
   currentTab = name;
@@ -1573,6 +1615,8 @@ function drawHuntGraph() {
 let menuSnap = null;
 let menuRunning = "";
 let navPath = [];   // menu titles from Main Menu to current parent menu
+let launchNavPath = [];   // navPath snapshot captured when a tool was launched (its parent chain)
+let replayTarget = null;  // title chain to walk the board back down after a tool exits
 const isMainMenuLabel = label => String(label || "").trim().toLowerCase() === "main menu";
 const isBackLabel = label => String(label || "").trim().toLowerCase() === "back";
 const isFilesLabel = label => String(label || "").trim().toLowerCase() === "files";
@@ -1632,6 +1676,9 @@ function navMode() {
   // RC-A: an active (tappable) menu always wins over a stray `running`, so the
   // purple screen mirror is never shown while a usable menu is available.
   if (menuSnap && menuSnap.active) return "menu";
+  // Walking the board back down to a submenu after a tool exit: transient dispatch
+  // frames between the descent selects wait, never flash the purple mirror.
+  if (replayTarget) return "waiting";
   // A pending panel launch (tool started, first frame not in yet) waits, never purple.
   if (pendingPanel && Date.now() < pendingPanelUntil) return "waiting";
   // A running-no-active state shows as "waiting" (keeps the prior rows, watchdog re-polls)
@@ -1714,7 +1761,7 @@ function renderMenu(j) {
   // RC-A: treat `running` as a real native tool only when there is no active
   // menu and it is not a category entry label (a transient dispatch frame).
   menuRunning = (j.active || CATEGORY_MENU_LABELS.has(j.running)) ? "" : (j.running || "");
-  if (menuRunning && !demoBoard) armNativeConfirm(); else clearNativeConfirm();
+  if (menuRunning && !demoBoard && !replayTarget) armNativeConfirm(); else clearNativeConfirm();
   if (j.active) trackNavPath(j.title);
   else if (!navPath.length && j.title) trackNavPath(j.title);
   const list = $("menuList");
@@ -1751,7 +1798,7 @@ function renderMenu(j) {
     // this snapshot -- the retry's own snapshot follows immediately.
     if (again) send("menu select " + again.n + " " + j.seq);
   }
-  advanceCategoryNav(j);
+  if (!advanceReplay(j)) advanceCategoryNav(j);
   updateNavUi();
 }
 $("menuRefresh").onclick = () => send("menu get");
@@ -1763,9 +1810,11 @@ $("navBack").onclick = () => {
   // category, so Back never strands you on the raw main menu or a tool.
   const mode = navMode();
   // Back during a pending panel launch aborts the tool that's starting up.
-  if (pendingPanel) { clearPendingPanel(); send("tool stop"); updateNavUi(); return; }
-  if (mode === "tool") send("tool stop");
-  else if (mode === "native") send("menu home");
+  if (pendingPanel) { clearPendingPanel(); armReplay(); send("tool stop"); updateNavUi(); return; }
+  // Exiting a tool: the board unwinds to the Main Menu, so arm the replay that walks it
+  // back down to the submenu the tool was launched from (Back-landing).
+  if (mode === "tool") { armReplay(); send("tool stop"); }
+  else if (mode === "native") { armReplay(); send("menu home"); }
   else send("menu back");
 };
 $("navHome").onclick = () => {
@@ -2037,6 +2086,7 @@ let toolStartErr = "";   // last `tool start` failure, surfaced in the menu stat
 // confirm, everything else a normal seq-guarded `menu select`.
 function launchMenuItem(label, n, seq) {
   toolStartErr = "";
+  launchNavPath = [...navPath];   // remember the menu this tool was launched from (Back-landing)
   const eng = MENU_ENGINE_PANELS[label];
   if (eng) {
     // P2: run the engine, then pull tool status so a refusal (e.g. low RAM, or
@@ -2074,9 +2124,10 @@ function resetScreenToolUi() {
   screenState.lines = [];
   toolState.tool = ""; toolState.running = false; toolState.hint = "";
   toolState.data = {}; waterfallRows = 0; menuRunning = ""; navPath = [];
+  launchNavPath = []; replayTarget = null;   // stale-path guard across disconnect/reset
   renderScreenText();
 }
-$("toolStop").onclick = () => send("tool stop");
+$("toolStop").onclick = () => { armReplay(); send("tool stop"); };
 // WiFite panel actions (tool set select|attack|pin|rescan|stop).
 $("wfRescan").onclick = () => send("tool set rescan");
 $("wfStop").onclick = () => send("tool set stop");

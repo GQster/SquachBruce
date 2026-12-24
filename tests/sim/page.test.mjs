@@ -36,6 +36,9 @@ const HOOK = `
   get serialPort() { return serialPort; },
   get transportKind() { return transportKind; },
   transportCandidates, isAndroidPlatform, launchMenuItem,
+  trackNavPath, advanceReplay, armReplay,
+  get navPath() { return navPath; }, get launchNavPath() { return launchNavPath; },
+  get replayTarget() { return replayTarget; }, navMode,
   get MENU_ENGINE_PANELS() { return MENU_ENGINE_PANELS; },
   openPocket, closePocket, isMobileDevice, revealPocketButton, updatePocketStatus,
   pocketPressDown, pocketPressMove, pocketPressUp, cancelPocketPress,
@@ -2104,6 +2107,73 @@ test("karma: launching a panel tool suppresses the purple mirror through setup u
     mode: "PASSIVE", channel: 1 }) + "\n");
   assert.equal(p.els.toolPanelKarma.style.display, "block");
   assert.equal(p.els.navScreen.style.display, "none");
+});
+
+test("back-landing: Back walks the board down to the launch submenu after a tool exits (navPath replay)", async t => {
+  const p = await connected(t);
+  p.api.showTab("WiFi"); await tick();
+  // Real-firmware launch chain: Main Menu > WiFi > Wifi Atks, where Karma is tapped.
+  p.api.trackNavPath("Main Menu"); p.api.trackNavPath("WiFi"); p.api.trackNavPath("Wifi Atks");
+  assert.equal(JSON.stringify(p.api.navPath), JSON.stringify(["Main Menu", "WiFi", "Wifi Atks"]));
+  p.device.sent.length = 0;
+  p.api.launchMenuItem("Karma Attack", 3, 7);
+  assert.equal(JSON.stringify(p.api.launchNavPath), JSON.stringify(["Main Menu", "WiFi", "Wifi Atks"]), "launch parent recorded");
+  await p.feed(JSON.stringify({ ev: "tool", tool: "karma", running: true, mode: "PASSIVE", channel: 1 }) + "\n");
+  p.device.sent.length = 0;
+  // Back stops the tool AND arms the replay (the board will unwind to Main Menu).
+  await p.els.navBack.click(); await tick();
+  assert.ok(p.device.sentText().includes("tool stop\n"), "Back stops the tool");
+  assert.equal(JSON.stringify(p.api.replayTarget), JSON.stringify(["Main Menu", "WiFi", "Wifi Atks"]), "replay armed to the launch chain");
+  await p.feed(JSON.stringify({ ok: true, cmd: "tool.stop", tool: "none", running: false, stopped: "karma" }) + "\n");
+  // Firmware homes to the Main Menu (HW-confirmed) -> replay descends into WiFi.
+  p.device.sent.length = 0;
+  await p.feed(JSON.stringify({ ev: "menu", seq: 20, type: 0, active: true, title: "Main Menu",
+    index: 0, options: [{ n: 0, label: "WiFi", enabled: true }, { n: 1, label: "BLE", enabled: true }] }) + "\n");
+  assert.deepEqual(p.device.sentText(), ["menu select 0 20\n"], "descends into WiFi");
+  assert.equal(p.els.navScreen.style.display, "none", "no purple mirror while replaying");
+  // WiFi menu arrives -> descend into Wifi Atks.
+  p.device.sent.length = 0;
+  await p.feed(JSON.stringify({ ev: "menu", seq: 21, type: 0, active: true, title: "WiFi",
+    index: 0, options: [{ n: 2, label: "Wifi Atks", enabled: true }, { n: 0, label: "WiFi AP", enabled: true }] }) + "\n");
+  assert.deepEqual(p.device.sentText(), ["menu select 2 21\n"], "descends into Wifi Atks");
+  // Wifi Atks arrives -> replay complete; we land here, not the raw WiFi root or Main Menu.
+  p.device.sent.length = 0;
+  await p.feed(JSON.stringify({ ev: "menu", seq: 22, type: 0, active: true, title: "Wifi Atks",
+    index: 0, options: [{ n: 1, label: "Karma Attack", enabled: true }, { n: 5, label: "Main Menu", enabled: true }] }) + "\n");
+  assert.equal(p.api.replayTarget, null, "replay done");
+  assert.equal(p.api.menuSnap.title, "Wifi Atks", "Back landed on the launch submenu");
+  assert.deepEqual(p.device.sentText(), [], "no further navigation once landed");
+});
+
+test("back-landing: a reshaped path stops the replay on a valid menu, never dead/Main Menu", async t => {
+  const p = await connected(t);
+  p.api.showTab("WiFi"); await tick();
+  p.api.trackNavPath("Main Menu"); p.api.trackNavPath("WiFi"); p.api.trackNavPath("Wifi Atks");
+  p.api.launchMenuItem("Karma Attack", 3, 7);
+  await p.feed(JSON.stringify({ ev: "tool", tool: "karma", running: true, mode: "PASSIVE", channel: 1 }) + "\n");
+  await p.els.navBack.click(); await tick();
+  await p.feed(JSON.stringify({ ok: true, cmd: "tool.stop", running: false, stopped: "karma" }) + "\n");
+  assert.ok(p.api.replayTarget, "armed");
+  await p.feed(JSON.stringify({ ev: "menu", seq: 30, type: 0, active: true, title: "Main Menu",
+    index: 0, options: [{ n: 0, label: "WiFi", enabled: true }] }) + "\n");   // -> selects WiFi
+  p.device.sent.length = 0;
+  // WiFi no longer lists "Wifi Atks" (reshaped/firmware changed) -> replay gives up here.
+  await p.feed(JSON.stringify({ ev: "menu", seq: 31, type: 0, active: true, title: "WiFi",
+    index: 0, options: [{ n: 0, label: "WiFi AP", enabled: true }] }) + "\n");
+  assert.equal(p.api.replayTarget, null, "replay gave up");
+  assert.deepEqual(p.device.sentText(), [], "no select into a missing submenu");
+  assert.equal(p.api.menuSnap.title, "WiFi", "left on the category root, a valid menu");
+});
+
+test("back-landing: stays dormant for a shallow launch (demo-style path without Main Menu)", async t => {
+  const p = await connected(t);
+  p.api.showTab("WiFi"); await tick();
+  // A path that doesn't start at the real Main Menu (e.g. demo board) must NOT arm replay.
+  p.api.trackNavPath("WiFi"); p.api.trackNavPath("Wifi Atks");
+  p.api.launchMenuItem("Karma Attack", 3, 7);
+  await p.feed(JSON.stringify({ ev: "tool", tool: "karma", running: true, mode: "PASSIVE", channel: 1 }) + "\n");
+  await p.els.navBack.click(); await tick();
+  assert.equal(p.api.replayTarget, null, "no replay without a Main Menu-rooted chain");
 });
 
 test("tool replies: status/start arbitration + hint, error surfaced", async t => {
