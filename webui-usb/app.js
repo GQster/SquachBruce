@@ -1299,6 +1299,35 @@ const MAP_CAT_COLOR = {
   "Attacks": "#ef4444", "Glasses/Audio": "#22d3ee", "Beacons": "#84cc16", "Other": "#9aa6b2" };
 function typeCat(type) { return TYPE_TO_CAT[String(type || "").toUpperCase().split(",")[0]] || "Other"; }
 function typeColor(type) { return MAP_CAT_COLOR[typeCat(type)] || MAP_CAT_COLOR.Other; }
+// Heatmap colour scale: dark blue (1 ping) -> blue -> cyan -> green -> yellow -> orange ->
+// red (busiest), on a log scale since ping counts span ~1-160. heatT() maps a count to 0..1.
+const HEAT_STOPS = [
+  [0.00, [10, 32, 96]],    // dark blue = 1 ping
+  [0.22, [30, 110, 240]],  // blue
+  [0.42, [34, 211, 238]],  // cyan
+  [0.58, [34, 197, 94]],   // green
+  [0.74, [234, 179, 8]],   // yellow
+  [0.88, [249, 115, 22]],  // orange
+  [1.00, [239, 68, 68]]];  // red = busiest
+function heatT(count, maxCount) {
+  return Math.log(Math.max(1, count)) / Math.log(Math.max(2, maxCount));
+}
+function heatColor(t) {
+  t = Math.max(0, Math.min(1, t));
+  for (let i = 1; i < HEAT_STOPS.length; i++) {
+    if (t <= HEAT_STOPS[i][0]) {
+      const [s0, c0] = HEAT_STOPS[i - 1], [s1, c1] = HEAT_STOPS[i];
+      const f = s1 === s0 ? 0 : (t - s0) / (s1 - s0);
+      const ch = k => Math.round(c0[k] + (c1[k] - c0[k]) * f);
+      return "rgb(" + ch(0) + "," + ch(1) + "," + ch(2) + ")";
+    }
+  }
+  return "rgb(239,68,68)";
+}
+function heatGradientCss() {
+  return "linear-gradient(to right," + HEAT_STOPS.map(s =>
+    "rgb(" + s[1][0] + "," + s[1][1] + "," + s[1][2] + ") " + Math.round(s[0] * 100) + "%").join(",") + ")";
+}
 
 // Web Mercator world pixels (tile size 256, continuous zoom) so the dots and the
 // opt-in OpenStreetMap tile layer share one coordinate system for pan/zoom.
@@ -1414,9 +1443,9 @@ function renderMap() {
   const maxCount = Math.max(1, ...mapPlaced.map(p => p.count));
   if (mapMode === "heat") {
     for (const p of mapPlaced) {
-      const t = p.count / maxCount;
-      ctx.globalAlpha = 0.10 + 0.25 * t; ctx.fillStyle = "#ff5a3c";
-      ctx.beginPath(); ctx.arc(p.x, p.y, 16 + 26 * t, 0, Math.PI * 2); ctx.fill();
+      const t = heatT(p.count, maxCount);           // log-scaled: 1 ping -> 0 (dark blue), max -> 1 (red)
+      ctx.globalAlpha = 0.55; ctx.fillStyle = heatColor(t);
+      ctx.beginPath(); ctx.arc(p.x, p.y, 14 + 20 * t, 0, Math.PI * 2); ctx.fill();
     }
     ctx.globalAlpha = 1;
   } else {
@@ -1448,7 +1477,14 @@ function renderMap() {
 }
 function renderMapLegend(mapped) {
   const el = $("mapLegend"); if (!el) return;
-  if (mapMode === "heat" || !mapped.length) { el.innerHTML = ""; return; }
+  if (!mapped.length) { el.innerHTML = ""; return; }
+  if (mapMode === "heat") {                          // gradient bar, 1 ping .. busiest
+    const maxCount = Math.max(1, ...mapped.map(p => p.count || 1));
+    el.innerHTML = '<span class="lg">1 ping</span>' +
+      '<i class="heatbar" style="background:' + heatGradientCss() + '"></i>' +
+      '<span class="lg">' + maxCount + " ping" + (maxCount === 1 ? "" : "s") + "</span>";
+    return;
+  }
   const cats = [...new Set(mapped.map(p => typeCat(p.type)))];
   el.innerHTML = cats.map(c =>
     '<span class="lg"><i class="sw" style="background:' + MAP_CAT_COLOR[c] + '"></i>' + c + "</span>").join("");

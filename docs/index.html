@@ -203,6 +203,7 @@
   #mapLegend { display:flex; flex-wrap:wrap; gap:4px 12px; }
   #mapLegend span.lg { display:inline-flex; align-items:center; gap:5px; }
   #mapLegend i.sw { width:11px; height:11px; border-radius:50%; display:inline-block; }
+  #mapLegend i.heatbar { width:120px; height:11px; border-radius:3px; display:inline-block; flex:0 0 auto; }
   #mapAbout { border:1px solid #1f2937; border-radius:8px; padding:2px 10px; }
   #mapAbout > summary { cursor:pointer; min-height:36px; display:flex; align-items:center; }
   /* Detector: collapsible hunt, type-filter chips, alert-rule pills. */
@@ -455,7 +456,7 @@
     <input type="file" id="mapLoadFile" accept=".json,.csv,application/json,text/csv" hidden data-tip="Load a saved history export (JSON or CSV); type auto-detected. Parsed in this browser; nothing is uploaded.">
     <button id="mapModeDots" data-tip="One dot per device (MAC), coloured by device type.">Dots</button>
     <button id="mapModeCount" data-tip="One dot per device, labelled with how many times it pinged.">Count</button>
-    <button id="mapModeHeat" data-tip="Density heatmap — more devices nearby = hotter.">Heat</button>
+    <button id="mapModeHeat" data-tip="Heatmap — each spot coloured by its ping count on a log scale: dark blue = 1 ping, up through cyan/green/yellow to red for the busiest.">Heat</button>
     <button id="mapStreetToggle" data-tip="Opt-in street-map background from OpenStreetMap. OFF by default: turning it on fetches map tiles over the network, which reveals the area you're viewing to the tile server. Your detection data never leaves this browser.">Street: off</button>
     <button id="mapZoomOut" data-tip="Zoom out.">－</button>
     <button id="mapZoomIn" data-tip="Zoom in.">＋</button>
@@ -469,7 +470,7 @@
     <div class="status" style="font-size:13px; line-height:1.5">
       <p><b>What it shows.</b> One point per unique device (by MAC), placed at the GPS fix of its <i>strongest</i> detection. Devices that were never GPS-tagged are counted in the summary but can't be plotted. To get positions, turn on <b>GPS-tag detections</b> on the Detector tab while scanning, or load an export whose rows have GPS.</p>
       <p><b>Data source.</b> <b>Live data</b> maps this session's history. <b>Load file</b> opens a saved JSON or CSV export (type auto-detected) and maps that instead — parsed entirely in this browser.</p>
-      <p><b>View modes.</b> <b>Dots</b> = one dot per device, coloured by type (see legend). <b>Dots + count</b> adds each device's ping count. <b>Heatmap</b> shades areas by how many devices are nearby (hotter = more).</p>
+      <p><b>View modes.</b> <b>Dots</b> = one dot per device, coloured by type (see legend). <b>Dots + count</b> adds each device's ping count. <b>Heatmap</b> colours each spot by its ping count on a log scale — dark blue = 1 ping, up through cyan, green and yellow to red for the busiest (the legend shows 1 → the max).</p>
       <p><b>Interaction.</b> Drag to pan, mouse-wheel or pinch to zoom, or use ＋ / － and <b>Reset view</b>. Tap a dot for its MAC, type, ping count, peak signal and first/last time.</p>
       <p><b>Street map (opt-in).</b> Off by default. The map is <b>tileless</b> — positions are computed here and nothing is uploaded, so your location isn't leaked. Turning <b>Street map</b> on fetches background tiles from OpenStreetMap, which reveals the area you're viewing to that tile server and needs a network connection; your detection data still never leaves the browser. Map tiles © OpenStreetMap contributors.</p>
     </div>

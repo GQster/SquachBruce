@@ -45,7 +45,7 @@ const HOOK = `
   get pocketOpen() { return pocketOpen; }, setPocketHoldMs: ms => { pocketHoldMs = ms; },
   get menuSnap() { return menuSnap; }, get fsCwd() { return fsCwd; }, HISTORY_CAP,
   parseHistoryJSON, parseHistoryCSV, parseHistoryAuto, aggregateByMac, renderMap, setMapMode,
-  setMapSource, setMapStreet, openMap, closeMap, mapTapAt, mapZoomAt, mapPanBy, typeColor,
+  setMapSource, setMapStreet, openMap, closeMap, mapTapAt, mapZoomAt, mapPanBy, typeColor, heatColor, heatT,
   get mapMode() { return mapMode; }, get mapPlaced() { return mapPlaced; },
   get mapStreet() { return mapStreet; }, get mapView() { return mapView; } };`;
 
@@ -1544,6 +1544,31 @@ test("map viewer: renders dots/count/heat, summary counts, tap shows a card", as
   assert.match(p.els.mapSummary.textContent, /0 mapped/);
 });
 
+test("map heatmap: ping count drives a dark-blue→red log gradient (not all red)", async t => {
+  const p = loadPage(t);
+  // Scale endpoints: 0 = dark blue, 1 = red.
+  assert.equal(p.api.heatColor(0), "rgb(10,32,96)", "0 maps to dark blue");
+  assert.equal(p.api.heatColor(1), "rgb(239,68,68)", "1 maps to red");
+  // A lone 1-ping device is blue regardless of the max (the old bug painted everything red).
+  assert.equal(p.api.heatT(1, 1), 0, "1 of 1 -> 0 (dark blue)");
+  assert.equal(p.api.heatT(1, 163), 0, "1 ping is the blue anchor");
+  assert.ok(Math.abs(p.api.heatT(163, 163) - 1) < 1e-9, "the busiest -> 1 (red)");
+  const mid = p.api.heatT(13, 163);
+  assert.ok(mid > 0.1 && mid < 0.9, "a mid count lands mid-scale, not pinned at red");
+  assert.notEqual(p.api.heatColor(mid), "rgb(239,68,68)", "mid density is not red");
+  // Heat legend: a gradient bar labelled 1 .. max.
+  const recs = [
+    { ev:"detect", mac:"AA", type:"FLOCK", rssi:-50, ts:"T1", lat:42.00, lon:-71.00 },
+    { ev:"detect", mac:"AA", type:"FLOCK", rssi:-40, ts:"T2", lat:42.00, lon:-71.00 },
+    { ev:"detect", mac:"BB", type:"TILE",  rssi:-60, ts:"T3", lat:42.01, lon:-71.01 },
+  ];
+  p.api.openMap(); p.api.setMapSource(recs, false); p.api.setMapMode("heat");
+  assert.match(p.els.mapLegend.innerHTML, /heatbar/, "heat legend shows a gradient bar");
+  assert.match(p.els.mapLegend.innerHTML, /linear-gradient/, "gradient css present");
+  assert.match(p.els.mapLegend.innerHTML, /1 ping/);
+  assert.match(p.els.mapLegend.innerHTML, /2 pings/, "max-ping label");
+});
+
 test("map viewer: one upload sniffs JSON vs CSV; dots coloured by type; open/close; street toggle; pan/zoom", async t => {
   const p = loadPage(t);
   // one upload button -> content sniff
@@ -1570,7 +1595,7 @@ test("map viewer: one upload sniffs JSON vs CSV; dots coloured by type; open/clo
   ], false);
   assert.match(p.els.mapLegend.innerHTML, /Flock/);
   assert.match(p.els.mapLegend.innerHTML, /Tags/);
-  p.api.setMapMode("heat"); assert.equal(p.els.mapLegend.innerHTML, "", "no legend in heat mode");
+  p.api.setMapMode("heat"); assert.match(p.els.mapLegend.innerHTML, /heatbar/, "heat mode shows a gradient legend");
   p.api.setMapMode("dots");
   // street-map opt-in toggle (tiles are not fetched in the headless test env)
   p.api.setMapStreet(true);  assert.equal(p.api.mapStreet, true); assert.match(p.els.mapStreetToggle.textContent, /on/);
