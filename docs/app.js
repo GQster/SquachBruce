@@ -606,6 +606,41 @@ let transportKind = null; // "webusb" | "webserial" | null
 let connectionSeq = 0;    // stale read loops must not clear a newer connection
 const detections = new Map(); // mac+type -> detection
 const history = [];           // phone-side detection history (offload)
+const HISTORY_CAP = 50000;    // oldest record drops past this (history.shift)
+// Running stats, kept O(1) per event so renderStats stays cheap at HISTORY_CAP:
+// recomputing over every retained record on each detect would stutter the phone.
+// Only "detect" records count (not "lost"). Events count repeats; unique counts
+// distinct mac|type still in the retained window.
+const statType = {};          // type -> detect events (with repeats)
+const statTypeUniq = {};      // type -> distinct mac|type count
+const statConf = {};          // conf -> detect events
+const statKey = {};           // "mac|type" -> refcount in the window
+let statEvents = 0;           // total detect events retained
+let statUniq = 0;             // distinct mac|type retained
+function statsAdd(rec) {
+  if (rec.ev !== "detect") return;
+  statEvents++;
+  statType[rec.type] = (statType[rec.type] || 0) + 1;
+  statConf[rec.conf] = (statConf[rec.conf] || 0) + 1;
+  const k = rec.mac + "|" + rec.type;
+  statKey[k] = (statKey[k] || 0) + 1;
+  if (statKey[k] === 1) { statUniq++; statTypeUniq[rec.type] = (statTypeUniq[rec.type] || 0) + 1; }
+}
+function statsRemove(rec) {
+  if (rec.ev !== "detect") return;
+  statEvents--;
+  if ((statType[rec.type] -= 1) <= 0) delete statType[rec.type];
+  if ((statConf[rec.conf] -= 1) <= 0) delete statConf[rec.conf];
+  const k = rec.mac + "|" + rec.type;
+  if ((statKey[k] -= 1) <= 0) {
+    delete statKey[k]; statUniq--;
+    if ((statTypeUniq[rec.type] -= 1) <= 0) delete statTypeUniq[rec.type];
+  }
+}
+function statsReset() {
+  for (const o of [statType, statTypeUniq, statConf, statKey]) for (const k in o) delete o[k];
+  statEvents = 0; statUniq = 0;
+}
 const huntPoints = [];        // {t, rssi} for the hunt graph
 let gpsPos = null, gpsWatch = null;
 const pending = new Map();    // cmd -> [resolve] for request/reply flows
@@ -1097,8 +1132,8 @@ function recordHistory(ev, d) {
     rec.ridOperatorId = d.rid.operatorId || "";
   }
   if ($("gpsToggle").checked && gpsPos) { rec.lat = gpsPos.lat; rec.lon = gpsPos.lon; rec.acc = gpsPos.acc; }
-  history.push(rec);
-  if (history.length > 5000) history.shift();
+  history.push(rec); statsAdd(rec);
+  if (history.length > HISTORY_CAP) statsRemove(history.shift());
   renderStats();
   if (ev === "detect" && $("alertToggle").checked && matchesAlertRules(d)) {
     if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
@@ -1109,21 +1144,18 @@ function recordHistory(ev, d) {
 }
 function renderStats() {
   if (!history.length) { $("stats").textContent = "No history yet this session."; return; }
-  const byType = {}, byConf = {}, first = {}, last = {};
-  for (const r of history) {
-    if (r.ev !== "detect") continue;
-    byType[r.type] = (byType[r.type] || 0) + 1;
-    byConf[r.conf] = (byConf[r.conf] || 0) + 1;
-    const k = r.mac + "|" + r.type;
-    if (!first[k]) first[k] = r.ts;
-    last[k] = r.ts;
-  }
-  const uniq = Object.keys(first).length;
+  // Aggregates are maintained incrementally (statsAdd/Remove); render is O(#types).
+  // Labels keep unique devices separate from events (repeats) so the counts can't be
+  // misread: e.g. "IBEACON 393 unique · 3721 events".
+  const types = Object.keys(statType).sort();
+  const confs = Object.keys(statConf).sort();
   $("stats").textContent =
-    history.length + " events · " + uniq + " unique devices · by type: " +
-    Object.entries(byType).map(([k,v]) => k + "×" + v).join(", ") +
-    " · by conf: " + Object.entries(byConf).map(([k,v]) => k + "×" + v).join(", ") +
-    " · first " + history[0].ts + " · last " + history[history.length-1].ts;
+    statUniq + " unique devices · " + statEvents + " detect events" +
+    (types.length ? " · by type: " + types.map(t =>
+      t + " " + (statTypeUniq[t] || 0) + " unique · " + statType[t] + " events").join(", ") : "") +
+    (confs.length ? " · by conf: " + confs.map(c =>
+      c + " " + statConf[c] + " events").join(", ") : "") +
+    " · window " + history[0].ts + " → " + history[history.length-1].ts;
 }
 function download(name, text, type) {
   const blob = new Blob([text], { type });
@@ -1141,7 +1173,7 @@ $("exportCsv").onclick = () => {
     cols.join(",") + "\n" + history.map(r => cols.map(c => esc(r[c])).join(",")).join("\n"),
     "text/csv");
 };
-$("clearHistory").onclick = () => { history.length = 0; renderStats(); };
+$("clearHistory").onclick = () => { history.length = 0; statsReset(); renderStats(); };
 $("gpsToggle").onchange = e => { updateToggleUi();
   if (e.target.checked) {
     if (!navigator.geolocation) { $("gpsStatus").textContent = "geolocation unavailable"; e.target.checked = false; return; }

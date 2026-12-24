@@ -40,7 +40,7 @@ const HOOK = `
   openPocket, closePocket, isMobileDevice, revealPocketButton, updatePocketStatus,
   pocketPressDown, pocketPressMove, pocketPressUp, cancelPocketPress,
   get pocketOpen() { return pocketOpen; }, setPocketHoldMs: ms => { pocketHoldMs = ms; },
-  get menuSnap() { return menuSnap; }, get fsCwd() { return fsCwd; } };`;
+  get menuSnap() { return menuSnap; }, get fsCwd() { return fsCwd; }, HISTORY_CAP };`;
 
 class El {
   constructor(tag, id = "") {
@@ -1422,6 +1422,26 @@ test("offload: history + stats + export JSON/CSV + hunt graph points", async t =
   assert.ok(p.api.huntPoints.length >= 4);
   await p.els.clearHistory.click(); await tick();
   assert.equal(p.api.history.length, 0);
+});
+
+test("offload stats: unique devices vs events labelled separately; cap is 50000", async t => {
+  const p = await connected(t);
+  assert.equal(p.api.HISTORY_CAP, 50000, "history cap is 50000");
+  // two detects of the same device + one of another: 3 detect events, 2 unique
+  await p.feed(det() + "\n" + det() + "\n" +
+    det({ mac: "AA:BB:CC:00:00:02", type: "TILE", conf: "med" }) + "\n");
+  const s = p.els.stats.textContent;
+  assert.match(s, /2 unique devices/);
+  assert.match(s, /3 detect events/);
+  assert.match(s, /FLOCK 1 unique · 2 events/, s);
+  assert.match(s, /TILE 1 unique · 1 events/, s);
+  assert.match(s, /by conf: high 2 events, med 1 events/, s);
+  // a "lost" record is retained but must not inflate detect counts
+  await p.feed(det({ ev: "lost" }) + "\n");
+  assert.match(p.els.stats.textContent, /3 detect events/, "lost not counted as a detect");
+  // clear resets the incremental aggregates too
+  await p.els.clearHistory.click();
+  assert.match(p.els.stats.textContent, /No history yet/);
 });
 
 test("b64 helpers round-trip unicode and binary", async t => {
