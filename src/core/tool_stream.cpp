@@ -183,6 +183,11 @@ uint32_t evilLastMs = 0;
 KarmaStats karmaStats;
 uint32_t karmaLastMs = 0;
 volatile bool karmaStopReq = false;
+// Karma Options (slice 1b): async requests from the phone `tool set`, applied + cleared
+// by the Karma loop each iteration (same pattern as karmaStopReq). -1 = no request.
+volatile int karmaChannelReq = -1;   // 1..13 = set this manual channel (implies manual hop)
+volatile int karmaHopReq = -1;       // 0 = manual, 1 = auto
+volatile int karmaPauseReq = -1;     // 0 = resume, 1 = pause
 
 const char *panelName(Panel p) {
     switch (p) {
@@ -1556,6 +1561,7 @@ bool toolPanelStart(
     if (want == Panel::EvilPortal && !runningOut) hint = "launch Evil Portal";
     if (want == Panel::Karma) {
         karmaStopReq = false; // fresh arm: clear any stale stop request
+        karmaChannelReq = karmaHopReq = karmaPauseReq = -1; // and any stale Options requests
         if (!runningOut) hint = "launch Karma Attack";
     }
     return true;
@@ -1746,6 +1752,24 @@ bool toolPanelSet(const String &keyIn, const String &valueIn, String &err) {
             err = "wifite unavailable on this build";
             return false;
 #endif
+        case Panel::Karma: {
+            String v = value;
+            v.toLowerCase();
+            if (key == "hop" && (v == "auto" || v == "manual")) {
+                karmaHopReq = (v == "auto") ? 1 : 0;
+                return true;
+            }
+            if (key == "channel" && parseIntStrict(value, 1, 13, n)) {
+                karmaChannelReq = (int)n;
+                return true;
+            }
+            if (key == "pause" && (v == "on" || v == "off")) {
+                karmaPauseReq = (v == "on") ? 1 : 0;
+                return true;
+            }
+            err = "karma set hop <auto|manual>|channel <1..13>|pause <on|off>";
+            return false;
+        }
     }
     err = "unknown key";
     return false;
@@ -1843,6 +1867,11 @@ void toolPublishKarma(const KarmaStats &s) {
 }
 
 bool toolKarmaStopRequested() { return karmaStopReq; }
+// Take-and-clear accessors for the Karma loop (slice 1b). Each returns the pending
+// request value and resets it, so a request is applied exactly once.
+int toolKarmaTakeChannelReq() { int v = karmaChannelReq; karmaChannelReq = -1; return v; }
+int toolKarmaTakeHopReq() { int v = karmaHopReq; karmaHopReq = -1; return v; }
+int toolKarmaTakePauseReq() { int v = karmaPauseReq; karmaPauseReq = -1; return v; }
 
 void toolPublishKarmaEnded() {
     // Karma's lifecycle is its loop: when the loop ends (clean exit, or an early
@@ -1852,6 +1881,7 @@ void toolPublishKarmaEnded() {
     Lock lock;
     karmaLastMs = 0;
     karmaStopReq = false;
+    karmaChannelReq = karmaHopReq = karmaPauseReq = -1;
     if (panel == Panel::Karma) panel = Panel::None;
 }
 

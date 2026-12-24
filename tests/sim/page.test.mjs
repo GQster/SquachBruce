@@ -2079,9 +2079,13 @@ test("tool panels: menu/send start, stop/set; events auto-show + render per tool
   assert.equal(p.els.toolPanelBle.style.display, "none");
   const kstats = p.els.karmaStats.children.map(d => d.children[0].textContent);
   assert.deepEqual(kstats, ["128","9","4","1","2","300","42","1","2","1","3","1"]);
-  // slice 1 is a read-only dashboard: no channel readout/buttons (deferred to 1b);
-  // the status line shows mode / paused / portal / BSSID only.
-  assert.match(p.els.karmaStatus.textContent, /FULL · portal: Router Update · BSSID DE:AD:BE:EF:00:11/);
+  // slice 1b: Options controls reflect the frame; status = mode / hop interval / portal / BSSID.
+  assert.match(p.els.karmaStatus.textContent, /FULL · hop 2000ms · portal: Router Update · BSSID DE:AD:BE:EF:00:11/);
+  assert.equal(p.els.karmaHop.textContent, "Hop: auto");
+  assert.equal(p.els.karmaChan.textContent, "ch 6");
+  assert.equal(p.els.karmaChUp.disabled, true, "channel stepper disabled under auto-hop");
+  assert.equal(p.els.karmaChDown.disabled, true);
+  assert.equal(p.els.karmaPause.textContent, "Pause");
 
   // stopped event hides panel, clears green, arbitration text resets
   await p.feed(JSON.stringify({ ev: "tool", tool: "ble", running: false }) + "\n");
@@ -2132,6 +2136,46 @@ test("karma: launching a panel tool suppresses the purple mirror through setup u
     mode: "PASSIVE", channel: 1 }) + "\n");
   assert.equal(p.els.toolPanelKarma.style.display, "block");
   assert.equal(p.els.navScreen.style.display, "none");
+});
+
+test("karma Options (1b): auto/manual hop, manual channel stepper, pause over `tool set`", async t => {
+  const p = await connected(t);
+  p.api.showTab("WiFi"); await tick();
+  p.api.launchMenuItem("Karma Attack", 3, 7);
+  // auto-hop frame: steppers disabled, Hop shows auto, channel readout from the frame
+  await p.feed(JSON.stringify({ ev:"tool", tool:"karma", running:true, mode:"PASSIVE",
+    channel:6, autoHop:true, hopMs:2000, paused:false }) + "\n");
+  assert.equal(p.els.karmaHop.textContent, "Hop: auto");
+  assert.equal(p.els.karmaChan.textContent, "ch 6");
+  assert.equal(p.els.karmaChUp.disabled, true, "no manual step under auto-hop");
+  p.device.sent.length = 0;
+  await p.els.karmaHop.click();                     // auto -> request manual
+  assert.deepEqual(p.device.sentText(), ["tool set hop manual\n"]);
+  // manual-hop frame: steppers enabled, Hop shows manual
+  await p.feed(JSON.stringify({ ev:"tool", tool:"karma", running:true, mode:"PASSIVE",
+    channel:6, autoHop:false, paused:false }) + "\n");
+  assert.equal(p.els.karmaHop.textContent, "Hop: manual");
+  assert.equal(p.els.karmaChUp.disabled, false, "manual hop enables the stepper");
+  p.device.sent.length = 0;
+  await p.els.karmaChUp.click();                    // ch 6 -> set 7 (absolute)
+  assert.deepEqual(p.device.sentText(), ["tool set channel 7\n"]);
+  p.device.sent.length = 0;
+  await p.els.karmaChDown.click();                  // kChan still 6 until next frame -> set 5
+  assert.deepEqual(p.device.sentText(), ["tool set channel 5\n"]);
+  p.device.sent.length = 0;
+  await p.els.karmaPause.click();                   // not paused -> pause on
+  assert.deepEqual(p.device.sentText(), ["tool set pause on\n"]);
+  await p.feed(JSON.stringify({ ev:"tool", tool:"karma", running:true, mode:"PASSIVE",
+    channel:6, autoHop:false, paused:true }) + "\n");
+  assert.equal(p.els.karmaPause.textContent, "Resume");
+  p.device.sent.length = 0;
+  await p.els.karmaPause.click();                   // paused -> pause off
+  assert.deepEqual(p.device.sentText(), ["tool set pause off\n"]);
+  // channel clamp at the band edges
+  await p.feed(JSON.stringify({ ev:"tool", tool:"karma", running:true, mode:"PASSIVE",
+    channel:13, autoHop:false, paused:false }) + "\n");
+  assert.equal(p.els.karmaChUp.disabled, true, "can't step past ch 13");
+  assert.equal(p.els.karmaChDown.disabled, false);
 });
 
 test("back-landing: Back walks the board down to the launch submenu after a tool exits (navPath replay)", async t => {

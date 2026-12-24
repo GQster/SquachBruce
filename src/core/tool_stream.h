@@ -107,3 +107,8 @@ void toolPublishKarmaEnded();
 // True once the page's `tool stop` asked the Karma loop to exit; the loop
 // polls this and sets returnToMenu. Cleared on ended/re-arm.
 bool toolKarmaStopRequested();
+// Karma Options (slice 1b): the loop takes-and-clears these each iteration.
+// channel: 1..13 (-1 none); hop: 0 manual / 1 auto (-1 none); pause: 0 resume / 1 pause (-1 none).
+int toolKarmaTakeChannelReq();
+int toolKarmaTakeHopReq();
+int toolKarmaTakePauseReq();

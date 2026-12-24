@@ -596,6 +596,13 @@
 
       <div class="toolpanel" id="toolPanelKarma">
         <div class="statgrid" id="karmaStats"></div>
+        <div class="row seg" id="karmaCtrls">
+          <button id="karmaHop" data-tip="Channel hopping: Auto sweeps channels; Manual holds one so you can pin a channel. A manual channel only sticks in Manual (under Auto the sweep overrides it).">Hop: auto</button>
+          <button id="karmaChDown" data-tip="Step to the previous WiFi channel (Manual hop only).">◀ ch</button>
+          <span class="status" id="karmaChan" data-tip="The WiFi channel Karma is currently on.">ch —</span>
+          <button id="karmaChUp" data-tip="Step to the next WiFi channel (Manual hop only).">ch ▶</button>
+          <button id="karmaPause" data-tip="Pause or resume Karma's attack activity (probes, beacons, portals). The dashboard keeps updating while paused.">Pause</button>
+        </div>
         <div class="status" id="karmaStatus"></div>
       </div>
 

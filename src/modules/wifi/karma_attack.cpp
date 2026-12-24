@@ -2756,6 +2756,27 @@ void karma_setup() {
             releaseKarmaState();
             return;
         }
+        // Karma Options from the phone (slice 1b): auto/manual hop, manual channel, pause.
+        {
+            int hopReq = toolKarmaTakeHopReq();
+            if (hopReq == 0) auto_hopping = false;
+            else if (hopReq == 1) auto_hopping = true;
+            int pauseReq = toolKarmaTakePauseReq();
+            if (pauseReq == 0) karmaPaused = false;
+            else if (pauseReq == 1) karmaPaused = true;
+            int chReq = toolKarmaTakeChannelReq();
+            if (chReq >= 1 && chReq <= 13) {
+                auto_hopping = false;        // a manual channel implies manual hop, so it sticks
+                channl = chReq - 1;          // karma_channels[i] == i + 1
+                if (!karmaPaused) esp_wifi_set_promiscuous(false);
+                setChannelWithSecond((uint8_t)chReq);
+                screenNeedsRedraw = true;
+                if (!karmaPaused) {
+                    vTaskDelay(50 / portTICK_RATE_MS);
+                    esp_wifi_set_promiscuous(true);
+                }
+            }
+        }
         unsigned long currentTime = millis();
         if (is_LittleFS) { storageAvailable = checkLittleFsSizeNM(); }
         rotateBSSID();

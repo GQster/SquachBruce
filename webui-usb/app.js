@@ -2573,15 +2573,29 @@ function renderKarma(j) {
     div.appendChild(b); div.appendChild(span);
     box.appendChild(div);
   }
-  // Channel readout deferred to slice 1b (HW showed the published channel static
-  // under auto-hop); the dashboard is read-only for now.
+  // Slice 1b: live channel + hop mode + pause, driven by the Options controls below.
+  kChan = Number(j.channel) || 0;
+  kHopAuto = !!j.autoHop;
+  kPaused = !!j.paused;
+  if ($("karmaHop")) { $("karmaHop").textContent = "Hop: " + (kHopAuto ? "auto" : "manual"); setPressed($("karmaHop"), kHopAuto); }
+  if ($("karmaChan")) $("karmaChan").textContent = kChan ? "ch " + kChan : "ch —";
+  const stepOff = kHopAuto || !connectedNow();   // a manual step only sticks in Manual hop
+  if ($("karmaChUp")) $("karmaChUp").disabled = stepOff || kChan >= 13;
+  if ($("karmaChDown")) $("karmaChDown").disabled = stepOff || kChan <= 1;
+  if ($("karmaPause")) { $("karmaPause").textContent = kPaused ? "Resume" : "Pause"; setPressed($("karmaPause"), kPaused); }
   const bits = [];
   if (j.mode) bits.push(j.mode);
-  if (j.paused) bits.push("PAUSED");
+  if (kHopAuto && j.hopMs) bits.push("hop " + j.hopMs + "ms");
   if (j.tmpl) bits.push("portal: " + j.tmpl);
   if (j.bssid) bits.push("BSSID " + j.bssid);
   $("karmaStatus").textContent = bits.join(" · ");
 }
+// Karma Options (slice 1b): auto/manual hop, manual channel stepper, pause — over `tool set`.
+let kChan = 0, kHopAuto = true, kPaused = false;
+$("karmaHop").onclick = () => send("tool set hop " + (kHopAuto ? "manual" : "auto"));
+$("karmaChUp").onclick = () => { if (kChan >= 1 && kChan < 13) send("tool set channel " + (kChan + 1)); };
+$("karmaChDown").onclick = () => { if (kChan > 1) send("tool set channel " + (kChan - 1)); };
+$("karmaPause").onclick = () => send("tool set pause " + (kPaused ? "off" : "on"));
 const TOOL_RENDERERS = { sdr: renderSdr, channel: renderChannel,
   sniffer: renderSniffer, evilportal: renderEvilportal, ble: renderBle,
   wifite: renderWifite, karma: renderKarma };
