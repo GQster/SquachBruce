@@ -565,7 +565,7 @@ function showTab(name) {
   // P1 (RC-A): drop any stale native menu/screen state so a previous tab's
   // tool mirror can't flash before this tab's fresh snapshot lands. A genuinely
   // running panel is in toolState and survives; goCategory re-syncs the menu.
-  menuRunning = ""; clearNativeConfirm(); screenState.lines = []; screenState.texts = [];
+  menuRunning = ""; clearNativeConfirm(); clearPendingPanel(); screenState.lines = []; screenState.texts = [];
   for (const t of TABS) {
     $("tab" + t).className = t === name ? "active" : "";
     $("tab" + t).ariaPressed = t === name ? "true" : "false";
@@ -1224,6 +1224,16 @@ function trackNavPath(title) {
 // strand the mirror. Demo emits no dispatch frame, so it confirms immediately.
 let nativeConfirmed = false;
 let nativeTimers = [];
+// When we launch a tool that HAS a panel (e.g. Karma), the board spends a few seconds
+// in WiFi/AP setup before the first panel frame, and its menu snapshot reports the
+// template name as `running` (not a label the page maps to the panel). The short
+// native-confirm grace is built for sub-second submenu blinks, so without this the
+// page would flash the purple mirror for ~1.5-4.5s mid-launch. While a launch is
+// pending we show "waiting" instead of purple, until the first frame, a start refusal,
+// or a backstop deadline. HW-measured first Karma frame: ~2.2-5.2s after dispatch.
+let pendingPanel = "";
+let pendingPanelUntil = 0;
+function clearPendingPanel() { pendingPanel = ""; pendingPanelUntil = 0; }
 function clearNativeConfirm() {
   nativeConfirmed = false;
   nativeTimers.forEach(clearTimeout);
@@ -1245,6 +1255,8 @@ function navMode() {
   // RC-A: an active (tappable) menu always wins over a stray `running`, so the
   // purple screen mirror is never shown while a usable menu is available.
   if (menuSnap && menuSnap.active) return "menu";
+  // A pending panel launch (tool started, first frame not in yet) waits, never purple.
+  if (pendingPanel && Date.now() < pendingPanelUntil) return "waiting";
   // A running-no-active state shows as "waiting" (keeps the prior rows, watchdog re-polls)
   // until it is confirmed a real screen-only tool. Demo has no dispatch blink.
   if (menuRunning) return (demoBoard || nativeConfirmed) ? "native" : "waiting";
@@ -1266,8 +1278,10 @@ function updateNavUi() {
   $("menuState").textContent = !connectedNow() ? "not connected"
     : mode === "tool" || mode === "native"
       ? "▶ running" + (toolState.hint ? " · " + toolState.hint : "")
-    : mode === "waiting" ? (menuUnanswered >= 5
-      ? "⚠ the board isn't answering: unplug it, plug it back in, then Connect" : "waiting…")
+    : mode === "waiting" ? (
+        pendingPanel && TOOLS[pendingPanel] ? "▶ starting " + TOOLS[pendingPanel].label + "…"
+      : menuUnanswered >= 5
+        ? "⚠ the board isn't answering: unplug it, plug it back in, then Connect" : "waiting…")
     : toolStartErr ? "⚠ " + toolStartErr
     : scanRunning ? "▶ detector scanning" : "";
   $("menuList").style.display = mode === "menu" || mode === "waiting" || mode === "off" ? "block" : "none";
@@ -1303,7 +1317,10 @@ function staleMenu(j) {
 // update was lost: ask again, which is all the Refresh button does.
 let waitingTicks = 0;
 function menuWatchdog() {
-  if (!connectedNow() || !CATEGORIES.includes(currentTab) || navMode() !== "waiting") {
+  // A pending panel launch is an expected multi-second wait, not a lost menu reply:
+  // don't poll or count it toward the "board isn't answering" warning.
+  if (!connectedNow() || !CATEGORIES.includes(currentTab) || navMode() !== "waiting"
+      || (pendingPanel && Date.now() < pendingPanelUntil)) {
     waitingTicks = 0;
     return;
   }
@@ -1368,6 +1385,8 @@ $("navBack").onclick = () => {
   // level; if that pops to the Main Menu, advanceCategoryNav re-enters the
   // category, so Back never strands you on the raw main menu or a tool.
   const mode = navMode();
+  // Back during a pending panel launch aborts the tool that's starting up.
+  if (pendingPanel) { clearPendingPanel(); send("tool stop"); updateNavUi(); return; }
   if (mode === "tool") send("tool stop");
   else if (mode === "native") send("menu home");
   else send("menu back");
@@ -1382,6 +1401,8 @@ $("navHome").onclick = () => {
 $("navUp").onclick = () => send("menu up");
 $("navDown").onclick = () => send("menu down");
 $("navSel").onclick = () => send("menu select");
+// Karma channel control deferred to slice 1b: under auto-hop a manual step doesn't
+// stick (HW-measured: channel stays put), so it needs the Options auto/manual toggle.
 // P5 (RC-JAM): remote recovery for a wedged tool, right in the category tab.
 $("navReboot").onclick = () => { if (confirm("Reboot the board?")) send("sys reboot"); };
 
@@ -1614,12 +1635,13 @@ const TOOLS = {
   evilportal: { label: "Evil Portal",      cat: "WiFi",      panel: "toolPanelEvilportal" },
   ble:        { label: "BLE Scan",         cat: "Bluetooth", panel: "toolPanelBle" },
   wifite:     { label: "WiFite",           cat: "WiFi",      panel: "toolPanelWifite" },
+  karma:      { label: "Karma Attack",     cat: "WiFi",      panel: "toolPanelKarma" },
 };
 // Menu labels that map onto a dedicated panel (auto-show on menu launch,
 // even before the first panel event arrives).
 const MENU_TOOL_PANELS = { "Sniffer": "sniffer", "Evil Portal": "evilportal",
   "BLE Scan": "ble", "SDR Spectrum": "sdr", "Channel Analyzer": "channel",
-  "WiFite": "wifite" };
+  "WiFite": "wifite", "Karma Attack": "karma" };
 // P2 (RC-B): menu labels whose panel is a tool_stream ENGINE. The native menu
 // tool produces no panel data and `tool start` is refused while it runs, so the
 // page launches the engine with `tool start` INSTEAD of `menu select`. BLE Scan
@@ -1643,6 +1665,16 @@ function launchMenuItem(label, n, seq) {
     // P2: run the engine, then pull tool status so a refusal (e.g. low RAM, or
     // a menu tool still running) surfaces instead of a silently empty panel.
     lastSelect = null; send("tool start " + eng); send("tool status"); return;
+  }
+  // Karma is a publish-hook panel: arm the dashboard, then run the Bruce tool
+  // from the menu (its template picker + dashboard then render natively, not
+  // as the purple screen mirror).
+  if (MENU_TOOL_PANELS[label] === "karma") {
+    lastSelect = { label, seq };
+    pendingPanel = "karma"; pendingPanelUntil = Date.now() + 15000; // no purple during setup
+    send("tool start karma"); send("menu select " + n + " " + seq);
+    updateNavUi();
+    return;
   }
   if (TYPING_LABELS.has(label) &&
       !confirm(label + " asks you to type on the board itself, which this page " +
@@ -2054,9 +2086,37 @@ function renderWifite(j) {
   box.textContent = log.join("\n");
   if (atBottom) box.scrollTop = box.scrollHeight || 0;
 }
+function renderKarma(j) {
+  const stats = [
+    ["Probes", j.probes], ["Clients", j.clients], ["Networks", j.networks],
+    ["Pending", j.pending], ["Queue", j.queue], ["Beacons", j.beacons],
+    ["Karma resp", j.karma], ["Clones", j.clones], ["Portals", j.portals],
+    ["Live portals", j.activePortals], ["Handshakes", j.handshakes], ["PMKID", j.pmkid],
+  ];
+  const box = $("karmaStats");
+  box.innerHTML = "";
+  for (const [label, value] of stats) {
+    const div = document.createElement("div");
+    div.className = "stat";
+    const b = document.createElement("b");
+    b.textContent = value === undefined || value === null ? "—" : String(value);
+    const span = document.createElement("span");
+    span.textContent = label;
+    div.appendChild(b); div.appendChild(span);
+    box.appendChild(div);
+  }
+  // Channel readout deferred to slice 1b (HW showed the published channel static
+  // under auto-hop); the dashboard is read-only for now.
+  const bits = [];
+  if (j.mode) bits.push(j.mode);
+  if (j.paused) bits.push("PAUSED");
+  if (j.tmpl) bits.push("portal: " + j.tmpl);
+  if (j.bssid) bits.push("BSSID " + j.bssid);
+  $("karmaStatus").textContent = bits.join(" · ");
+}
 const TOOL_RENDERERS = { sdr: renderSdr, channel: renderChannel,
   sniffer: renderSniffer, evilportal: renderEvilportal, ble: renderBle,
-  wifite: renderWifite };
+  wifite: renderWifite, karma: renderKarma };
 function handleToolEvent(j) {
   if (j.tool === "signal") { handleSignalEvent(j); return; }  // standalone tab, not a category panel
   if (!TOOLS[j.tool]) return;
@@ -2065,6 +2125,7 @@ function handleToolEvent(j) {
   toolState.running = !!j.running;
   if (j.hint) toolState.hint = cleanHint(j.hint);
   if (j.running) {
+    if (pendingPanel === j.tool) clearPendingPanel();  // first frame in: stop waiting
     toolStartErr = "";                      // the engine is live; clear any error
     toolState.data[j.tool] = j;
     scanRunning = false; updateScanUi();   // arbitration: detector stopped
@@ -2084,7 +2145,7 @@ function handleToolReply(j) {
     toolState.hint = j.error || j.hint || "";
     // P2: a `tool start` refusal (low RAM, menu tool running, ...) stays visible
     // in the menu state line, not just the terminal log.
-    if (j.cmd === "tool.start") toolStartErr = j.error || "tool start failed";
+    if (j.cmd === "tool.start") { toolStartErr = j.error || "tool start failed"; clearPendingPanel(); }
     if (j.cmd === "tool.start" && currentTab === "Signal")
       sigRadio.setError("Couldn't start: " + (j.error || "tool start failed") + ".");
     if (j.cmd === "tool.set" && sigRadio.want) {
@@ -3809,6 +3870,7 @@ const DEMO_SCENARIO = [
 const DEMO_MENUS = {
   "Main Menu": { type: 0, items: ["WiFi", "BLE", "RF", "NRF24", "IR", "RFID", "Files", "Config"] },
   "WiFi": { type: 1, items: ["Detector", "Wifi Atks", "Evil Portal", "Sniffer", "Channel Analyzer", "SDR", "Config", "Main Menu"] },
+  "Wifi Atks": { type: 1, items: ["Target Atks", "Beacon SPAM", "Deauth Flood", "Karma Attack", "Back"] },
   "Bluetooth": { type: 1, items: ["BLE Scan", "BLE Spam", "BLE Suite", "Main Menu"] },
   "Radio Frequency": { type: 1, items: ["Scan/copy", "Record RAW", "Spectrum", "Bruteforce", "Jammer", "Config", "Main Menu"] },
   "NRF24": { type: 1, items: ["NRF24 Scan", "Main Menu"] },
@@ -3995,6 +4057,19 @@ function demoToolData(name) {
     return { mode: wf.mode, scanning: !wf.busy && n < base.length, busy: wf.busy,
       stopping: false, sel: wf.sel, result: wf.result, error: wf.error || "",
       targets, log: wf.log.slice(-40) };
+  }
+  if (name === "karma") {
+    return {
+      mode: "FULL", paused: false, channel: (t % 13) + 1, autoHop: true, hopMs: 2000,
+      bssid: "DE:AD:BE:EF:00:" + (t % 16).toString(16).toUpperCase().padStart(2, "0"),
+      tmpl: "Router Update",
+      probes: 40 + t * 7, clients: Math.min(24, Math.floor(t / 2)),
+      networks: Math.min(12, 2 + Math.floor(t / 4)), pending: Math.min(4, Math.floor(t / 8)),
+      queue: t % 5, beacons: t * 12, karma: Math.floor(t * 1.5),
+      clones: Math.min(6, Math.floor(t / 5)), portals: Math.min(3, Math.floor(t / 9)),
+      activePortals: t > 9 ? 1 : 0, handshakes: Math.min(8, Math.floor(t / 3)),
+      pmkid: Math.min(5, Math.floor(t / 6)),
+    };
   }
   if (name === "signal") {
     const wifi = [

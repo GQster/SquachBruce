@@ -86,3 +86,24 @@ void toolPublishEvilPortal(
 // instead of waiting out the freshness window.
 void toolPublishEvilPortalEnded();
 void toolPublishSdrEnded();
+// Karma Attack dashboard, published from its loop (~1 Hz). A publish-hook
+// panel like sdr/evilportal: armed by `tool start karma`, data flows once
+// the Karma loop runs. Display/controls only -- no attack capability here.
+struct KarmaStats {
+    // Field names are deliberately short: karma_attack.cpp #defines many of
+    // its state names (activeNetworks, pendingPortals, uniqueClients, ...) as
+    // macros, which would rewrite a struct member of the same name there.
+    uint32_t probes = 0, clients = 0, networks = 0, pending = 0;
+    uint32_t queue = 0, beacons = 0, karmaResponses = 0, clones = 0;
+    uint32_t portalsLaunched = 0, activePortals = 0, handshakes = 0, pmkid = 0;
+    int channel = 0, hopIntervalMs = 0;
+    bool autoHop = false, paused = false;
+    String mode;        // PASSIVE|BROADCAST|FULL
+    String bssid;       // current spoofed BSSID
+    String tmpl;        // selected template name ("" if none)
+};
+void toolPublishKarma(const KarmaStats &s);
+void toolPublishKarmaEnded();
+// True once the page's `tool stop` asked the Karma loop to exit; the loop
+// polls this and sets returnToMenu. Cleared on ended/re-arm.
+bool toolKarmaStopRequested();

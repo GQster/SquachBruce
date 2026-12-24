@@ -40,7 +40,7 @@ namespace {
 // once (not just detector signatures) and streams their signal strength, for
 // Faraday-cage testing, tracking, etc. BLE reuses the Ble engine's NimBLE
 // callback (panels are mutually exclusive, so the shared bleDevs never races).
-enum class Panel : uint8_t { None, Sdr, Channel, Sniffer, EvilPortal, Ble, Signal, Wifite };
+enum class Panel : uint8_t { None, Sdr, Channel, Sniffer, EvilPortal, Ble, Signal, Wifite, Karma };
 
 SemaphoreHandle_t mx = nullptr;    // guards panel/feed/engine state below
 SemaphoreHandle_t opMx = nullptr;  // serializes start/stop/menu-select ops
@@ -180,6 +180,9 @@ int evilClients = 0;
 int evilVictims = 0;
 std::vector<ToolCred> evilCreds;
 uint32_t evilLastMs = 0;
+KarmaStats karmaStats;
+uint32_t karmaLastMs = 0;
+volatile bool karmaStopReq = false;
 
 const char *panelName(Panel p) {
     switch (p) {
@@ -190,6 +193,7 @@ const char *panelName(Panel p) {
         case Panel::Ble: return "ble";
         case Panel::Signal: return "signal";
         case Panel::Wifite: return "wifite";
+        case Panel::Karma: return "karma";
         default: return "none";
     }
 }
@@ -203,6 +207,7 @@ bool runningLocked() {
     switch (panel) {
         case Panel::Sdr: return fresh(sdrLastMs, 2000);
         case Panel::EvilPortal: return fresh(evilLastMs, 5000);
+        case Panel::Karma: return fresh(karmaLastMs, 3000);
         case Panel::Channel:
         case Panel::Sniffer: return engineRun && engineTask != nullptr;
         case Panel::Ble: return engineRun;
@@ -1098,6 +1103,8 @@ void stopPanelInternal(bool injectEsc) {
     if (!injectEsc) return;
     if (p == Panel::Sdr && fresh(sdrLastMs, 2000)) singlePress(EscPress);
     if (p == Panel::EvilPortal && fresh(evilLastMs, 15000)) evilExitSequence();
+    // Karma can't be Esc'd out (Esc opens its in-tool menu); ask its loop to exit.
+    if (p == Panel::Karma) karmaStopReq = true;
 }
 
 // ---------------------------------------------------------------- events
@@ -1283,6 +1290,31 @@ String toolEventJson() {
                  "}";
         }
         j += "]";
+    } else if (p == Panel::Karma) {
+        KarmaStats s;
+        {
+            Lock lock;
+            s = karmaStats;
+        }
+        j += ",\"mode\":" + jsonStr(s.mode);
+        j += ",\"paused\":" + String(s.paused ? "true" : "false");
+        j += ",\"channel\":" + String(s.channel);
+        j += ",\"autoHop\":" + String(s.autoHop ? "true" : "false");
+        j += ",\"hopMs\":" + String(s.hopIntervalMs);
+        j += ",\"bssid\":" + jsonStr(s.bssid);
+        j += ",\"tmpl\":" + jsonStr(s.tmpl);
+        j += ",\"probes\":" + String((unsigned)s.probes);
+        j += ",\"clients\":" + String((unsigned)s.clients);
+        j += ",\"networks\":" + String((unsigned)s.networks);
+        j += ",\"pending\":" + String((unsigned)s.pending);
+        j += ",\"queue\":" + String((unsigned)s.queue);
+        j += ",\"beacons\":" + String((unsigned)s.beacons);
+        j += ",\"karma\":" + String((unsigned)s.karmaResponses);
+        j += ",\"clones\":" + String((unsigned)s.clones);
+        j += ",\"portals\":" + String((unsigned)s.portalsLaunched);
+        j += ",\"activePortals\":" + String((unsigned)s.activePortals);
+        j += ",\"handshakes\":" + String((unsigned)s.handshakes);
+        j += ",\"pmkid\":" + String((unsigned)s.pmkid);
     }
 #ifdef TOOL_WIFITE
     else if (p == Panel::Wifite) {
@@ -1478,11 +1510,12 @@ bool toolPanelStart(
     else if (name == "evilportal") want = Panel::EvilPortal;
     else if (name == "ble") want = Panel::Ble;
     else if (name == "signal") want = Panel::Signal;
+    else if (name == "karma") want = Panel::Karma;
 #ifdef TOOL_WIFITE
     else if (name == "wifite") want = Panel::Wifite;
 #endif
     else {
-        err = "tool start sdr|channel|sniffer|evilportal|ble|signal|wifite";
+        err = "tool start sdr|channel|sniffer|evilportal|ble|signal|wifite|karma";
         return false;
     }
     err = "";
@@ -1521,6 +1554,10 @@ bool toolPanelStart(
     ensureStreamTask();
     if (want == Panel::Sdr && !runningOut) hint = "launch SDR > Spectrum";
     if (want == Panel::EvilPortal && !runningOut) hint = "launch Evil Portal";
+    if (want == Panel::Karma) {
+        karmaStopReq = false; // fresh arm: clear any stale stop request
+        if (!runningOut) hint = "launch Karma Attack";
+    }
     return true;
 }
 
@@ -1752,6 +1789,10 @@ void toolPanelOnMenuSelect(const String &label) {
     }
     if (p == Panel::None) return;
     if (label == "Main Menu" || label == "Back") return; // navigation
+    // Karma owns its own lifecycle: its template picker and in-tool options
+    // run as menus that dispatch labels through here, but none of them should
+    // disarm the dashboard panel -- only `tool stop`/freshness ends it.
+    if (p == Panel::Karma) return;
     if (p == Panel::Sdr &&
         (label == "SDR" || label == "Spectrum" || label.startsWith("CH ") ||
          label.startsWith("Freq:")))
@@ -1793,6 +1834,25 @@ void toolPublishEvilPortal(
     evilCreds = creds;
     if (evilCreds.size() > 50) evilCreds.erase(evilCreds.begin(), evilCreds.end() - 50);
     evilLastMs = millis();
+}
+
+void toolPublishKarma(const KarmaStats &s) {
+    Lock lock;
+    karmaStats = s;
+    karmaLastMs = millis();
+}
+
+bool toolKarmaStopRequested() { return karmaStopReq; }
+
+void toolPublishKarmaEnded() {
+    // Karma's lifecycle is its loop: when the loop ends (clean exit, or an early
+    // abort before it ever published), disarm the panel so it stops gating the
+    // detector and can't strand a stale panel. The page is told of a normal exit
+    // by the `tool stop` reply; a self-exit path would need a stop frame (slice 1b).
+    Lock lock;
+    karmaLastMs = 0;
+    karmaStopReq = false;
+    if (panel == Panel::Karma) panel = Panel::None;
 }
 
 void toolPublishEvilPortalEnded() {

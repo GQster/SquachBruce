@@ -298,6 +298,13 @@ class TestCommandSurface(unittest.TestCase):
         # rssi/wps/locked/cli/manuf/model are read off t.* not j.*).
         produced |= {"mode", "busy", "stopping", "sel", "result", "error",
                      "targets", "log"}
+        # karma panel ({ev:tool,tool:"karma"}): dashboard counters + channel/mode
+        # (tool_stream.cpp toolEventJson Karma branch; karma_attack.cpp publishes
+        # via toolPublishKarma each ~1 s).
+        produced |= {"probes", "clients", "networks", "pending", "queue",
+                     "beacons", "karma", "clones", "portals", "activePortals",
+                     "handshakes", "pmkid", "channel", "autoHop", "hopMs",
+                     "paused", "bssid", "tmpl"}
         # Phone API fields, extracted from the firmware sources.
         for src in (PHONE_CPP, CRACK_CPP, SNAP_CPP):
             produced |= set(json_keys_in_order(src))

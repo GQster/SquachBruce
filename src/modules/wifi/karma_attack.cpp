@@ -4,6 +4,7 @@
 #include "core/display.h"
 #include "core/mykeyboard.h"
 #include "core/sd_functions.h"
+#include "core/tool_stream.h"
 #include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h"
 #include "driver/gpio.h"
@@ -2427,6 +2428,41 @@ void updateKarmaDisplay() {
     if (currentTime - last_time > 1000) {
         last_time = currentTime;
 
+        // Publish the dashboard to the phone page (native panel, not the purple
+        // TFT mirror). Cheap when no karma panel is armed; display only.
+        {
+            KarmaStats ks;
+            ks.probes = totalProbes;
+            ks.clients = uniqueClients;
+            ks.networks = activeNetworks.size();
+            ks.pending = pendingPortals.size();
+            ks.queue = responseQueue.size();
+            ks.beacons = beaconsSent;
+            ks.karmaResponses = karmaResponsesSent;
+            ks.clones = cloneAttacksLaunched;
+            ks.portalsLaunched = autoPortalsLaunched;
+            ks.activePortals = activePortalCount();
+            ks.handshakes = handshakeBuffer.size();
+            ks.pmkid = pmkidCaptured;
+            ks.channel = pgm_read_byte(&karma_channels[channl % 14]);
+            ks.autoHop = auto_hopping;
+            ks.hopIntervalMs = hop_interval;
+            ks.paused = karmaPaused;
+            switch (karmaMode) {
+                case MODE_BROADCAST: ks.mode = "BROADCAST"; break;
+                case MODE_FULL: ks.mode = "FULL"; break;
+                default: ks.mode = "PASSIVE"; break;
+            }
+            char mb[18];
+            snprintf(
+                mb, sizeof(mb), "%02X:%02X:%02X:%02X:%02X:%02X", currentBSSID[0], currentBSSID[1],
+                currentBSSID[2], currentBSSID[3], currentBSSID[4], currentBSSID[5]
+            );
+            ks.bssid = mb;
+            if (templateSelected && !selectedTemplate.name.isEmpty()) ks.tmpl = selectedTemplate.name;
+            toolPublishKarma(ks);
+        }
+
         tft.fillRect(
             BORDER_PAD_X, BORDER_PAD_Y, tftWidth - 2 * BORDER_PAD_X, tftHeight - BORDER_PAD_Y - 25,
             bruceConfig.bgColor
@@ -2536,6 +2572,7 @@ void saveNetworkHistory(FS &fs) {
 
 void karma_setup() {
     if (!ensureKarmaState()) {
+        toolPublishKarmaEnded(); // disarm the page panel the launch pre-armed
         displayError("Karma alloc failed", true);
         return;
     }
@@ -2672,6 +2709,7 @@ void karma_setup() {
     ensureWifiPlatform();
     if (!ensureKarmaApInterface(pgm_read_byte(&karma_channels[channl % 14]))) {
         releaseKarmaState();
+        toolPublishKarmaEnded(); // disarm the page panel the launch pre-armed
         displayError("Fail starting AP", true);
         return;
     }
@@ -2696,7 +2734,9 @@ void karma_setup() {
             esp_wifi_set_channel(pgm_read_byte(&karma_channels[channl % 14]), secondCh);
             screenNeedsRedraw = true;
         }
+        if (toolKarmaStopRequested()) returnToMenu = true; // page `tool stop` / Back
         if (returnToMenu) {
+            toolPublishKarmaEnded(); // drop the phone panel before teardown
             esp_wifi_set_promiscuous(false);
             esp_wifi_set_promiscuous_rx_cb(nullptr);
 

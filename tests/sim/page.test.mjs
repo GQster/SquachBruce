@@ -1888,11 +1888,68 @@ test("tool panels: menu/send start, stop/set; events auto-show + render per tool
   assert.deepEqual(names, ["Strong", "(unnamed)", "Weak"], "sorted by RSSI desc");
   assert.match(p.els.bleStatus.textContent, /3 devices/);
 
+  await p.feed(JSON.stringify({ ev: "tool", tool: "karma", running: true,
+    mode: "FULL", paused: false, channel: 6, autoHop: true, hopMs: 2000,
+    bssid: "DE:AD:BE:EF:00:11", tmpl: "Router Update",
+    probes: 128, clients: 9, networks: 4, pending: 1, queue: 2, beacons: 300,
+    karma: 42, clones: 1, portals: 2, activePortals: 1, handshakes: 3, pmkid: 1 }) + "\n");
+  assert.equal(p.els.toolPanelKarma.style.display, "block");
+  assert.equal(p.els.toolPanelBle.style.display, "none");
+  const kstats = p.els.karmaStats.children.map(d => d.children[0].textContent);
+  assert.deepEqual(kstats, ["128","9","4","1","2","300","42","1","2","1","3","1"]);
+  // slice 1 is a read-only dashboard: no channel readout/buttons (deferred to 1b);
+  // the status line shows mode / paused / portal / BSSID only.
+  assert.match(p.els.karmaStatus.textContent, /FULL · portal: Router Update · BSSID DE:AD:BE:EF:00:11/);
+
   // stopped event hides panel, clears green, arbitration text resets
   await p.feed(JSON.stringify({ ev: "tool", tool: "ble", running: false }) + "\n");
   assert.equal(p.els.toolPanelBle.style.display, "none");
   assert.equal(p.els.menuState.textContent, "waiting…");
   assert.equal(p.els.toolStop.style.display, "none", "Stop only in control bar while a panel runs");
+});
+
+test("karma: launch arms the panel then selects; a running karma shows native, Back stops it", async t => {
+  const p = await connected(t);
+  p.api.showTab("WiFi");
+  await tick(); p.device.sent.length = 0;   // drop showTab's setup commands
+  // launch: arm the dashboard panel, then run the Bruce tool from the menu
+  p.api.launchMenuItem("Karma Attack", 3, 7);
+  assert.deepEqual(p.device.sentText(), ["tool start karma\n", "menu select 3 7\n"]);
+  p.device.sent.length = 0;
+  // once karma publishes, the page is in tool mode (native panel, not purple)
+  await p.feed(JSON.stringify({ ev: "tool", tool: "karma", running: true,
+    mode: "PASSIVE", channel: 1, autoHop: true, probes: 5, clients: 0 }) + "\n");
+  assert.equal(p.els.toolPanelKarma.style.display, "block");
+  assert.equal(p.els.navScreen.style.display, "none", "no purple mirror for karma");
+  assert.equal(p.els.toolStop.style.display, "", "Stop control shown in tool mode");
+  // Back from a panel is a one-level `tool stop`, not a full home-unwind
+  await p.els.navBack.click(); await tick();
+  assert.deepEqual(p.device.sentText(), ["tool stop\n"]);
+});
+
+test("karma: launching a panel tool suppresses the purple mirror through setup until the first frame", async t => {
+  const p = await connected(t);
+  p.api.showTab("WiFi");
+  await tick(); p.device.sent.length = 0;
+  p.api.launchMenuItem("Karma Attack", 3, 7);   // sends tool start + select, marks pending launch
+  p.device.sent.length = 0;
+  await p.feed(JSON.stringify({ ok: true, cmd: "tool.start", tool: "karma", running: false }) + "\n");
+  // During WiFi/AP setup (HW-measured ~2-5s) the board reports the TEMPLATE name as
+  // `running` with active:false — a label the page can't map to a panel — while purple
+  // screen frames flow. A real screen-only tool (BLE Spam test) would go purple after the
+  // ~700ms confirm; a pending panel launch must not.
+  await p.feed(JSON.stringify({ ev: "menu", seq: 11, type: 1, active: false,
+    running: "[D] Google Login", title: "Karma Attack", index: -1, options: [] }) + "\n");
+  assert.equal(p.els.navScreen.style.display, "none", "no purple during karma setup");
+  assert.match(p.els.menuState.textContent, /starting Karma/);
+  await sleep(820); await tick();
+  assert.equal(p.els.navScreen.style.display, "none", "still no purple after the confirm window");
+  assert.match(p.els.menuState.textContent, /starting Karma/);
+  // first karma frame -> native panel, pending launch cleared
+  await p.feed(JSON.stringify({ ev: "tool", tool: "karma", running: true,
+    mode: "PASSIVE", channel: 1 }) + "\n");
+  assert.equal(p.els.toolPanelKarma.style.display, "block");
+  assert.equal(p.els.navScreen.style.display, "none");
 });
 
 test("tool replies: status/start arbitration + hint, error surfaced", async t => {
