@@ -2762,8 +2762,15 @@ void karma_setup() {
             if (hopReq == 0) auto_hopping = false;
             else if (hopReq == 1) auto_hopping = true;
             int pauseReq = toolKarmaTakePauseReq();
-            if (pauseReq == 0) karmaPaused = false;
-            else if (pauseReq == 1) karmaPaused = true;
+            // Match the on-device Pause toggle: it also gates the promiscuous radio,
+            // so pause/resume from the phone must do the same (only on a real change).
+            if (pauseReq == 1 && !karmaPaused) {
+                karmaPaused = true;
+                esp_wifi_set_promiscuous(false);
+            } else if (pauseReq == 0 && karmaPaused) {
+                karmaPaused = false;
+                esp_wifi_set_promiscuous(true);
+            }
             int chReq = toolKarmaTakeChannelReq();
             if (chReq >= 1 && chReq <= 13) {
                 auto_hopping = false;        // a manual channel implies manual hop, so it sticks
