@@ -2510,6 +2510,14 @@ test("about: fallback for unknown tool, dedupe audit", async t => {
   assert.equal(p.els.conn.textContent, "simulated board");
   assert.equal(p.els.demobanner.style.display, "block");
   assert.match(html, /DEMO MODE — simulated/);
+  // Logic Analyzer (re-enabled in firmware) has an honest About: needs probes, 3.3V, SUMP
+  p.api.updateAbout("Logic Analyzer");
+  assert.equal(p.els.aboutSummary.textContent, "About: Logic Analyzer");
+  const la = p.els.aboutBody.children.map(c =>
+    [c.textContent, ...(c.children || []).map(x => x.textContent)].join(" ")).join(" ");
+  assert.match(la, /probe/i, "About flags that LA needs physical probes");
+  assert.match(la, /3\.3\s*V/i, "About warns 3.3V logic only");
+  assert.match(la, /SUMP|sigrok|PulseView/, "About names the SUMP/sigrok transport");
 });
 
 test("terminal command reference: link, list, filter, insert-on-click", async t => {
