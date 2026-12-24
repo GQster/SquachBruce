@@ -484,7 +484,7 @@ function updateAbout(label) {
 }
 
 // ---- tabs ----
-const TABS = ["Detector", "Map", "WiFi", "Bluetooth", "RF", "Signal", "Crack", "System", "Terminal", "Flash"];
+const TABS = ["Detector", "WiFi", "Bluetooth", "RF", "Signal", "Crack", "System", "Terminal", "Flash"];
 const CATEGORIES = ["WiFi", "Bluetooth", "RF"];
 // Main-menu label / submenu title per category tab (firmware: BleMenu
 // is "BLE" in the main menu, "Bluetooth" as a title; RF title is
@@ -594,7 +594,6 @@ function showTab(name) {
         if (s) { s.textContent = "Flasher failed to load: " + e.message; s.className = "bad"; } });
   }
   if (name === "Signal") { updateSignalUi(); renderSignal(); updateSigGraph(); }
-  if (name === "Map") renderMap();
   if (!CATEGORIES.includes(name)) updateAbout(name);
   else if (!menuRunning && !effectiveTool()) updateAbout(name);
   updateNavUi();
@@ -1247,47 +1246,124 @@ function aggregateByMac(records) {
   }
   return { mapped, unmapped, total: byMac.size, noGpsCount: unmapped.length };
 }
-// A projector that fits all points (+ optional extra, e.g. my location) into the
-// canvas with equal x/y scale (geographic aspect preserved via cos(lat)).
-function mapProjection(mapped, w, h, pad = 26, extra = []) {
-  const pts = mapped.concat(extra).filter(p => typeof p.lat === "number");
-  if (!pts.length) return null;
-  let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
-  for (const p of pts) { minLat = Math.min(minLat, p.lat); maxLat = Math.max(maxLat, p.lat);
-    minLon = Math.min(minLon, p.lon); maxLon = Math.max(maxLon, p.lon); }
-  const midLat = (minLat + maxLat) / 2;
-  const cos = Math.max(Math.cos(midLat * Math.PI / 180), 1e-6);
-  const geoW = Math.max((maxLon - minLon) * cos, 1e-9), geoH = Math.max(maxLat - minLat, 1e-9);
-  const availW = w - 2 * pad, availH = h - 2 * pad;
-  const scale = Math.min(availW / geoW, availH / geoH);
-  const ox = pad + (availW - geoW * scale) / 2, oy = pad + (availH - geoH * scale) / 2;
-  return (lat, lon) => ({ x: ox + (lon - minLon) * cos * scale, y: oy + (maxLat - lat) * scale });
+// Dots are coloured by device type, grouped into the detector's own categories so
+// related types share a hue; the legend lists the categories present.
+const MAP_CAT_COLOR = {
+  "Flock": "#ff5a3c", "Cameras": "#f6c945", "Tags": "#38bdf8", "Drones": "#a855f7",
+  "Attacks": "#ef4444", "Glasses/Audio": "#22d3ee", "Beacons": "#84cc16", "Other": "#9aa6b2" };
+function typeCat(type) { return TYPE_TO_CAT[String(type || "").toUpperCase().split(",")[0]] || "Other"; }
+function typeColor(type) { return MAP_CAT_COLOR[typeCat(type)] || MAP_CAT_COLOR.Other; }
+
+// Web Mercator world pixels (tile size 256, continuous zoom) so the dots and the
+// opt-in OpenStreetMap tile layer share one coordinate system for pan/zoom.
+const TILE = 256;
+function lonToWorldX(lon, z) { return (lon + 180) / 360 * TILE * Math.pow(2, z); }
+function latToWorldY(lat, z) {
+  const s = Math.max(-0.9999, Math.min(0.9999, Math.sin(lat * Math.PI / 180)));
+  return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * TILE * Math.pow(2, z);
 }
+function worldXToLon(x, z) { return x / (TILE * Math.pow(2, z)) * 360 - 180; }
+function worldYToLat(y, z) {
+  const n = Math.PI - 2 * Math.PI * y / (TILE * Math.pow(2, z));
+  return 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+}
+
 let mapRecords = null;      // null = use the live history
 let mapMode = "dots";       // dots | count | heat
-let mapPlaced = [];         // last projected points, for tap hit-testing
+let mapStreet = false;      // opt-in OSM tile background (off = tileless, no network)
+let mapPlaced = [];         // last projected points (screen px), for tap hit-testing
+let mapView = null;         // { z, cx, cy }; null => auto-fit to the data on next render
+const mapTiles = new Map(); // "z/x/y" -> Image | "err"
 function mapSource() { return mapRecords || history; }
-function confColor(a) {
-  const p = a.peak;
-  return p >= -55 ? "#ff5a3c" : p >= -70 ? "#f6c945" : "#4ade80";  // near / mid / far
+function mapCanvasSize() { const cv = $("mapCanvas"); return [(cv && cv.width) || 800, (cv && cv.height) || 460]; }
+
+function mapFit(pts) {        // pick center + zoom so all points fit the canvas
+  const [W, H] = mapCanvasSize();
+  if (!pts.length) { mapView = { z: 13, cx: 0, cy: 20 }; return; }
+  let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity;
+  for (const p of pts) { a = Math.min(a, p.lat); b = Math.max(b, p.lat); c = Math.min(c, p.lon); d = Math.max(d, p.lon); }
+  const cx = (c + d) / 2, cy = (a + b) / 2;
+  if (a === b && c === d) { mapView = { z: 16, cx, cy }; return; }
+  let z = 19;
+  for (; z > 2; z--) {
+    const w = Math.abs(lonToWorldX(d, z) - lonToWorldX(c, z));
+    const h = Math.abs(latToWorldY(a, z) - latToWorldY(b, z));
+    if (w <= W - 60 && h <= H - 60) break;
+  }
+  mapView = { z, cx, cy };
+}
+function mapOrigin() {        // world-pixel coord of the canvas top-left at the current view
+  const [W, H] = mapCanvasSize(); const z = mapView.z;
+  return [lonToWorldX(mapView.cx, z) - W / 2, latToWorldY(mapView.cy, z) - H / 2];
+}
+function mapProject(lat, lon) {
+  const [ox, oy] = mapOrigin(); const z = mapView.z;
+  return { x: lonToWorldX(lon, z) - ox, y: latToWorldY(lat, z) - oy };
+}
+function mapUnproject(sx, sy) {
+  const [ox, oy] = mapOrigin(); const z = mapView.z;
+  return { lat: worldYToLat(sy + oy, z), lon: worldXToLon(sx + ox, z) };
+}
+function mapPanBy(dx, dy) {    // drag: content follows the pointer
+  if (!mapView) return;
+  const [ox, oy] = mapOrigin(); const z = mapView.z; const [W, H] = mapCanvasSize();
+  mapView.cx = worldXToLon(ox - dx + W / 2, z);
+  mapView.cy = worldYToLat(oy - dy + H / 2, z);
+  renderMap();
+}
+function mapZoomAt(dz, sx, sy) {   // zoom keeping the geo point under (sx,sy) fixed
+  if (!mapView) return;
+  const [W, H] = mapCanvasSize();
+  if (sx === undefined) { sx = W / 2; sy = H / 2; }
+  const before = mapUnproject(sx, sy);
+  mapView.z = Math.max(2, Math.min(19, mapView.z + dz));
+  const after = mapProject(before.lat, before.lon);
+  mapPanBy(sx - after.x, sy - after.y);   // re-center (also re-renders)
+}
+function mapTileUrl(z, x, y) { return "https://tile.openstreetmap.org/" + z + "/" + x + "/" + y + ".png"; }
+function drawMapTiles(ctx, W, H) {   // only when the user opts into the street map
+  if (typeof Image === "undefined") return;             // headless/test env: skip
+  const z = Math.max(1, Math.min(19, Math.round(mapView.z)));
+  const scale = Math.pow(2, mapView.z - z);             // integer-z tiles into a fractional-z view
+  const [ox, oy] = mapOrigin();
+  const n = Math.pow(2, z);
+  const zx = ox / scale, zy = oy / scale;               // canvas top-left in integer-z world px
+  const x0 = Math.floor(zx / TILE), x1 = Math.floor((zx + W / scale) / TILE);
+  const y0 = Math.floor(zy / TILE), y1 = Math.floor((zy + H / scale) / TILE);
+  for (let tx = x0; tx <= x1; tx++) for (let ty = y0; ty <= y1; ty++) {
+    if (ty < 0 || ty >= n) continue;
+    const wx = ((tx % n) + n) % n;                       // wrap longitude
+    const key = z + "/" + wx + "/" + ty;
+    let img = mapTiles.get(key);
+    if (img === undefined) {
+      img = new Image(); img.crossOrigin = "anonymous";
+      mapTiles.set(key, img);
+      img.onload = () => { if (mapStreet) renderMap(); };
+      img.onerror = () => mapTiles.set(key, "err");
+      img.src = mapTileUrl(z, wx, ty);
+    }
+    if (img === "err" || !img.complete || !img.naturalWidth) continue;
+    ctx.drawImage(img, tx * TILE * scale - ox, ty * TILE * scale - oy, TILE * scale, TILE * scale);
+  }
 }
 function renderMap() {
   const cv = $("mapCanvas"); if (!cv || !cv.getContext) return;
-  const ctx = cv.getContext("2d"); const W = cv.width, H = cv.height;
-  ctx.clearRect(0, 0, W, H); ctx.fillStyle = "#070b10"; ctx.fillRect(0, 0, W, H);
+  const ctx = cv.getContext("2d"); const [W, H] = mapCanvasSize();
   const agg = aggregateByMac(mapSource());
-  $("mapSummary").textContent = agg.mapped.length + " device" + (agg.mapped.length === 1 ? "" : "s") +
+  if (!mapView) mapFit(agg.mapped.concat(gpsPos ? [gpsPos] : []));
+  ctx.clearRect(0, 0, W, H); ctx.fillStyle = "#070b10"; ctx.fillRect(0, 0, W, H);
+  if ($("mapSummary")) $("mapSummary").textContent =
+    agg.mapped.length + " device" + (agg.mapped.length === 1 ? "" : "s") +
     " mapped · " + agg.noGpsCount + " no GPS · " + agg.total + " unique MACs" +
     (mapRecords ? " (loaded file)" : " (live session)");
-  mapPlaced = [];
-  const proj = mapProjection(agg.mapped, W, H, 26, gpsPos ? [gpsPos] : []);
-  if (!proj) {
+  if (mapStreet) drawMapTiles(ctx, W, H);
+  mapPlaced = agg.mapped.map(a => { const q = mapProject(a.lat, a.lon); return { ...a, x: q.x, y: q.y }; });
+  if (!agg.mapped.length) {
     ctx.fillStyle = "#8b98a5"; ctx.font = "14px sans-serif"; ctx.textAlign = "center";
-    ctx.fillText("No GPS-tagged devices to map.", W / 2, H / 2 - 8);
-    ctx.fillText("Enable GPS on the Detector tab while scanning, or load an export with GPS.", W / 2, H / 2 + 14);
-    return;
+    ctx.fillText(agg.total ? agg.total + " devices seen, but none are GPS-tagged." : "No data yet.", W / 2, H / 2 - 8);
+    ctx.fillText("Turn on “GPS-tag detections” while scanning, or load an export with GPS.", W / 2, H / 2 + 14);
+    renderMapLegend([]); return;
   }
-  mapPlaced = agg.mapped.map(a => { const q = proj(a.lat, a.lon); return { ...a, x: q.x, y: q.y }; });
   const maxCount = Math.max(1, ...mapPlaced.map(p => p.count));
   if (mapMode === "heat") {
     for (const p of mapPlaced) {
@@ -1299,10 +1375,9 @@ function renderMap() {
   } else {
     for (const p of mapPlaced) {
       const r = 5 + 6 * (p.count / maxCount);
-      ctx.fillStyle = confColor(p);
+      ctx.fillStyle = typeColor(p.type);
       ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
       ctx.strokeStyle = "#0b0f14"; ctx.lineWidth = 1; ctx.stroke();
-      p._r = r;
       if (mapMode === "count") {
         ctx.fillStyle = "#e7edf3"; ctx.font = "11px sans-serif"; ctx.textAlign = "center";
         ctx.textBaseline = "middle"; ctx.fillText(String(p.count), p.x, p.y - r - 7);
@@ -1310,31 +1385,38 @@ function renderMap() {
     }
   }
   if (gpsPos) {                                   // my location: a cyan ring + crosshair
-    const q = proj(gpsPos.lat, gpsPos.lon);
+    const q = mapProject(gpsPos.lat, gpsPos.lon);
     ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, Math.PI * 2); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(q.x - 11, q.y); ctx.lineTo(q.x + 11, q.y);
     ctx.moveTo(q.x, q.y - 11); ctx.lineTo(q.x, q.y + 11); ctx.stroke();
   }
+  if (mapStreet) {                                // tile attribution
+    ctx.fillStyle = "#8b98a5"; ctx.font = "10px sans-serif"; ctx.textAlign = "right"; ctx.textBaseline = "alphabetic";
+    ctx.fillText("© OpenStreetMap contributors", W - 4, H - 4);
+  }
+  renderMapLegend(agg.mapped);
+}
+function renderMapLegend(mapped) {
+  const el = $("mapLegend"); if (!el) return;
+  if (mapMode === "heat" || !mapped.length) { el.innerHTML = ""; return; }
+  const cats = [...new Set(mapped.map(p => typeCat(p.type)))];
+  el.innerHTML = cats.map(c =>
+    '<span class="lg"><i class="sw" style="background:' + MAP_CAT_COLOR[c] + '"></i>' + c + "</span>").join("");
 }
 function mapCardFor(p) {
   $("mapCard").textContent = p.type + " · " + (p.name || p.vendor || p.mac) +
     " · " + p.count + " ping" + (p.count === 1 ? "" : "s") + " · peak " + p.peak + " dBm" +
     " · " + p.mac + " · " + p.first + " → " + p.last;
 }
-function mapHandleTap(cx, cy) {                    // nearest dot within a small radius
-  let best = null, bestD = 20 * 20;
+function mapTapAt(sx, sy) {                        // nearest dot within a small radius
+  let best = null, bestD = 22 * 22;
   for (const p of mapPlaced) {
-    const d = (p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy);
+    const d = (p.x - sx) * (p.x - sx) + (p.y - sy) * (p.y - sy);
     if (d < bestD) { bestD = d; best = p; }
   }
   if (best) mapCardFor(best);
 }
-if ($("mapCanvas")) $("mapCanvas").onclick = e => {
-  const cv = $("mapCanvas"), rect = cv.getBoundingClientRect();
-  mapHandleTap((e.clientX - rect.left) * cv.width / rect.width,
-               (e.clientY - rect.top) * cv.height / rect.height);
-};
 function setMapMode(m) {
   mapMode = m;
   setPressed($("mapModeDots"), m === "dots");
@@ -1343,24 +1425,95 @@ function setMapMode(m) {
   renderMap();
 }
 function setMapSource(records, live) {
-  mapRecords = records; setPressed($("mapUseLive"), live); $("mapCard").textContent = "";
+  mapRecords = records; mapView = null;         // refit the view to the new data
+  setPressed($("mapUseLive"), live); if ($("mapCard")) $("mapCard").textContent = "";
   renderMap();
 }
-function loadMapFile(file, parse) {
+function setMapStreet(on) {
+  mapStreet = on;
+  const b = $("mapStreetToggle");
+  if (b) { b.textContent = "🗺 Street map: " + (on ? "on" : "off"); setPressed(b, on); }
+  renderMap();
+}
+// One upload button: sniff JSON (starts with [ or {) vs CSV. All parsed in-browser.
+function parseHistoryAuto(text) {
+  const t = String(text || "").replace(/^\uFEFF/, "").trimStart();
+  return (t[0] === "[" || t[0] === "{") ? parseHistoryJSON(t) : parseHistoryCSV(t);
+}
+function loadMapFile(file) {
   if (!file) return;
   const rd = new FileReader();
   rd.onload = () => {
-    try { setMapSource(parse(String(rd.result)), false); }
-    catch (err) { $("mapSummary").textContent = "Couldn't read that file: " + err.message; }
+    try { setMapSource(parseHistoryAuto(String(rd.result)), false); }
+    catch (err) { if ($("mapSummary")) $("mapSummary").textContent = "Couldn't read that file: " + err.message; }
   };
   rd.readAsText(file);
 }
+function resizeMapCanvas() {   // match the canvas backing store to its on-screen size
+  const cv = $("mapCanvas"); if (!cv) return;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (w > 0 && h > 0 && (cv.width !== w || cv.height !== h)) { cv.width = w; cv.height = h; }
+}
+function openMap() {
+  const ov = $("mapOverlay"); if (!ov) return;
+  ov.hidden = false;
+  resizeMapCanvas(); mapView = null;            // fresh fit each time it opens
+  renderMap();
+}
+function closeMap() { const ov = $("mapOverlay"); if (ov) ov.hidden = true; }
+if ($("openMap")) $("openMap").onclick = openMap;
+if ($("mapClose")) $("mapClose").onclick = closeMap;
 $("mapUseLive").onclick = () => setMapSource(null, true);
 $("mapModeDots").onclick = () => setMapMode("dots");
 $("mapModeCount").onclick = () => setMapMode("count");
 $("mapModeHeat").onclick = () => setMapMode("heat");
-$("mapLoadJson").onchange = e => loadMapFile(e.target.files && e.target.files[0], parseHistoryJSON);
-$("mapLoadCsv").onchange = e => loadMapFile(e.target.files && e.target.files[0], parseHistoryCSV);
+$("mapStreetToggle").onclick = () => setMapStreet(!mapStreet);
+$("mapZoomIn").onclick = () => mapZoomAt(1);
+$("mapZoomOut").onclick = () => mapZoomAt(-1);
+$("mapReset").onclick = () => { mapView = null; renderMap(); };
+$("mapLoadFile").onchange = e => loadMapFile(e.target.files && e.target.files[0]);
+// Pointer: drag to pan, two-finger pinch to zoom, a tap (little movement) hit-tests.
+(function mapPointerSetup() {
+  const cv = $("mapCanvas"); if (!cv) return;
+  const active = new Map(); let lastX = 0, lastY = 0, moved = 0, pinch = 0;
+  const kx = () => { const r = cv.getBoundingClientRect(); return cv.width / (r.width || cv.width); };
+  const ky = () => { const r = cv.getBoundingClientRect(); return cv.height / (r.height || cv.height); };
+  const toX = cxp => { const r = cv.getBoundingClientRect(); return (cxp - r.left) * kx(); };
+  const toY = cyp => { const r = cv.getBoundingClientRect(); return (cyp - r.top) * ky(); };
+  cv.onpointerdown = e => {
+    active.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (cv.setPointerCapture) { try { cv.setPointerCapture(e.pointerId); } catch (_) {} }
+    lastX = e.clientX; lastY = e.clientY; moved = 0;
+    if (active.size === 2) { const a = [...active.values()]; pinch = Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y); }
+  };
+  cv.onpointermove = e => {
+    if (!active.has(e.pointerId)) return;
+    active.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (active.size === 2) {
+      const a = [...active.values()]; const dist = Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y);
+      if (pinch > 0 && Math.abs(dist - pinch) > 2) {
+        mapZoomAt(Math.log2(dist / pinch), toX((a[0].x + a[1].x) / 2), toY((a[0].y + a[1].y) / 2));
+        pinch = dist;
+      }
+      return;
+    }
+    const dx = (e.clientX - lastX) * kx(), dy = (e.clientY - lastY) * ky();
+    lastX = e.clientX; lastY = e.clientY; moved += Math.abs(dx) + Math.abs(dy);
+    mapPanBy(dx, dy);
+  };
+  const up = e => {
+    if (!active.has(e.pointerId)) return;
+    active.delete(e.pointerId); pinch = 0;
+    if (moved < 6) mapTapAt(toX(e.clientX), toY(e.clientY));   // a tap, not a drag
+  };
+  cv.onpointerup = up; cv.onpointercancel = up;
+  cv.onwheel = e => { if (e.preventDefault) e.preventDefault();
+    mapZoomAt(e.deltaY < 0 ? 0.5 : -0.5, toX(e.clientX), toY(e.clientY)); };
+})();
+if (typeof window !== "undefined" && window.addEventListener)
+  window.addEventListener("resize", () => {
+    const ov = $("mapOverlay"); if (ov && !ov.hidden) { resizeMapCanvas(); renderMap(); }
+  });
 setMapMode("dots"); setPressed($("mapUseLive"), true);
 $("gpsToggle").onchange = e => { updateToggleUi();
   if (e.target.checked) {

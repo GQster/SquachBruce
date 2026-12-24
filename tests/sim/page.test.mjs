@@ -41,8 +41,10 @@ const HOOK = `
   pocketPressDown, pocketPressMove, pocketPressUp, cancelPocketPress,
   get pocketOpen() { return pocketOpen; }, setPocketHoldMs: ms => { pocketHoldMs = ms; },
   get menuSnap() { return menuSnap; }, get fsCwd() { return fsCwd; }, HISTORY_CAP,
-  parseHistoryJSON, parseHistoryCSV, aggregateByMac, renderMap, setMapMode, setMapSource,
-  mapHandleTap, get mapMode() { return mapMode; }, get mapPlaced() { return mapPlaced; } };`;
+  parseHistoryJSON, parseHistoryCSV, parseHistoryAuto, aggregateByMac, renderMap, setMapMode,
+  setMapSource, setMapStreet, openMap, closeMap, mapTapAt, mapZoomAt, mapPanBy, typeColor,
+  get mapMode() { return mapMode; }, get mapPlaced() { return mapPlaced; },
+  get mapStreet() { return mapStreet; }, get mapView() { return mapView; } };`;
 
 class El {
   constructor(tag, id = "") {
@@ -1484,6 +1486,26 @@ test("map viewer: parse JSON/CSV + aggregate one point per MAC at strongest-RSSI
   assert.equal(precs[1].conf, undefined);
 });
 
+test("map viewer: GPS loads from a full-column export CSV + JSON (regression: Grant's bug)", async t => {
+  const p = loadPage(t);
+  const cols = ["ts","ev","mac","type","conf","rssi","peak","ch","ble","name","vendor","seen","lat","lon","acc","ridId","ridSource","ridLat","ridLon","ridAltM","ridSpeedMs","ridHeadingDeg","ridOpLat","ridOpLon","ridOperatorId"];
+  const esc = v => '"' + String(v === undefined ? "" : v).replace(/"/g, '""') + '"';
+  const recs = [
+    { ts:"2026-12-23T18:00:01Z", ev:"detect", mac:"AA:BB:CC:DD:EE:01", type:"FLOCK", conf:"high", rssi:-55, peak:-50, ch:6, ble:false, name:"Flock-1", vendor:"Flock Safety", seen:3, lat:42.328, lon:-71.063, acc:15 },
+    { ts:"2026-12-23T18:00:05Z", ev:"detect", mac:"AA:BB:CC:DD:EE:02", type:"TILE", conf:"med", rssi:-72, peak:-70, ch:1, ble:true, name:"", vendor:"", seen:1, lat:42.329, lon:-71.065, acc:12 },
+  ];
+  const csv = cols.join(",") + "\n" + recs.map(r => cols.map(c => esc(r[c])).join(",")).join("\n");
+  const pc = p.api.parseHistoryCSV(csv);
+  assert.equal(typeof pc[0].lat, "number", "CSV lat coerced to number");
+  assert.equal(pc[0].lat, 42.328);
+  assert.equal(pc[0].ev, "detect");
+  const aggCsv = p.api.aggregateByMac(pc);
+  assert.equal(aggCsv.mapped.length, 2, "both GPS-tagged MACs map from CSV");
+  assert.equal(aggCsv.noGpsCount, 0);
+  const aggJson = p.api.aggregateByMac(p.api.parseHistoryJSON(JSON.stringify(recs)));
+  assert.equal(aggJson.mapped.length, 2, "both GPS-tagged MACs map from JSON");
+});
+
 test("map viewer: renders dots/count/heat, summary counts, tap shows a card", async t => {
   const p = loadPage(t);
   const recs = [
@@ -1493,7 +1515,7 @@ test("map viewer: renders dots/count/heat, summary counts, tap shows a card", as
     { ev:"detect", mac:"CC:22", type:"SDR",   rssi:-60, peak:-55, ts:"T1" },
   ];
   const calls = p.els.mapCanvas.getContext().calls;
-  p.api.showTab("Map");
+  p.api.openMap();
   calls.length = 0;
   p.api.setMapSource(recs, false);                 // renders, current mode = dots
   assert.match(p.els.mapSummary.textContent, /2 devices mapped/);
@@ -1511,12 +1533,46 @@ test("map viewer: renders dots/count/heat, summary counts, tap shows a card", as
   assert.ok(!calls.some(c => c[0] === "fillText"), "heat has no count labels");
   p.api.setMapMode("dots");
   const pt = p.api.mapPlaced.find(q => q.mac === "AA:00");
-  p.api.mapHandleTap(pt.x, pt.y);
+  p.api.mapTapAt(pt.x, pt.y);
   assert.match(p.els.mapCard.textContent, /AA:00/);
   assert.match(p.els.mapCard.textContent, /2 pings/);
   p.api.setMapSource([], false);                   // empty -> friendly empty state
   assert.equal(p.api.mapPlaced.length, 0);
   assert.match(p.els.mapSummary.textContent, /0 devices mapped/);
+});
+
+test("map viewer: one upload sniffs JSON vs CSV; dots coloured by type; open/close; street toggle; pan/zoom", async t => {
+  const p = loadPage(t);
+  // one upload button -> content sniff
+  const jsonText = JSON.stringify([{ ev:"detect", mac:"AA:00", type:"FLOCK", rssi:-50, lat:42, lon:-71, ts:"T1" }]);
+  const csvText = "ts,ev,mac,type,rssi,lat,lon\n\"T1\",\"detect\",\"BB:11\",\"TILE\",\"-60\",\"42.1\",\"-71.1\"";
+  assert.equal(p.api.parseHistoryAuto(jsonText).length, 1, "sniffs JSON");
+  assert.equal(p.api.parseHistoryAuto("\uFEFF" + jsonText).length, 1, "sniffs JSON past BOM");
+  const fromCsv = p.api.parseHistoryAuto(csvText);
+  assert.equal(fromCsv.length, 1, "sniffs CSV"); assert.equal(fromCsv[0].lat, 42.1);
+  // colour by device type (grouped into detector categories)
+  assert.equal(p.api.typeColor("FLOCK"), "#ff5a3c");
+  assert.equal(p.api.typeColor("TILE"), "#38bdf8", "Tags category colour");
+  assert.equal(p.api.typeColor("NOPE"), "#9aa6b2", "unknown -> Other");
+  // open/close overlay
+  p.api.openMap();  assert.equal(p.els.mapOverlay.hidden, false, "opens");
+  p.api.closeMap(); assert.equal(p.els.mapOverlay.hidden, true, "closes");
+  // legend lists the categories present (dots/count only)
+  p.api.setMapSource([
+    { ev:"detect", mac:"AA:00", type:"FLOCK", rssi:-50, lat:42.00, lon:-71.00, ts:"T1" },
+    { ev:"detect", mac:"BB:11", type:"TILE",  rssi:-60, lat:42.02, lon:-71.03, ts:"T1" },
+  ], false);
+  assert.match(p.els.mapLegend.innerHTML, /Flock/);
+  assert.match(p.els.mapLegend.innerHTML, /Tags/);
+  p.api.setMapMode("heat"); assert.equal(p.els.mapLegend.innerHTML, "", "no legend in heat mode");
+  p.api.setMapMode("dots");
+  // street-map opt-in toggle (tiles are not fetched in the headless test env)
+  p.api.setMapStreet(true);  assert.equal(p.api.mapStreet, true); assert.match(p.els.mapStreetToggle.textContent, /on/);
+  p.api.setMapStreet(false); assert.equal(p.api.mapStreet, false); assert.match(p.els.mapStreetToggle.textContent, /off/);
+  // interactive: zoom increases z, pan shifts the center
+  const z0 = p.api.mapView.z, cx0 = p.api.mapView.cx;
+  p.api.mapZoomAt(1, 100, 50); assert.ok(p.api.mapView.z > z0, "zoom in raises z");
+  p.api.mapPanBy(40, 0);       assert.notEqual(p.api.mapView.cx, cx0, "pan shifts center lon");
 });
 
 test("b64 helpers round-trip unicode and binary", async t => {

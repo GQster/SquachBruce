@@ -190,8 +190,19 @@
   label.field input, label.field select { width:100%; min-width:0; }
   textarea { width:100%; min-height:160px; font-family:ui-monospace, monospace; font-size:14px; }
   canvas#huntgraph { width:100%; max-width:100%; height:90px; background:#070b10; border:1px solid #1a2431; border-radius:8px; }
-  canvas#mapCanvas { width:100%; max-width:100%; aspect-ratio:800/460; height:auto; background:#070b10; border:1px solid #1a2431; border-radius:8px; touch-action:manipulation; }
-  #panelMap .seg button.state-on { background:var(--green-bright); border-color:#4ade80; color:var(--green-ink); }
+  #mapOverlay { position:fixed; inset:0; z-index:9000; background:#0b0f14; display:flex; flex-direction:column; gap:8px; padding:8px; padding-top:calc(env(safe-area-inset-top,0px) + 8px); overflow:hidden; }
+  #mapOverlay[hidden] { display:none; }
+  #mapBar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  #mapBar #mapSummary { flex:1 1 140px; min-width:0; }
+  #mapBar #mapClose { margin-left:auto; }
+  #mapCtrls { margin:0; }
+  #mapOverlay .seg button.state-on { background:var(--green-bright); border-color:#4ade80; color:var(--green-ink); }
+  canvas#mapCanvas { flex:1 1 auto; width:100%; min-height:0; background:#070b10; border:1px solid #1a2431; border-radius:8px; touch-action:none; }
+  #mapLegend { display:flex; flex-wrap:wrap; gap:4px 12px; }
+  #mapLegend span.lg { display:inline-flex; align-items:center; gap:5px; }
+  #mapLegend i.sw { width:11px; height:11px; border-radius:50%; display:inline-block; }
+  #mapAbout { border:1px solid #1f2937; border-radius:8px; padding:2px 10px; }
+  #mapAbout > summary { cursor:pointer; min-height:36px; display:flex; align-items:center; }
   /* Detector: collapsible hunt, type-filter chips, alert-rule pills. */
   details#huntBox { border:1px solid #1f2937; border-radius:10px; padding:2px 10px; margin:8px 0; }
   details#huntBox > summary { cursor:pointer; min-height:40px; display:flex; align-items:center; gap:8px; }
@@ -349,7 +360,6 @@
 <div id="demobanner">⚠ DEMO MODE — simulated SquachBruce board, all data is fake</div>
 <nav class="tabs">
   <button id="tabDetector" class="active" data-tip="Detector: live WiFi/BLE detections, hunt RSSI meter, history exports.">Detector</button>
-  <button id="tabMap" data-tip="Map: plot unique devices (by MAC) from this session or a loaded JSON/CSV on a tileless, GPS-tagged map.">🗺 Map</button>
   <button id="tabWiFi" data-tip="WiFi menu: attacks, Evil Portal, Sniffer, Channel Analyzer, SDR.">WiFi</button>
   <button id="tabBluetooth" data-tip="Bluetooth menu: BLE Scan, spam, suite, Bad BLE.">Bluetooth</button>
   <button id="tabRF" data-tip="RF menu: sub-GHz scan/record/spectrum and the SDR panel.">RF</button>
@@ -377,6 +387,7 @@
     <button id="exportJson" data-tip="Download this session's phone-side detection history as JSON (includes GPS fields if tagged).">⬇ Export JSON</button>
     <button id="exportCsv" data-tip="Download this session's phone-side detection history as CSV.">⬇ Export CSV</button>
     <button id="clearHistory" data-tip="Clear the phone-side history and stats (does not clear the board's list).">Clear history</button>
+    <button id="openMap" data-tip="Open the map: plot unique devices (by MAC) from this session or a loaded JSON/CSV export, by GPS tag. Interactive — pan, zoom, optional street map.">🗺 Map</button>
     <span class="status" id="exportStat"></span>
   </div>
   <details id="huntBox">
@@ -430,22 +441,37 @@
   <p class="status" id="transportHint"></p>
 </section>
 
-<section class="panel" id="panelMap">
-  <div class="row seg">
-    <button id="mapUseLive" data-tip="Map this session's live detection history.">Live data</button>
-    <label class="field" style="flex-flow:row;align-items:center;gap:6px;min-width:0" data-tip="Load a saved history JSON export and map it. Parsed in this browser; nothing is uploaded.">⬆ JSON<input type="file" id="mapLoadJson" accept=".json,application/json" data-tip="Load a saved history JSON export and map it. Parsed in this browser; nothing is uploaded."></label>
-    <label class="field" style="flex-flow:row;align-items:center;gap:6px;min-width:0" data-tip="Load a saved history CSV export and map it. Parsed in this browser; nothing is uploaded.">⬆ CSV<input type="file" id="mapLoadCsv" accept=".csv,text/csv" data-tip="Load a saved history CSV export and map it. Parsed in this browser; nothing is uploaded."></label>
+<div id="mapOverlay" hidden>
+  <div id="mapBar">
+    <strong>🗺 Device map</strong>
+    <span class="status" id="mapSummary">No data mapped yet.</span>
+    <button id="mapClose" class="iconbtn" data-tip="Close the map and return to the Detector tab.">✕ Close</button>
   </div>
-  <div class="row seg">
-    <button id="mapModeDots" data-tip="One dot per device (MAC).">Dots</button>
+  <div class="row seg" id="mapCtrls">
+    <button id="mapUseLive" data-tip="Map this session's live detection history.">Live data</button>
+    <label class="field" style="flex-flow:row;align-items:center;gap:6px;min-width:0" data-tip="Load a saved history export (JSON or CSV) and map it — the type is detected automatically. Parsed in this browser; nothing is uploaded.">⬆ Load file<input type="file" id="mapLoadFile" accept=".json,.csv,application/json,text/csv" data-tip="Load a saved history export (JSON or CSV); type auto-detected. Parsed in this browser; nothing is uploaded."></label>
+    <button id="mapModeDots" data-tip="One dot per device (MAC), coloured by device type.">Dots</button>
     <button id="mapModeCount" data-tip="One dot per device, labelled with how many times it pinged.">Dots + count</button>
     <button id="mapModeHeat" data-tip="Density heatmap — more devices nearby = hotter.">Heatmap</button>
+    <button id="mapStreetToggle" data-tip="Opt-in street-map background from OpenStreetMap. OFF by default: turning it on fetches map tiles over the network, which reveals the area you're viewing to the tile server. Dots and your data never leave this browser.">🗺 Street map: off</button>
+    <button id="mapZoomOut" data-tip="Zoom out.">－</button>
+    <button id="mapZoomIn" data-tip="Zoom in.">＋</button>
+    <button id="mapReset" data-tip="Reset the view to fit all mapped devices.">Reset view</button>
   </div>
-  <canvas id="mapCanvas" width="800" height="460" data-tip="One point per unique device (MAC), placed at the GPS fix of its strongest detection. Tap a dot for its details."></canvas>
-  <div class="status" id="mapSummary">No data mapped yet — turn on GPS (Detector tab) while scanning, or load a saved export.</div>
+  <canvas id="mapCanvas" width="800" height="460" data-tip="One point per unique device (MAC), placed at the GPS fix of its strongest detection, coloured by type. Drag to pan, wheel/pinch or ＋/－ to zoom, tap a dot for details."></canvas>
+  <div class="status" id="mapLegend"></div>
   <div class="status" id="mapCard"></div>
-  <p class="status" style="font-size:12px">Tileless by design: positions are GPS-relative and computed in this browser — nothing is uploaded and no map tiles are fetched, so your location isn't leaked. One point per MAC at its strongest-signal fix; devices with no GPS tag are counted but not plotted. A street-map background is a planned opt-in.</p>
-</section>
+  <details id="mapAbout">
+    <summary data-tip="What the map shows and each control does.">About the map &amp; options</summary>
+    <div class="status" style="font-size:13px; line-height:1.5">
+      <p><b>What it shows.</b> One point per unique device (by MAC), placed at the GPS fix of its <i>strongest</i> detection. Devices that were never GPS-tagged are counted in the summary but can't be plotted. To get positions, turn on <b>GPS-tag detections</b> on the Detector tab while scanning, or load an export whose rows have GPS.</p>
+      <p><b>Data source.</b> <b>Live data</b> maps this session's history. <b>Load file</b> opens a saved JSON or CSV export (type auto-detected) and maps that instead — parsed entirely in this browser.</p>
+      <p><b>View modes.</b> <b>Dots</b> = one dot per device, coloured by type (see legend). <b>Dots + count</b> adds each device's ping count. <b>Heatmap</b> shades areas by how many devices are nearby (hotter = more).</p>
+      <p><b>Interaction.</b> Drag to pan, mouse-wheel or pinch to zoom, or use ＋ / － and <b>Reset view</b>. Tap a dot for its MAC, type, ping count, peak signal and first/last time.</p>
+      <p><b>Street map (opt-in).</b> Off by default. The map is <b>tileless</b> — positions are computed here and nothing is uploaded, so your location isn't leaked. Turning <b>Street map</b> on fetches background tiles from OpenStreetMap, which reveals the area you're viewing to that tile server and needs a network connection; your detection data still never leaves the browser. Map tiles © OpenStreetMap contributors.</p>
+    </div>
+  </details>
+</div>
 
 <!-- ================= WiFi / Bluetooth / RF ================= -->
 <section class="panel" id="panelWiFi"><div id="catSlotWiFi"></div></section>
