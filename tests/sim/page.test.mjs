@@ -634,6 +634,43 @@ test("Detector: type filter hides a category from the list but keeps logging", a
   assert.equal(p.api.detections.size, 2, "everything is still logged (filter is display-only)");
 });
 
+test("Detector: Networks/Computers are opt-in chips that toggle board reporting", async t => {
+  const p = await connected(t);
+  // new categories exist and start OFF (so they don't flood the surveillance list)
+  assert.equal(p.api.typeToCat("NETWORK"), "Networks");
+  assert.equal(p.api.typeToCat("COMPUTER"), "Computers");
+  assert.equal(p.api.catShown.Networks, false, "Networks off by default");
+  assert.equal(p.api.catShown.Computers, false, "Computers off by default");
+
+  // a NETWORK detection is logged but hidden while the chip is off
+  p.api.handleLine(JSON.stringify({ ev: "detect", mac: "A0:91:A2:11:22:33", type: "NETWORK",
+    conf: "high", rssi: -55, ble: false, ch: 6, name: "HomeWiFi", vendor: "Netgear", seen: 1 }));
+  p.els.detTabWifi.onclick();
+  assert.match(p.els.rows.innerHTML, /All 1 detection\(s\) hidden/, "NETWORK hidden while the chip is off");
+
+  const chip = c => p.els.typeFilters.children.find(x => x.id === "catchip_" + c);
+  const types = () => p.els.rows.children.map(r => r.children[0].querySelector("b").textContent);
+
+  // turning the chip on tells the board to report networks AND reveals the row
+  p.device.sent.length = 0;
+  chip("Networks").onclick();
+  assert.deepEqual(p.device.sentText(), ["detector report networks on\n"], "chip on → board reports networks");
+  assert.equal(p.api.catShown.Networks, true);
+  assert.deepEqual([...types()], ["NETWORK"], "NETWORK now shown");
+
+  // turning it off tells the board to stop
+  p.device.sent.length = 0;
+  chip("Networks").onclick();
+  assert.deepEqual(p.device.sentText(), ["detector report networks off\n"]);
+
+  // a detector status syncs the chips to the board state without echoing a command
+  p.device.sent.length = 0;
+  p.api.handleLine(JSON.stringify({ running: true, filter: "med", reportNetworks: false, reportComputers: true,
+    radio: { wifiUp: true, bleUp: true, canRun: "both", owner: "detector", reason: "ok" } }));
+  assert.equal(p.api.catShown.Computers, true, "status reportComputers=true syncs the chip on");
+  assert.equal(p.device.sentText().filter(x => /detector report/.test(x)).length, 0, "status sync is silent");
+});
+
 test("Detector: alert rules match by category and minimum confidence", async t => {
   const p = await connected(t);
   p.api.alertRules.length = 0;

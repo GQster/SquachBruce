@@ -68,6 +68,15 @@ public:
     void setMinConfidence(Confidence c) { _minConf = c; }
     Confidence minConfidence() const { return _minConf; }
 
+    // Opt-in extra categories (default off, so the surveillance-only list is
+    // unchanged). On: unmatched WiFi beacons report as NETWORK and unmatched
+    // WiFi clients (probe/data) as COMPUTER. Persist for the session; the page
+    // syncs them from statusJson and toggles them with `detector report`.
+    void setReportNetworks(bool b) { _reportNetworks = b; }
+    void setReportComputers(bool b) { _reportComputers = b; }
+    bool reportNetworks() const { return _reportNetworks; }
+    bool reportComputers() const { return _reportComputers; }
+
     // Hunt: lock onto one MAC, HUNT_RSSI events at ~4Hz while it's heard.
     void hunt(const uint8_t mac[6]); // nullptr clears
     bool hunting() const { return _huntActive; }
@@ -95,6 +104,8 @@ private:
     RadioPick _pick = RadioPick::WIFI;
     DetectorMode _mode = DetectorMode::STOPPED;
     Confidence _minConf = Confidence::MED_CONF;
+    bool _reportNetworks = false;
+    bool _reportComputers = false;
     volatile uint8_t _channel = 0;
     bool _huntActive = false;
     uint8_t _huntMac[6] = {0};

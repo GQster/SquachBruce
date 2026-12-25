@@ -201,8 +201,8 @@ const b64dec = s => new TextDecoder().decode(b64decodeBytes(s));
 const ABOUT = {
 "Detector": ["Passive WiFi + BLE scan for trackers and surveillance gear (Flock/ALPR, Axon, Meta glasses, AirTags, Tile/Samsung/Google tags, skimmers, drones) using SquachWatch signatures. Drones broadcasting Remote ID (ASTM F3411/OpenDroneID over BLE, WiFi beacon or WiFi NAN) are decoded: serial, position, altitude, speed, heading and operator position.",
   ["Start scan on the Detector tab.", "Filter Med + High unless hunting something faint.", "Tap a row to Hunt it; walk and watch RSSI rise toward the device.", "On a phone, tap \uD83C\uDF19 Hide screen to pocket it: the screen blacks out, scanning keeps running, and a long hold (~1.3s) anywhere unlocks back here.", "Export history (JSON/CSV) or GPS-tag from the Detector tab."],
-  "Type = matched signature, Conf = match confidence, RSSI closer to 0 = stronger. HIGH rows are the ones to act on. DRONE rows with Remote ID show the drone serial, live position/altitude/speed/heading and the operator (or takeoff) position, with map links; updates arrive about once a second while it moves.",
-  "LOW matches use shared module-vendor address blocks and false-positive on ordinary dev boards. Passive only: it hears beacons, it cannot see silent devices. Remote ID is unauthenticated — a transmitter can claim any identity or position. 2.4 GHz only: 5 GHz Remote ID and BLE long-range coded PHY are not heard. Operator position may be the takeoff point, not the pilot, on broadcast modules. Hide screen (pocket mode) is phone-only and keeps the page awake with a screen Wake Lock so reads don't gap; if the lock is denied it still blacks out. It cannot keep scanning once the phone truly sleeps or the browser closes — the web has no background USB; that would need a native app or an on-board session log."],
+  "Type = matched signature, Conf = match confidence, RSSI closer to 0 = stronger. HIGH rows are the ones to act on. DRONE rows with Remote ID show the drone serial, live position/altitude/speed/heading and the operator (or takeoff) position, with map links; updates arrive about once a second while it moves. The Show chips filter the list by category; two of them — Networks and Computers — are off by default and, when turned on, tell the board to also report ordinary WiFi access points (Networks) and nearby WiFi client devices like phones and laptops (Computers), not just surveillance gear. They are opt-in because together they can be a lot of traffic.",
+  "LOW matches use shared module-vendor address blocks and false-positive on ordinary dev boards. Passive only: it hears beacons, it cannot see silent devices. Computers is best-effort by vendor OUI from the client's probe/data frames: modern phones and laptops randomize their MAC, so many show as “random MAC” and cannot be attributed to a maker — it is a class hint, not identity. Networks lists every AP the board hears; in a dense area that is a long list. Remote ID is unauthenticated — a transmitter can claim any identity or position. 2.4 GHz only: 5 GHz Remote ID and BLE long-range coded PHY are not heard. Operator position may be the takeoff point, not the pilot, on broadcast modules. Hide screen (pocket mode) is phone-only and keeps the page awake with a screen Wake Lock so reads don't gap; if the lock is denied it still blacks out. It cannot keep scanning once the phone truly sleeps or the browser closes — the web has no background USB; that would need a native app or an on-board session log."],
 "Sniffer": ["Counts WiFi frames in promiscuous mode: packets, beacons, EAPOL, handshakes, deauths.",
   ["WiFi → Sniffer.", "Watch counters; channel hops 1–13.", "Back to stop."],
   "Handshakes = distinct APs with a full EAPOL M1–M4 exchange seen. A deauth counter climbing fast means someone is deauthing nearby.",
@@ -1071,13 +1071,19 @@ const DET_CATS = {
   "Attacks": ["DEAUTH", "EVIL TWIN", "HACKER", "SKIMMER"],
   "Glasses/Audio": ["META", "LISTENER", "RAVEN"],
   "Beacons": ["IBEACON", "LORAWAN"],
+  "Networks": ["NETWORK"],
+  "Computers": ["COMPUTER"],
   "Other":   ["UNKNOWN", "MY ALERT"],
 };
+// Opt-in categories: the board only reports these while on (default off), so they
+// don't drown the surveillance list. Toggling the chip also flips board reporting.
+const DET_REPORT_CATS = { "Networks": "networks", "Computers": "computers" };
 const TYPE_TO_CAT = (() => { const m = {}; for (const c in DET_CATS) for (const t of DET_CATS[c]) m[t] = c; return m; })();
 const DET_CAT_NAMES = Object.keys(DET_CATS);
 function typeToCat(type) { return TYPE_TO_CAT[String(type || "").toUpperCase()] || "Other"; }
 const catShown = {};                              // category -> shown in the list (default all on)
 for (const c of DET_CAT_NAMES) catShown[c] = true;
+for (const c in DET_REPORT_CATS) catShown[c] = false; // opt-in categories start off
 const CONF_RANK = { low: 0, med: 1, high: 2 };
 function buildTypeFilters() {
   const box = $("typeFilters");
@@ -1087,10 +1093,27 @@ function buildTypeFilters() {
     chip.id = "catchip_" + c;
     chip.className = "chip" + (catShown[c] ? " on" : "");
     chip.textContent = c;
-    chip.setAttribute("data-tip", "Toggle showing " + c + " in the list below (still logged either way).");
-    chip.onclick = () => { catShown[c] = !catShown[c]; setClass(chip, "on", catShown[c]); render(); };
+    const reportCat = DET_REPORT_CATS[c];
+    chip.setAttribute("data-tip", reportCat
+      ? (c === "Networks"
+          ? "Also show nearby WiFi networks (access points), not just surveillance gear. Off by default; turning it on tells the board to report every AP it hears."
+          : "Also show nearby computers/phones (WiFi clients), by vendor OUI. Off by default. Best-effort only: many phones/laptops randomize their MAC, so they show as ‘random MAC’ and can't be identified.")
+      : "Toggle showing " + c + " in the list below (still logged either way).");
+    chip.onclick = () => {
+      catShown[c] = !catShown[c];
+      setClass(chip, "on", catShown[c]);
+      // Opt-in categories also switch board reporting on/off.
+      if (reportCat && connectedNow()) send("detector report " + reportCat + " " + (catShown[c] ? "on" : "off"));
+      render();
+    };
     box.appendChild(chip);
   }
+}
+// Sync an opt-in chip to the board's reported state (from detector status).
+function setReportChip(cat, on) {
+  catShown[cat] = on;
+  const chip = $("catchip_" + cat);
+  if (chip) setClass(chip, "on", on);
 }
 // ---- Alert rules: {cat, minConf}. Fire vibrate/notify when a detection matches
 // any rule (its category, at that confidence or better) and alerts are on.
@@ -4327,6 +4350,11 @@ function handleLine(line) {
     send("detector status");
   } else if ("running" in j) {
     if (["high","med","low"].includes(j.filter)) $("filter").value = j.filter;
+    if (typeof j.reportNetworks === "boolean" || typeof j.reportComputers === "boolean") {
+      if (typeof j.reportNetworks === "boolean") setReportChip("Networks", j.reportNetworks);
+      if (typeof j.reportComputers === "boolean") setReportChip("Computers", j.reportComputers);
+      render();
+    }
     scanRunning = !!j.running;
     huntMacActive = j.hunting && j.huntMac ? String(j.huntMac).toUpperCase() : null;
     updateScanUi(); updateSelectUi(); detRadio.report(j.radio);
@@ -4352,6 +4380,11 @@ const DEMO_SCENARIO = [
   { at:9000,  life:65000, gap:30000, mac:"02:11:22:33:44:55", type:"EVIL TWIN", conf:"high", rssi:-62, ch:1,  ble:false, name:"HomeWiFi",     vendor:"Evil twin?" },
   { at:11000, life:55000, gap:28000, mac:"9C:8E:CD:12:34:56", type:"RING",      conf:"med",  rssi:-74, ch:0,  ble:true,  name:"",             vendor:"Ring" },
   { at:13000, life:90000, gap:35000, mac:"60:60:1F:0A:0B:0C", type:"DRONE",     conf:"high", rssi:-70, ch:0,  ble:true,  name:"1581F5FKD229400QZ0F7", vendor:"RemoteID", rid:true },
+  // Opt-in categories (only emit while the matching report flag is on; see `gate`).
+  { at:2000,  life:999000, gap:4000,  mac:"A0:91:A2:11:22:33", type:"NETWORK",  conf:"high", rssi:-55, ch:6,  ble:false, name:"HomeWiFi",  vendor:"Netgear",    gate:"networks" },
+  { at:2600,  life:999000, gap:4000,  mac:"D8:0D:17:AB:CD:EF", type:"NETWORK",  conf:"high", rssi:-72, ch:11, ble:false, name:"xfinitywifi", vendor:"TP-Link",  gate:"networks" },
+  { at:3400,  life:999000, gap:4000,  mac:"F0:18:98:44:55:66", type:"COMPUTER", conf:"high", rssi:-60, ch:1,  ble:false, name:"",           vendor:"Apple",     gate:"computers" },
+  { at:4200,  life:999000, gap:4000,  mac:"DA:A1:19:77:88:99", type:"COMPUTER", conf:"high", rssi:-79, ch:6,  ble:false, name:"",           vendor:"random MAC",gate:"computers" },
 ];
 const DEMO_MENUS = {
   "Main Menu": { type: 0, items: ["WiFi", "BLE", "RF", "NRF24", "IR", "RFID", "Files", "Config"] },
@@ -4396,6 +4429,7 @@ function demoStatus() {
   const b = demoBoard;
   const s = { running:b.running, mode:b.running ? "full" : "stopped",
     channel:b.running ? b.channel : 0, filter:b.filter,
+    reportNetworks:!!b.reportNetworks, reportComputers:!!b.reportComputers,
     count:[...b.store.values()].filter(demoVisible).length, hunting:!!b.huntMac };
   if (b.huntMac) s.huntMac = b.huntMac;
   s.radio = demoRadio(b.running, "detector");
@@ -4732,6 +4766,15 @@ function demoCommand(line) {
       else if (a === "low" || a === "all") b.filter = "low";
       else { reply({ ok:false, error:"filter high|med|low" }); return; }
       reply(demoStatus());
+    } else if (sub === "report") {
+      const cat = arg.toLowerCase(), a = (t[3] || "").toLowerCase();
+      const on = a === "on" || a === "true" || a === "1";
+      const off = a === "off" || a === "false" || a === "0";
+      if ((!on && !off) || (cat !== "networks" && cat !== "computers")) {
+        reply({ ok:false, error:"report networks|computers on|off" }); return;
+      }
+      if (cat === "networks") b.reportNetworks = on; else b.reportComputers = on;
+      reply(demoStatus());
     } else if (sub === "hunt") {
       if (arg === "off" || arg === "") {
         b.huntMac = null; reply({ ok:true, cmd:"hunt", hunting:false }); return;
@@ -4748,7 +4791,7 @@ function demoCommand(line) {
       if (a !== "on" && a !== "off") { reply({ ok:false, error:"stream on|off" }); return; }
       b.stream = a === "on";
       reply({ ok:true, cmd:"stream", stream:b.stream });
-    } else reply({ ok:false, error:"detector start|stop|status|list|clear|radio <wifi|ble>|filter <high|med|low>|hunt <mac|off>|stream <on|off>" });
+    } else reply({ ok:false, error:"detector start|stop|status|list|clear|radio <wifi|ble>|filter <high|med|low>|report <networks|computers> <on|off>|hunt <mac|off>|stream <on|off>" });
     return;
   }
 
@@ -5196,6 +5239,16 @@ function demoTick(ms) {
     b.channel = (b.channel % 13) + 1;
     for (const s of b.script) {
       const key = s.mac + "|" + s.type;
+      // Opt-in categories only stream while their report flag is on.
+      const gateOn = !s.gate || (s.gate === "networks" ? b.reportNetworks : b.reportComputers);
+      if (!gateOn) {
+        if (s.present) {
+          s.present = false; s.nextAt = b.elapsed + 1000;
+          const sim = b.store.get(key); b.store.delete(key);
+          if (sim) demoEvent("lost", sim);
+        }
+        continue;
+      }
       if (!s.present && b.elapsed >= s.nextAt) {
         s.present = true; s.lostAt = b.elapsed + s.life;
         const sim = { ...s, peak:s.rssi, seen:1, lastSeen:b.elapsed };
@@ -5264,6 +5317,7 @@ function demoTick(ms) {
 async function startDemo() {
   if (demoBoard || device || serialPort) return;
   demoBoard = { running:false, elapsed:0, bootMs:0, channel:1, filter:"med", stream:true,
+    reportNetworks:false, reportComputers:false,
     huntMac:null, store:new Map(),
     menuTitle:"Main Menu", menuIndex:0, menuActive:true, menuRunning:"", menuSeq:1, menuStream:false,
     menuStack:[],

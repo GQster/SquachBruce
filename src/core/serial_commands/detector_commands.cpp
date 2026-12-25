@@ -78,9 +78,11 @@ static uint32_t detectorCallback(cmd *c) {
     Command cmd(c);
     String sub = cmd.getArgument("sub").getValue();
     String arg = cmd.getArgument("arg").getValue();
+    String arg2 = cmd.getArgument("arg2").getValue();
     sub.trim();
     sub.toLowerCase();
     arg.trim();
+    arg2.trim();
     DetectorEngine &e = DetectorEngine::instance();
     installCallback();
 
@@ -144,6 +146,21 @@ static uint32_t detectorCallback(cmd *c) {
         printStatus();
         return true;
     }
+    if (sub == "report") {
+        // Opt-in extra categories: `detector report networks|computers on|off`.
+        String cat = arg; cat.toLowerCase();
+        String st = arg2; st.toLowerCase();
+        bool on = (st == "on" || st == "true" || st == "1");
+        bool off = (st == "off" || st == "false" || st == "0");
+        if ((!on && !off) || (cat != "networks" && cat != "computers")) {
+            serialJsonPrintln("{\"ok\":false,\"error\":\"report networks|computers on|off\"}");
+            return false;
+        }
+        if (cat == "networks") e.setReportNetworks(on);
+        else e.setReportComputers(on);
+        printStatus();
+        return true;
+    }
     if (sub == "hunt") {
         String argLc = arg; argLc.toLowerCase();
         if (argLc == "off" || arg == "") {
@@ -178,7 +195,7 @@ static uint32_t detectorCallback(cmd *c) {
     }
     serialJsonPrintln(
         "{\"ok\":false,\"error\":\"detector start|stop|status|list|clear|radio <wifi|ble>|"
-        "filter <high|med|low>|hunt <mac|off>|stream <on|off>\"}"
+        "filter <high|med|low>|report <networks|computers> <on|off>|hunt <mac|off>|stream <on|off>\"}"
     );
     return false;
 }
@@ -187,4 +204,5 @@ void createDetectorCommands(SimpleCLI *cli) {
     Command cmd = cli->addCommand("detector", detectorCallback);
     cmd.addPosArg("sub", "status");
     cmd.addPosArg("arg", "");
+    cmd.addPosArg("arg2", "");
 }

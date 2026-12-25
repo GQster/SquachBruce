@@ -213,13 +213,14 @@ class TestCommandSurface(unittest.TestCase):
     def test_subcommands(self):
         self.assertEqual(self.fw_subcommands(),
                          ["start", "radio", "stop", "status", "list", "clear",
-                          "filter", "hunt", "stream"])
+                          "filter", "report", "hunt", "stream"])
         # Every firmware subcommand is accepted by the simulator.
         s = BoardSimulator({"detections": []})
         for cmd in ["detector start", "detector stop", "detector status",
                     "detector list", "detector clear",
                     "detector filter med", "detector hunt off",
                     "detector radio ble",
+                    "detector report networks on", "detector report computers off",
                     "detector stream on"]:
             out = s.handle_line(cmd)
             self.assertTrue(out, cmd)

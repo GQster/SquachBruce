@@ -38,7 +38,7 @@ TYPE_NAMES = [
     "UNKNOWN", "FLOCK", "AXON", "META", "SKIMMER", "RAVEN", "AIRTAG",
     "DRONE", "ALPR", "CAMERA", "SAMSUNG_TAG", "GOOGLE_TAG", "TILE",
     "RING", "DEAUTH", "EVIL TWIN", "IBEACON", "HACKER", "LORAWAN",
-    "MY ALERT", "LISTENER",
+    "MY ALERT", "LISTENER", "NETWORK", "COMPUTER",
 ]
 CHANNELS = list(range(1, 14))          # detector.cpp CHANNELS, 250 ms dwell
 DWELL_MS = 250
@@ -47,7 +47,7 @@ HUNT_PERIOD_MS = 250                   # ~4 Hz
 MAX_DETECTIONS = 128
 
 USAGE_ERROR = ('{"ok":false,"error":"detector start|stop|status|list|clear|radio <wifi|ble>|'
-               'filter <high|med|low>|hunt <mac|off>|stream <on|off>"}')
+               'filter <high|med|low>|report <networks|computers> <on|off>|hunt <mac|off>|stream <on|off>"}')
 
 # Crack tab capture (mirrors modules/wifi/crack_capture.cpp). The hash is a
 # real M2 handshake for SSID "HomeWiFi" / password "sunshine" (PBKDF2 +
@@ -147,6 +147,8 @@ class BoardSimulator:
         self.mode = "stopped"          # stopped | full | fixed (fixed: menu only)
         self.channel = 0
         self.filter = "med"            # detector.h default MED_CONF
+        self.report_networks = False   # detector.h opt-in extras, default off
+        self.report_computers = False
         self.stream = True             # detector_commands.cpp default on
         self.hunting = False
         self.hunt_mac = None
@@ -244,6 +246,8 @@ class BoardSimulator:
         obj = {
             "running": self.running, "mode": self.mode,
             "channel": self.channel, "filter": self.filter,
+            "reportNetworks": self.report_networks,
+            "reportComputers": self.report_computers,
             "count": sum(1 for d in self._store.values()
                          if CONF_ORDER[d["conf"]] >= CONF_ORDER[self.filter]),
             "hunting": self.hunting,
@@ -1415,12 +1419,13 @@ class BoardSimulator:
             # exact wording comes from the external SimpleCLI lib, so
             # only the prefix is faithful here.
             return ['ERROR: unknown command "%s"' % tokens[0]]
-        if len(tokens) > 3:
+        if len(tokens) > 4:
             # Unverified against SimpleCLI (external lib): extra positionals
             # most likely error there. We answer with the usage error.
             return [USAGE_ERROR]
         sub = tokens[1].lower() if len(tokens) > 1 else "status"  # addPosArg default
         arg = tokens[2] if len(tokens) > 2 else ""
+        arg2 = tokens[3] if len(tokens) > 3 else ""              # detector report <cat> <on|off>
 
         if sub == "start":
             blocked = self._tool_blocks_detector()
@@ -1463,6 +1468,18 @@ class BoardSimulator:
                 self.filter = "low"
             else:
                 return ['{"ok":false,"error":"filter high|med|low"}']
+            return [self.status_json()]
+        if sub == "report":
+            cat = arg.lower()
+            st = arg2.lower()
+            on = st in ("on", "true", "1")
+            off = st in ("off", "false", "0")
+            if (not on and not off) or cat not in ("networks", "computers"):
+                return ['{"ok":false,"error":"report networks|computers on|off"}']
+            if cat == "networks":
+                self.report_networks = on
+            else:
+                self.report_computers = on
             return [self.status_json()]
         if sub == "hunt":
             # NOTE: firmware does NOT lowercase arg here (unlike filter/

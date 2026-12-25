@@ -105,6 +105,12 @@ void fireEvent(DetectorEvent ev, const Detection &d) {
 }
 
 // Insert or refresh a detection. Runs on the detector task.
+// Opt-in categories (networks/computers) are evicted before real surveillance
+// detections when the store is full, so a busy RF area can't crowd them out.
+static inline bool isExtraType(DetectionType t) {
+    return t == DetectionType::NETWORK || t == DetectionType::COMPUTER;
+}
+
 void upsert(Detection det) {
     noteHunt(det.mac, det.rssi);
     if (det.type == DetectionType::UNKNOWN) return;
@@ -126,6 +132,8 @@ void upsert(Detection det) {
                 // Evict the stalest entry, preferring LOW confidence.
                 auto victim = std::min_element(
                     store.begin(), store.end(), [](const Detection &a, const Detection &b) {
+                        bool ax = isExtraType(a.type), bx = isExtraType(b.type);
+                        if (ax != bx) return ax; // evict opt-in networks/computers first
                         if (a.conf != b.conf) return a.conf < b.conf;
                         return a.lastSeenMs < b.lastSeenMs;
                     });
@@ -317,13 +325,38 @@ void processWifiObs(const WifiObs &o) {
             upsert(d);
             return;
         }
+        // Unmatched AP: known-vendor OUI, else report it as a plain network (opt-in).
+        Confidence conf;
+        d.type = lookupOui(o.mac, &conf);
+        if (d.type != DetectionType::UNKNOWN) {
+            d.conf = conf;
+            d.vendor = ouiVendor(o.mac);
+            upsert(d);
+            return;
+        }
+        if (DetectorEngine::instance().reportNetworks()) {
+            d.type = DetectionType::NETWORK;
+            d.conf = Confidence::HIGH_CONF; // a heard beacon is definitely a network
+            d.vendor = ouiVendor(o.mac);
+            upsert(d);
+        }
+        return;
     }
+    // Client frame (probe request / data): known-vendor OUI, else a computer (opt-in).
     Confidence conf;
     d.type = lookupOui(o.mac, &conf);
-    if (d.type == DetectionType::UNKNOWN) return;
-    d.conf = conf;
-    d.vendor = ouiVendor(o.mac);
-    upsert(d);
+    if (d.type != DetectionType::UNKNOWN) {
+        d.conf = conf;
+        d.vendor = ouiVendor(o.mac);
+        upsert(d);
+        return;
+    }
+    if (DetectorEngine::instance().reportComputers()) {
+        d.type = DetectionType::COMPUTER;
+        d.conf = Confidence::HIGH_CONF; // a client actively transmitting is a real device
+        d.vendor = (o.mac[0] & 0x02) ? "random MAC" : ouiVendor(o.mac); // bit1 = locally-administered
+        upsert(d);
+    }
 }
 
 // ---- WiFi promiscuous callback: minimal work, queue and leave ----
@@ -1046,6 +1079,8 @@ String DetectorEngine::statusJson() const {
     j += _mode == DetectorMode::FULL_SCAN ? "full" : _mode == DetectorMode::FIXED_CHANNEL ? "fixed" : "stopped";
     j += "\",\"channel\":" + String((int)_channel);
     j += ",\"filter\":\"" + String(confName(_minConf)) + "\"";
+    j += ",\"reportNetworks\":" + String(_reportNetworks ? "true" : "false");
+    j += ",\"reportComputers\":" + String(_reportComputers ? "true" : "false");
     j += ",\"count\":" + String((unsigned)count());
     j += ",\"hunting\":";
     j += _huntActive ? "true" : "false";

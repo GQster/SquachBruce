@@ -27,7 +27,9 @@ enum class DetectionType : uint8_t {
     LORAWAN = 18,    // Only reachable on boards with a LoRa radio; kept for table compat
     MINE = 19,       // SquachWatch "my alerts"; unused here, kept for table compat
     LISTENER = 20,   // Smart speaker / voice recorder
-    COUNT = 21
+    NETWORK = 21,    // Ordinary WiFi AP (opt-in; not a surveillance match)
+    COMPUTER = 22,   // WiFi client device: phone/laptop/etc (opt-in; OUI or randomized-MAC probe)
+    COUNT = 23
 };
 
 inline const char *detectionTypeName(DetectionType t) {
@@ -52,6 +54,8 @@ inline const char *detectionTypeName(DetectionType t) {
         case DetectionType::LORAWAN: return "LORAWAN";
         case DetectionType::MINE: return "MY ALERT";
         case DetectionType::LISTENER: return "LISTENER";
+        case DetectionType::NETWORK: return "NETWORK";
+        case DetectionType::COMPUTER: return "COMPUTER";
         default: return "UNKNOWN";
     }
 }

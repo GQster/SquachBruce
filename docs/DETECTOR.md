@@ -45,6 +45,7 @@ so it can channel-hop and scan full-time.
    detector start | stop | status | list | clear
    detector radio wifi|ble       (which radio runs if both don't fit)
    detector filter high|med|low
+   detector report networks|computers on|off   (opt-in extra categories, default off)
    detector hunt AA:BB:CC:DD:EE:FF | hunt off
    detector stream on|off        (unsolicited events, default on)
    ```
@@ -313,7 +314,7 @@ behavior, and `saveFile()` no longer dumps the whole config (with
 passwords) to Serial.
 
 ```
-detector start [wifi|ble]|radio <wifi|ble>|stop|status|list|clear|filter high|med|low|hunt <mac|off>|stream on|off
+detector start [wifi|ble]|radio <wifi|ble>|stop|status|list|clear|filter high|med|low|report <networks|computers> <on|off>|hunt <mac|off>|stream on|off
 sys info                       version/commit/device/chip/flash/heap+PSRAM
                                free+total/largest DMA/uptime/battery (null =
                                no gauge)/LittleFS+SD usage/wifi/detector/
