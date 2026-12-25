@@ -2079,11 +2079,11 @@ test("tool panels: menu/send start, stop/set; events auto-show + render per tool
   assert.equal(p.els.toolPanelBle.style.display, "none");
   const kstats = p.els.karmaStats.children.map(d => d.children[0].textContent);
   assert.deepEqual(kstats, ["128","9","4","1","2","300","42","1","2","1","3","1"]);
-  // slice 1b: Options controls reflect the frame; status = mode / hop interval / portal / BSSID.
-  assert.match(p.els.karmaStatus.textContent, /FULL · hop 2000ms · portal: Router Update · BSSID DE:AD:BE:EF:00:11/);
+  // slice 1b + portal-lock: a live portal pins the channel, so status says so and the channel shows a lock.
+  assert.match(p.els.karmaStatus.textContent, /FULL · channel locked to portal · portal: Router Update · BSSID DE:AD:BE:EF:00:11/);
   assert.equal(p.els.karmaHop.textContent, "Hop: auto");
-  assert.equal(p.els.karmaChan.textContent, "ch 6");
-  assert.equal(p.els.karmaChUp.disabled, true, "channel stepper disabled under auto-hop");
+  assert.equal(p.els.karmaChan.textContent, "ch 6 🔒");
+  assert.equal(p.els.karmaChUp.disabled, true, "channel stepper disabled (auto-hop + live portal lock)");
   assert.equal(p.els.karmaChDown.disabled, true);
   assert.equal(p.els.karmaPause.textContent, "Pause");
 
@@ -2148,6 +2148,7 @@ test("karma Options (1b): auto/manual hop, manual channel stepper, pause over `t
   assert.equal(p.els.karmaHop.textContent, "Hop: auto");
   assert.equal(p.els.karmaChan.textContent, "ch 6");
   assert.equal(p.els.karmaChUp.disabled, true, "no manual step under auto-hop");
+  assert.match(p.els.karmaStatus.textContent, /hop 2000ms/, "auto status shows the hop interval");
   p.device.sent.length = 0;
   await p.els.karmaHop.click();                     // auto -> request manual
   assert.deepEqual(p.device.sentText(), ["tool set hop manual\n"]);
@@ -2176,6 +2177,13 @@ test("karma Options (1b): auto/manual hop, manual channel stepper, pause over `t
     channel:13, autoHop:false, paused:false }) + "\n");
   assert.equal(p.els.karmaChUp.disabled, true, "can't step past ch 13");
   assert.equal(p.els.karmaChDown.disabled, false);
+  // live portal pins the channel: lock shown, steppers off even in manual hop, status explains why
+  await p.feed(JSON.stringify({ ev:"tool", tool:"karma", running:true, mode:"FULL",
+    channel:6, autoHop:false, paused:false, activePortals:1, tmpl:"Google Login" }) + "\n");
+  assert.equal(p.els.karmaChan.textContent, "ch 6 🔒", "channel shows a lock during a live portal");
+  assert.equal(p.els.karmaChUp.disabled, true, "stepper disabled during portal lock even in manual hop");
+  assert.equal(p.els.karmaChDown.disabled, true);
+  assert.match(p.els.karmaStatus.textContent, /channel locked to portal/, "status explains the lock");
 });
 
 test("back-landing: Back walks the board down to the launch submenu after a tool exits (navPath replay)", async t => {

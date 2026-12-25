@@ -2577,15 +2577,19 @@ function renderKarma(j) {
   kChan = Number(j.channel) || 0;
   kHopAuto = !!j.autoHop;
   kPaused = !!j.paused;
+  // A live captive portal pins the radio to its channel to keep serving clients, so the
+  // firmware ignores manual channel steps while one is up — show that instead of looking broken.
+  const portalLock = Number(j.activePortals) > 0;
   if ($("karmaHop")) { $("karmaHop").textContent = "Hop: " + (kHopAuto ? "auto" : "manual"); setPressed($("karmaHop"), kHopAuto); }
-  if ($("karmaChan")) $("karmaChan").textContent = kChan ? "ch " + kChan : "ch —";
-  const stepOff = kHopAuto || !connectedNow();   // a manual step only sticks in Manual hop
+  if ($("karmaChan")) $("karmaChan").textContent = kChan ? ("ch " + kChan + (portalLock ? " 🔒" : "")) : "ch —";
+  const stepOff = kHopAuto || portalLock || !connectedNow();   // a manual step only sticks in Manual hop with no live portal
   if ($("karmaChUp")) $("karmaChUp").disabled = stepOff || kChan >= 13;
   if ($("karmaChDown")) $("karmaChDown").disabled = stepOff || kChan <= 1;
   if ($("karmaPause")) { $("karmaPause").textContent = kPaused ? "Resume" : "Pause"; setPressed($("karmaPause"), kPaused); }
   const bits = [];
   if (j.mode) bits.push(j.mode);
-  if (kHopAuto && j.hopMs) bits.push("hop " + j.hopMs + "ms");
+  if (portalLock) bits.push("channel locked to portal");
+  else if (kHopAuto && j.hopMs) bits.push("hop " + j.hopMs + "ms");
   if (j.tmpl) bits.push("portal: " + j.tmpl);
   if (j.bssid) bits.push("BSSID " + j.bssid);
   $("karmaStatus").textContent = bits.join(" · ");
